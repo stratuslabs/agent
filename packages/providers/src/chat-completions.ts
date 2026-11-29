@@ -15,6 +15,7 @@ import {
   type ImageAttachment,
   type ImageReplayBudget,
   type JsonObject,
+  type JsonValue,
   type Message,
   type ModelProvider,
   type ProviderCallUsage,
@@ -67,7 +68,60 @@ interface OpenAICompatibleToolCall {
     name?: string;
     arguments?: string;
   };
+  /** Opaque data an endpoint attaches to the call; see `TOOL_CALL_EXTRAS_METADATA_KEY`. */
+  extra_content?: JsonValue;
 }
+
+/**
+ * Session metadata holding the `extra_content` an endpoint attached to a
+ * tool call, by call id, beside the endpoint that attached it. Some
+ * endpoints refuse the next step unless every call goes back with its own,
+ * unchanged: Gemini's OpenAI-compatible API carries each call's thought
+ * signature there. Kept in the session rather than in the provider, as the
+ * Anthropic adapter keeps its raw turns, so it survives an approval wait,
+ * a restart and a reload; state lists the key, so it is left out of what
+ * people are shown and left behind on a rollover.
+ */
+export const TOOL_CALL_EXTRAS_METADATA_KEY = 'openaiCompatibleToolCallExtras';
+
+type StoredToolCallExtra = { endpoint: string; extra_content: JsonValue };
+
+const storedToolCallExtras = (session: ProviderRequest['session']): JsonObject | undefined => {
+  const stored = session.metadata?.[TOOL_CALL_EXTRAS_METADATA_KEY];
+  return typeof stored === 'object' && stored !== null && !Array.isArray(stored) ? stored : undefined;
+};
+
+/**
+ * The `extra_content` to send back with a call, only to the endpoint that
+ * attached it: on a fallback or a changed `baseUrl`, one vendor's opaque
+ * data is not another's to read, or to reject the request over.
+ */
+const storedExtraContent = (stored: JsonObject | undefined, callId: string, endpoint: string): JsonValue | undefined => {
+  const entry = stored && Object.hasOwn(stored, callId) ? stored[callId] : undefined;
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    return undefined;
+  }
+  return entry.endpoint === endpoint && entry.extra_content !== undefined ? entry.extra_content : undefined;
+};
+
+const storeToolCallExtras = (
+  session: ProviderRequest['session'],
+  extras: ReadonlyMap<string, JsonValue>,
+  endpoint: string,
+): void => {
+  if (extras.size === 0) {
+    return;
+  }
+  const metadata = (session.metadata ??= {});
+  const stored = storedToolCallExtras(session) ?? {};
+  for (const [callId, extra_content] of extras) {
+    // Defined rather than assigned: a call id of `__proto__` would
+    // otherwise set the object's prototype instead of a key.
+    const entry: StoredToolCallExtra = { endpoint, extra_content };
+    Object.defineProperty(stored, callId, { value: entry, enumerable: true, writable: true, configurable: true });
+  }
+  metadata[TOOL_CALL_EXTRAS_METADATA_KEY] = stored;
+};
 
 /**
  * A user turn's content on the chat-completions wire: a string when it is
@@ -87,6 +141,7 @@ interface OpenAICompatibleMessage {
     id: string;
     type: 'function';
     function: { name: string; arguments: string };
+    extra_content?: JsonValue;
   }>;
   tool_call_id?: string;
 }
@@ -275,7 +330,7 @@ export const createOpenAICompatibleProvider = ({
       // endpoint that just said it takes none.
       let imagesRetried = false;
       for (;;) {
-        const { messages, sent } = createOpenAICompatibleMessages(request, systemPrompt, toolNames, vision && !imagesRetried, imageReplayBudget);
+        const { messages, sent } = createOpenAICompatibleMessages(request, systemPrompt, toolNames, vision && !imagesRetried, imageReplayBudget, normalizedBaseUrl);
         try {
           response = await fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
             method: 'POST',
@@ -404,7 +459,7 @@ export const createOpenAICompatibleProvider = ({
         builder.addText(text);
       }
 
-      const toolCalls = extractOpenAICompatibleToolCalls(payload, toolNames);
+      const { calls: toolCalls, extras } = extractOpenAICompatibleToolCalls(payload, toolNames);
       for (const call of toolCalls) {
         builder.addToolCall(call);
       }
@@ -442,6 +497,9 @@ export const createOpenAICompatibleProvider = ({
         }
       }
 
+      // Kept only for a response that is returned, so a refused one leaves
+      // nothing behind for calls that were never recorded.
+      storeToolCallExtras(request.session, extras, normalizedBaseUrl);
       return usage ? { ...result, usage } : result;
     },
   });
@@ -554,9 +612,10 @@ const createOpenAICompatibleTools = (
 const extractOpenAICompatibleToolCalls = (
   payload: OpenAICompatibleResponse,
   toolNames: OpenAICompatibleToolNameMapping,
-): ToolCall[] => {
+): { calls: ToolCall[]; extras: Map<string, JsonValue> } => {
   const toolCalls = payload.choices?.[0]?.message?.tool_calls ?? [];
   const calls: ToolCall[] = [];
+  const extras = new Map<string, JsonValue>();
 
   for (const [index, toolCall] of toolCalls.entries()) {
     const wireName = toolCall.function?.name;
@@ -579,14 +638,21 @@ const extractOpenAICompatibleToolCalls = (
       );
     }
 
+    const id = toolCall.id ?? `tool-call-${index + 1}`;
     calls.push({
-      id: toolCall.id ?? `tool-call-${index + 1}`,
+      id,
       toolName: name,
       input,
     });
+    // Only under an id the endpoint gave: a numbered one repeats in every
+    // response, and the next response's first call would take this one's.
+    if (typeof toolCall.id === 'string' && toolCall.id.length > 0
+      && toolCall.extra_content !== undefined && toolCall.extra_content !== null) {
+      extras.set(id, toolCall.extra_content);
+    }
   }
 
-  return calls;
+  return { calls, extras };
 };
 
 const parseOpenAICompatibleResponse = async (response: Response): Promise<OpenAICompatibleResponse> => {
@@ -608,8 +674,10 @@ const createOpenAICompatibleMessages = (
   toolNames: OpenAICompatibleToolNameMapping,
   vision: boolean,
   imageReplayBudget: ImageReplayBudget | undefined,
+  endpoint: string,
 ): { messages: OpenAICompatibleMessage[]; sent: ImageAttachment[] } => {
   const messages: OpenAICompatibleMessage[] = [];
+  const storedExtras = storedToolCallExtras(request.session);
   const replayed = imagesWithinReplayBudget(transcriptOf(request), imageReplayBudget);
   // The images this request actually carries, for a rejection to answer.
   const sent: ImageAttachment[] = vision
@@ -655,14 +723,18 @@ const createOpenAICompatibleMessages = (
       flushToolImages();
     }
     if (message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0) {
-      const wireCalls = message.toolCalls.map((call) => ({
-        id: call.id,
-        type: 'function' as const,
-        function: {
-          name: toWireToolName(call.toolName, toolNames),
-          arguments: JSON.stringify(call.input),
-        },
-      }));
+      const wireCalls = message.toolCalls.map((call) => {
+        const extra = storedExtraContent(storedExtras, call.id, endpoint);
+        return {
+          id: call.id,
+          type: 'function' as const,
+          function: {
+            name: toWireToolName(call.toolName, toolNames),
+            arguments: JSON.stringify(call.input),
+          },
+          ...(extra !== undefined ? { extra_content: extra } : {}),
+        };
+      });
       // The runner records one message per call (and the response's text
       // separately), but on the wire they are ONE assistant turn: OpenAI
       // rejects a tool_calls message that is not fully answered before the

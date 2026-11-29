@@ -8,6 +8,7 @@ import {
   UNADDRESSED_TURN_NOTE,
   UNTRUSTED_TOOL_RESULT_NOTE,
   type ProviderCallUsage,
+  type ProviderPart,
   type ProviderRequest,
   type ToolResult,
 } from '@stratusagent/core';
@@ -2049,4 +2050,188 @@ test('a headers object changed after construction neither sends nor leaks a valu
     return true;
   });
   assert.equal(sent, 'Bearer first-secret-token');
+});
+
+// Some endpoints attach an opaque `extra_content` to a tool call and refuse
+// the next step unless it comes back on that call: Gemini's OpenAI-compatible
+// endpoint carries each call's thought signature there. The adapter keeps it
+// in the session, not in the provider, so it is sent back from a reloaded
+// session and by a fresh provider instance.
+const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/';
+const SIGNED = { google: { thought_signature: 'c2lnbmF0dXJlLUE=' } };
+
+const okJson = (body: unknown): Response => ({
+  ok: true,
+  status: 200,
+  text: async () => JSON.stringify(body),
+} as Response);
+
+const toolCallsReply = (calls: Array<Record<string, unknown>>): Response => okJson({
+  choices: [{ message: { content: null, tool_calls: calls }, finish_reason: 'tool_calls' }],
+});
+
+const textReply = (text: string): Response => okJson({
+  choices: [{ message: { content: text }, finish_reason: 'stop' }],
+});
+
+/** What the runner records for a response's tool calls, and each call answered. */
+const recordAnsweredCalls = (session: ProviderRequest['session'], parts: ProviderPart[]): void => {
+  const calls = parts.flatMap((part) => (part.type === 'tool-call' ? [part.call] : []));
+  for (const call of calls) {
+    session.messages.push({
+      id: `${session.id}:assistant:${session.messages.length + 1}`,
+      role: 'assistant',
+      content: '',
+      createdAt: new Date().toISOString(),
+      toolCalls: [call],
+    });
+  }
+  for (const call of calls) {
+    session.messages.push({
+      id: `${session.id}:tool:${call.id}`,
+      role: 'tool',
+      name: call.toolName,
+      content: '',
+      createdAt: new Date().toISOString(),
+      toolResult: { callId: call.id, toolName: call.toolName, ok: true, output: { done: true } },
+    });
+  }
+};
+
+const echoTool = [{ name: 'demo.echo', description: 'Echo text back.', parameters: { type: 'object', properties: { text: { type: 'string' } } } }];
+
+type WireBody = { messages: Array<{ role: string; tool_calls?: Array<Record<string, unknown>> }> };
+
+const wireToolCalls = (body: WireBody): Array<Record<string, unknown>> =>
+  body.messages.flatMap((message) => message.tool_calls ?? []);
+
+test('createOpenAICompatibleProvider sends a tool call\'s extra_content back unchanged, from a reloaded session too', async () => {
+  const bodies: WireBody[] = [];
+  const replies = [
+    toolCallsReply([{ id: 'call-1', type: 'function', extra_content: SIGNED, function: { name: 'demo_echo', arguments: '{"text":"a"}' } }]),
+    toolCallsReply([{ id: 'call-2', type: 'function', function: { name: 'demo_echo', arguments: '{"text":"b"}' } }]),
+    textReply('done'),
+  ];
+  const fetch = async (_url: unknown, init?: RequestInit): Promise<Response> => {
+    bodies.push(JSON.parse(String(init?.body)) as WireBody);
+    return replies.shift()!;
+  };
+  const make = () => createOpenAICompatibleProvider({ model: 'gemini-4-neon', apiKey: 'test-key', baseUrl: GEMINI_BASE_URL, fetch });
+
+  const request: ProviderRequest = { ...createRequest(), tools: echoTool };
+  const first = await make().generate(request);
+  // The recorded call is the same as ever: the extra is the adapter's to keep.
+  assert.deepEqual(first.parts, [{ type: 'tool-call', call: { id: 'call-1', toolName: 'demo.echo', input: { text: 'a' } } }]);
+  recordAnsweredCalls(request.session, first.parts);
+
+  // Saved and loaded again, and served by a provider that never saw the call.
+  const reloaded: ProviderRequest = { session: JSON.parse(JSON.stringify(request.session)) as ProviderRequest['session'], tools: echoTool };
+  const second = await make().generate(reloaded);
+  assert.deepEqual(wireToolCalls(bodies[1]!), [
+    { id: 'call-1', type: 'function', function: { name: 'demo_echo', arguments: '{"text":"a"}' }, extra_content: SIGNED },
+  ]);
+
+  // A call that came without one goes back without one.
+  recordAnsweredCalls(reloaded.session, second.parts);
+  await make().generate(reloaded);
+  assert.deepEqual(wireToolCalls(bodies[2]!), [
+    { id: 'call-1', type: 'function', function: { name: 'demo_echo', arguments: '{"text":"a"}' }, extra_content: SIGNED },
+    { id: 'call-2', type: 'function', function: { name: 'demo_echo', arguments: '{"text":"b"}' } },
+  ]);
+});
+
+test('createOpenAICompatibleProvider keeps each parallel call\'s own extra_content, and stores nothing when none came', async () => {
+  const bodies: WireBody[] = [];
+  const replies = [
+    toolCallsReply([
+      { id: 'call-1', type: 'function', extra_content: SIGNED, function: { name: 'demo_echo', arguments: '{"text":"a"}' } },
+      { id: 'call-2', type: 'function', function: { name: 'demo_echo', arguments: '{"text":"b"}' } },
+    ]),
+    textReply('done'),
+  ];
+  const provider = createOpenAICompatibleProvider({
+    model: 'gemini-4-neon',
+    apiKey: 'test-key',
+    baseUrl: GEMINI_BASE_URL,
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as WireBody);
+      return replies.shift()!;
+    },
+  });
+  const request: ProviderRequest = { ...createRequest(), tools: echoTool };
+  recordAnsweredCalls(request.session, (await provider.generate(request)).parts);
+  await provider.generate(request);
+
+  // One assistant turn, both calls, the signature only where it arrived.
+  assert.deepEqual(bodies[1]!.messages.filter((message) => message.role === 'assistant').length, 1);
+  assert.deepEqual(wireToolCalls(bodies[1]!), [
+    { id: 'call-1', type: 'function', function: { name: 'demo_echo', arguments: '{"text":"a"}' }, extra_content: SIGNED },
+    { id: 'call-2', type: 'function', function: { name: 'demo_echo', arguments: '{"text":"b"}' } },
+  ]);
+
+  // An endpoint that attaches nothing leaves the session's metadata alone.
+  const plain = createOpenAICompatibleProvider({
+    model: 'gpt-4.1-mini',
+    apiKey: 'test-key',
+    fetch: async () => toolCallsReply([{ id: 'call-9', type: 'function', function: { name: 'demo_echo', arguments: '{}' } }]),
+  });
+  const untouched: ProviderRequest = { ...createRequest(), tools: echoTool };
+  await plain.generate(untouched);
+  assert.equal(untouched.session.metadata, undefined);
+});
+
+test('createOpenAICompatibleProvider sends an extra_content only to the endpoint that attached it', async () => {
+  const first = createOpenAICompatibleProvider({
+    model: 'gemini-4-neon',
+    apiKey: 'test-key',
+    baseUrl: GEMINI_BASE_URL,
+    fetch: async () => toolCallsReply([{ id: 'call-1', type: 'function', extra_content: SIGNED, function: { name: 'demo_echo', arguments: '{}' } }]),
+  });
+  const request: ProviderRequest = { ...createRequest(), tools: echoTool };
+  recordAnsweredCalls(request.session, (await first.generate(request)).parts);
+
+  // The same transcript on another endpoint (a fallback, a changed baseUrl):
+  // one vendor's opaque blob is not another's to read or to reject.
+  let body: WireBody | undefined;
+  const other = createOpenAICompatibleProvider({
+    model: 'gpt-4.1-mini',
+    apiKey: 'test-key',
+    fetch: async (_url, init) => {
+      body = JSON.parse(String(init?.body)) as WireBody;
+      return textReply('done');
+    },
+  });
+  await other.generate(request);
+  assert.deepEqual(wireToolCalls(body!), [
+    { id: 'call-1', type: 'function', function: { name: 'demo_echo', arguments: '{}' } },
+  ]);
+
+  // The same endpoint written with a trailing slash or without is one endpoint.
+  let again: WireBody | undefined;
+  const sameEndpoint = createOpenAICompatibleProvider({
+    model: 'gemini-4-neon',
+    apiKey: 'test-key',
+    baseUrl: GEMINI_BASE_URL.replace(/\/$/, ''),
+    fetch: async (_url, init) => {
+      again = JSON.parse(String(init?.body)) as WireBody;
+      return textReply('done');
+    },
+  });
+  await sameEndpoint.generate(request);
+  assert.deepEqual(wireToolCalls(again!)[0]?.extra_content, SIGNED);
+});
+
+test('createOpenAICompatibleProvider keeps no extra_content for a call the endpoint gave no id', async () => {
+  // Without an id the adapter numbers calls per response (tool-call-1, ...),
+  // so the next response's first call would take this one's signature.
+  const provider = createOpenAICompatibleProvider({
+    model: 'gemini-4-neon',
+    apiKey: 'test-key',
+    baseUrl: GEMINI_BASE_URL,
+    fetch: async () => toolCallsReply([{ type: 'function', extra_content: SIGNED, function: { name: 'demo_echo', arguments: '{}' } }]),
+  });
+  const request: ProviderRequest = { ...createRequest(), tools: echoTool };
+  const response = await provider.generate(request);
+  assert.deepEqual(response.parts, [{ type: 'tool-call', call: { id: 'tool-call-1', toolName: 'demo.echo', input: {} } }]);
+  assert.equal(request.session.metadata, undefined);
 });

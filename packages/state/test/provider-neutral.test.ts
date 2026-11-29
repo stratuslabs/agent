@@ -7,7 +7,7 @@ import {
   RAW_TURNS_METADATA_KEY,
   redactAnthropicRawTurns,
 } from '@stratusagent/provider-anthropic';
-import { DEFAULT_CODEX_MODEL } from '@stratusagent/providers';
+import { DEFAULT_CODEX_MODEL, TOOL_CALL_EXTRAS_METADATA_KEY } from '@stratusagent/providers';
 import {
   DEFAULT_OPENAI_MODEL,
   PROVIDER_STATE_METADATA_KEYS,
@@ -72,4 +72,16 @@ test('redactProviderReplayState matches the adapter\'s redaction for every shape
   for (const shape of shapes) {
     assert.deepEqual(redactProviderReplayState(shape), redactAnthropicRawTurns(shape));
   }
+});
+
+test('an OpenAI-compatible endpoint\'s tool-call extras are replay state: hidden from people, left behind on a rollover', () => {
+  const stored = session({
+    [TOOL_CALL_EXTRAS_METADATA_KEY]: { 'call-1': { endpoint: 'https://example.test/v1', extra_content: { google: { thought_signature: 'c2ln' } } } },
+    channel: 'slack',
+  });
+  assert.deepEqual(redactProviderReplayState(stored).metadata, { channel: 'slack' });
+  // The stored session keeps them: the next step needs them.
+  assert.ok(stored.metadata && TOOL_CALL_EXTRAS_METADATA_KEY in stored.metadata);
+  // Keyed by call ids of the transcript they were written beside.
+  assert.ok(PROVIDER_STATE_METADATA_KEYS.includes(TOOL_CALL_EXTRAS_METADATA_KEY));
 });
