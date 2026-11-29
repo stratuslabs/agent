@@ -2221,17 +2221,68 @@ test('createOpenAICompatibleProvider sends an extra_content only to the endpoint
   assert.deepEqual(wireToolCalls(again!)[0]?.extra_content, SIGNED);
 });
 
-test('createOpenAICompatibleProvider keeps no extra_content for a call the endpoint gave no id', async () => {
+test('createOpenAICompatibleProvider sends an extra_content back on a call the endpoint gave no id', async () => {
   // Without an id the adapter numbers calls per response (tool-call-1, ...),
-  // so the next response's first call would take this one's signature.
+  // so the same id recurs in every response; the occurrence tells them apart.
+  const SIGNED_B = { google: { thought_signature: 'c2lnbmF0dXJlLUI=' } };
+  const bodies: WireBody[] = [];
+  const replies = [
+    toolCallsReply([{ type: 'function', extra_content: SIGNED, function: { name: 'demo_echo', arguments: '{}' } }]),
+    toolCallsReply([{ type: 'function', extra_content: SIGNED_B, function: { name: 'demo_echo', arguments: '{}' } }]),
+    textReply('done'),
+  ];
   const provider = createOpenAICompatibleProvider({
     model: 'gemini-4-neon',
     apiKey: 'test-key',
     baseUrl: GEMINI_BASE_URL,
-    fetch: async () => toolCallsReply([{ type: 'function', extra_content: SIGNED, function: { name: 'demo_echo', arguments: '{}' } }]),
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as WireBody);
+      return replies.shift()!;
+    },
   });
   const request: ProviderRequest = { ...createRequest(), tools: echoTool };
-  const response = await provider.generate(request);
-  assert.deepEqual(response.parts, [{ type: 'tool-call', call: { id: 'tool-call-1', toolName: 'demo.echo', input: {} } }]);
-  assert.equal(request.session.metadata, undefined);
+  const first = await provider.generate(request);
+  assert.deepEqual(first.parts, [{ type: 'tool-call', call: { id: 'tool-call-1', toolName: 'demo.echo', input: {} } }]);
+  recordAnsweredCalls(request.session, first.parts);
+  recordAnsweredCalls(request.session, (await provider.generate(request)).parts);
+  await provider.generate(request);
+  assert.deepEqual(wireToolCalls(bodies[2]!).map((call) => [call.id, call.extra_content]), [
+    ['tool-call-1', SIGNED],
+    ['tool-call-1', SIGNED_B],
+  ]);
+});
+
+test('createOpenAICompatibleProvider keeps an extra_content per occurrence when an endpoint reuses a call id', async () => {
+  // Ids are not unique across a transcript (see the runner's occurrence
+  // matching): an endpoint may send `call-1` in every response.
+  const SIGNED_B = { google: { thought_signature: 'c2lnbmF0dXJlLUI=' } };
+  const bodies: WireBody[] = [];
+  const replies = [
+    toolCallsReply([{ id: 'call-1', type: 'function', extra_content: SIGNED, function: { name: 'demo_echo', arguments: '{"text":"a"}' } }]),
+    toolCallsReply([{ id: 'call-1', type: 'function', extra_content: SIGNED_B, function: { name: 'demo_echo', arguments: '{"text":"b"}' } }]),
+    textReply('done'),
+    textReply('done again'),
+  ];
+  const provider = createOpenAICompatibleProvider({
+    model: 'gemini-4-neon',
+    apiKey: 'test-key',
+    baseUrl: GEMINI_BASE_URL,
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as WireBody);
+      return replies.shift()!;
+    },
+  });
+  const request: ProviderRequest = { ...createRequest(), tools: echoTool };
+  recordAnsweredCalls(request.session, (await provider.generate(request)).parts);
+  recordAnsweredCalls(request.session, (await provider.generate(request)).parts);
+  await provider.generate(request);
+  assert.deepEqual(wireToolCalls(bodies[2]!).map((call) => call.extra_content), [SIGNED, SIGNED_B]);
+
+  // A window over the transcript (what the kernel sends after a context
+  // floor rise) starts later, and each call still gets its own: the window
+  // here keeps only the second step, behind a copied opening message.
+  const messages = request.session.messages;
+  const secondStep = messages.findIndex((message) => message.toolCalls?.[0]?.input.text === 'b');
+  await provider.generate({ ...request, messages: [{ ...messages[0]! }, ...messages.slice(secondStep)] });
+  assert.deepEqual(wireToolCalls(bodies[3]!).map((call) => call.extra_content), [SIGNED_B]);
 });
