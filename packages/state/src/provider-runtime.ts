@@ -22,6 +22,7 @@ import {
   hasHostedToolSideEffects,
   SDK_SESSION_AUTH_METADATA_KEY,
   SDK_SESSION_METADATA_KEY,
+  TOOL_CALL_EXTRAS_METADATA_KEY,
   type HostedToolExecutor,
 } from '@stratusagent/providers';
 import { ContextOverflowError, HostRefusalError } from '@stratusagent/core';
@@ -173,11 +174,13 @@ export const ANTHROPIC_RAW_TURNS_METADATA_KEY = 'anthropicRawTurns';
 /**
  * Session metadata that holds model output deliberately never shown to
  * people: the raw turns, thinking blocks included, that a provider hands
- * back verbatim on the next request. Stores keep them, because replay
- * needs them; anything that exports, prints or serves a session for people
- * passes it through `redactProviderReplayState` first.
+ * back verbatim on the next request, and the opaque data (a thought
+ * signature) an OpenAI-compatible endpoint attached to a tool call. Stores
+ * keep them, because replay needs them; anything that exports, prints or
+ * serves a session for people passes it through `redactProviderReplayState`
+ * first.
  */
-const REPLAY_CONTENT_METADATA_KEYS: readonly string[] = [ANTHROPIC_RAW_TURNS_METADATA_KEY];
+const REPLAY_CONTENT_METADATA_KEYS: readonly string[] = [ANTHROPIC_RAW_TURNS_METADATA_KEY, TOOL_CALL_EXTRAS_METADATA_KEY];
 
 /**
  * A copy of the session without provider replay content (see
@@ -200,8 +203,9 @@ export const redactProviderReplayState = (session: Session): Session => {
 
 /**
  * The session metadata keys that describe a provider's view of *this
- * transcript* — the Anthropic raw-turn replay cache, the Claude Code SDK
- * session id, the Codex thread id, and the sticky fallback switch. They
+ * transcript* — the Anthropic raw-turn replay cache, the OpenAI-compatible
+ * tool-call extras, the Claude Code SDK session id, the Codex thread id,
+ * and the sticky fallback switch. They
  * belong to the messages they were written beside and must not follow a
  * conversation onto a fresh transcript: a harness handed its old session id
  * would resume the old thread, and the rollover that was meant to leave a
@@ -211,6 +215,7 @@ export const redactProviderReplayState = (session: Session): Session => {
 export const PROVIDER_STATE_METADATA_KEYS: readonly string[] = [
   FALLBACK_ACTIVE_METADATA_KEY,
   ANTHROPIC_RAW_TURNS_METADATA_KEY,
+  TOOL_CALL_EXTRAS_METADATA_KEY,
   SDK_SESSION_METADATA_KEY,
   SDK_SESSION_AUTH_METADATA_KEY,
   CODEX_THREAD_METADATA_KEY,

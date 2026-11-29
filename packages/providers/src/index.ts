@@ -22,6 +22,7 @@ export type {
   ScriptedProviderDefinition,
 } from './provider.ts';
 export {
+  TOOL_CALL_EXTRAS_METADATA_KEY,
   createOpenAICompatibleProvider,
   sanitizeOpenAICompatibleToolName,
 } from './chat-completions.ts';
