@@ -158,8 +158,8 @@ the proof.
 A tool's result can carry more for the conversation than its words to the
 model. An ok result whose output is an object may name files, `file:
 string` or `files: string[]` (`filePathsOf` in core), and a channel
-uploads them into the thread. It may also carry a **post** (`postOf`,
-AGT-324): a message ready to show, `post: { text, slack?: { blocks } }`.
+uploads them into the thread. It may also carry a **post**
+(`postOf`): a message ready to show, `post: { text, slack?: { blocks } }`.
 `text` is required: it is what a channel with no richer form posts,
 Slack's notification, and Slack's fallback when the blocks can't be shown.
 A channel that doesn't read posts shows nothing of them, and neither does
@@ -684,6 +684,14 @@ trusted-only rule above. Generalizing `approvals` to
 `approvals.channels.<kind>` was the alternative; it waits for a reason one
 block has to see across channels.
 
+**An adapter says when it showed the whole call.** `resolveApproval` takes
+`shownInFull: true` only from an adapter whose prompt showed every argument,
+nothing truncated. Only that yes is recorded as the person's for the call,
+which is what lets a schedule set after the conversation read outside
+content have its prompt reviewed as their request. An adapter that cuts long
+arguments leaves it off for a cut prompt; one that never sends it still
+settles every call, it just never vouches for one.
+
 **What the contract gives an adapter beyond Slack's shape.** Slack edits a
 placeholder, renders buttons, and is reachable only from a workspace; a
 text-message channel does none of that, so the contract states each as a
@@ -1028,7 +1036,8 @@ so the tool can check once more before it acts. A throw or a slow answer reads
 A tool that is fine unattended in a clean conversation but not on a web page's
 say-so may declare `Tool.riskAfterExternalContent`: once the session's label is
 `external`, the runner judges its calls at that risk instead (`resolveCallRisk`),
-and it never lowers `risk`. `agent.delegate` declares `gated` there. Such a tool
+and it never lowers `risk`. `agent.delegate` and `credential.request` declare
+`gated` there. Such a tool
 never runs beside its read-only neighbours, so the label it is judged against
 includes every call before it.
 

@@ -16,7 +16,9 @@ import {
   resolveRuntimeConfig,
   DEFAULT_CONFIG_FILENAME,
   loadConfigFile,
+  loadRosterSouls,
   saveChannelCredentials,
+  stratusPersona,
   saveChannelTransportSecrets,
   removeChannelTransportSecrets,
   saveConfigFile,
@@ -164,6 +166,8 @@ export const runSetup = async (
     // Carried for the same reason: setup has no screen for it, and a save
     // that dropped it would put every agent back on the shared budget.
     ...(existing.agentMaxTurns !== undefined ? { agentMaxTurns: existing.agentMaxTurns } : {}),
+    ...(existing.turnMinutes !== undefined ? { turnMinutes: existing.turnMinutes } : {}),
+    ...(existing.agentTurnMinutes !== undefined ? { agentTurnMinutes: existing.agentTurnMinutes } : {}),
     ...(existing.autoContinue !== undefined ? { autoContinue: existing.autoContinue } : {}),
     ...(existing.concurrentScheduledTurns !== undefined ? { concurrentScheduledTurns: existing.concurrentScheduledTurns } : {}),
     ...(existing.tasks !== undefined ? { tasks: existing.tasks } : {}),
@@ -209,6 +213,8 @@ export const runSetup = async (
     providersSummary,
     modelsSummary,
     signInSummary,
+    refreshChatGPTAccount,
+    chatgptReady,
     chooseProviders,
     chooseModels,
   } = createProviderSetup({ state, processEnv, prompter, streams, env });
@@ -262,18 +268,76 @@ export const runSetup = async (
     channelRoster,
   });
 
-  const agentSummary = (): string => {
-    if (!state.soulPath) {
-      return 'none — every run uses the built-in default agent';
+  /**
+   * Whether the roster has any agent, read before each menu is drawn: the
+   * Agent row says something different for "none yet" and "none chosen".
+   * A roster that will not load reads as having agents, so setup never
+   * offers to make a first one beside files it could not read.
+   */
+  let rosterHasAgents = false;
+  const refreshRosterHasAgents = async (): Promise<void> => {
+    try {
+      rosterHasAgents = (await loadRosterSouls(env, () => {})).length > 0;
+    } catch {
+      rosterHasAgents = true;
     }
-    return state.soulPath;
+  };
+
+  const agentSummary = (): string => {
+    if (state.soulPath) {
+      return state.soulPath;
+    }
+    return rosterHasAgents
+      ? 'no default — turns that name no agent fail'
+      : 'none yet — Save & finish creates your first agent';
+  };
+
+  const pinForNewSoul = () => {
+    const pinnedModel = state.model ?? defaultModelFor(state.provider);
+    return state.provider !== 'demo'
+      ? { provider: state.provider, ...(pinnedModel !== undefined ? { model: pinnedModel } : {}) }
+      : {};
+  };
+
+  /**
+   * No agent is defined in code, so a setup that would leave none makes the
+   * first one: asked for its name at a terminal (Enter keeps Stratus), and
+   * named Stratus when setup is piped, so a script's answers still line up
+   * with the questions it was written for. It gets the persona and every
+   * tool the old built-in agent had, written into a soul the person can
+   * edit, and becomes the default.
+   *
+   * Runs before anything that needs an agent: the Channels screen (an app
+   * is connected to one), the test run, and the save.
+   */
+  const ensureFirstAgent = async (): Promise<void> => {
+    if (state.soulPath || readNonEmptyString(processEnv.STRATUS_SOUL)) {
+      return;
+    }
+    await refreshRosterHasAgents();
+    if (rosterHasAgents) {
+      return;
+    }
+    const answer = prompter.isInteractive() ? await prompter.ask('Name your first agent (Enter for Stratus): ') : '';
+    const name = answer || 'Stratus';
+    const pin = pinForNewSoul();
+    const claimed = await claimSoulFile(
+      env,
+      { name, instructions: stratusPersona(name) },
+      (agent) => formatSoul({ agent, ...pin }),
+      (message) => writeLine(streams.stdout, message),
+    );
+    state.soulPath = claimed.soulPath;
+    rosterHasAgents = true;
+    writeLine(streams.stdout, `Created ${claimed.agent.name}, your first agent and the default.`);
+    writeLine(streams.stdout, `Their soul lives at ${claimed.soulPath} — edit it any time to change how they talk or what they may use.`);
   };
 
   const chooseAgent = async (): Promise<void> => {
     const answer = await prompter.select('Your default agent:', [
       'Create a new agent',
       'Use an existing soul file',
-      'No default agent',
+      'No default agent (turns must name one)',
     ]);
 
     if (answer.kind !== 'index') {
@@ -282,7 +346,7 @@ export const runSetup = async (
 
     if (answer.index === 2) {
       delete state.soulPath;
-      writeLine(streams.stdout, 'Cleared — runs use the built-in default agent.');
+      writeLine(streams.stdout, 'Cleared — turns that name no agent fail until you pick a default.');
       return;
     }
 
@@ -305,10 +369,7 @@ export const runSetup = async (
     const name = await prompter.ask('Name your agent (Enter to have one generated): ');
     const instructions = await prompter.ask('Describe their personality in a sentence or two (Enter for a starter you can edit later): ');
     const persona = instructions || DEFAULT_SOUL_STARTER;
-    const pinnedModel = state.model ?? defaultModelFor(state.provider);
-    const pin = state.provider !== 'demo'
-      ? { provider: state.provider, ...(pinnedModel !== undefined ? { model: pinnedModel } : {}) }
-      : {};
+    const pin = pinForNewSoul();
     const claimed = await claimSoulFile(
       env,
       { ...(name ? { name } : {}), instructions: persona },
@@ -348,7 +409,7 @@ export const runSetup = async (
    *
    * The dashboard is deliberately not offered here: its control API binds a
    * port, and the time to ask about that is when someone runs
-   * `stratus dashboard`, which offers its own packages (card 308).
+   * `stratus dashboard`, which offers its own packages.
    * Declining is a real answer and prints the command.
    *
    * Installed at this CLI's own version, as the providers are: the packages
@@ -496,6 +557,12 @@ export const runSetup = async (
     if (state.agentMaxTurns !== undefined) {
       config.agentMaxTurns = state.agentMaxTurns;
     }
+    if (state.turnMinutes !== undefined) {
+      config.turnMinutes = state.turnMinutes;
+    }
+    if (state.agentTurnMinutes !== undefined) {
+      config.agentTurnMinutes = state.agentTurnMinutes;
+    }
     if (state.autoContinue !== undefined) {
       config.autoContinue = state.autoContinue;
     }
@@ -549,7 +616,7 @@ export const runSetup = async (
     }
     if (state.channelsDirty || state.pluginChannelEdits.length > 0) {
       // Once every channel's secrets are written: a running daemon reloads
-      // each channel that can (card 894), and the rest wait for its next
+      // each channel that can, and the rest wait for its next
       // start, as they do with no daemon.
       const reload = await reloadRunningDaemonChannels(env);
       const answered = reload !== undefined && 'base' in reload ? reload : undefined;
@@ -744,6 +811,17 @@ export const runSetup = async (
       if (!failedReadBack()) {
         writeLine(streams.stdout, 'STRATUS_API_KEY is exported and takes precedence over your saved sign-in. You are ready to go. Try:');
       }
+    } else if (state.provider === 'chatgpt') {
+      // Its sign-in is a file of its own, not a key an environment variable
+      // could stand in for.
+      await refreshChatGPTAccount();
+      if (chatgptReady()) {
+        if (!failedReadBack()) {
+          writeLine(streams.stdout, `You are ${signInSummary()} — ready to go. Try:`);
+        }
+      } else {
+        writeLine(streams.stdout, 'You are NOT signed in with ChatGPT yet — re-run `stratus setup`, choose Providers, then ChatGPT. Then try:');
+      }
     } else if (isRegisteredProviderName(state.provider) || state.credentials[credentialProviderOf(state.provider) ?? 'anthropic']) {
       if (!failedReadBack()) {
         writeLine(streams.stdout, `You are ${signInSummary()} — ready to go. Try:`);
@@ -798,6 +876,10 @@ export const runSetup = async (
       // corrupts every redraw after the first arrow key. Wrapping is not
       // the cosmetic cost I took it for when I let this line grow.
       const approvals = fitMenuRow((await approvalsSummary()).join('; '));
+      await refreshRosterHasAgents();
+      // The ChatGPT sign-in is a file of its own, which another setup or a
+      // refresh may have changed since the last menu.
+      await refreshChatGPTAccount();
       const channelKinds = (await pluginChannelKinds()).map((entry) => entry.kind);
       const choice = await prompter.select('', [
         `Providers            ${providersSummary()}`,
@@ -811,7 +893,14 @@ export const runSetup = async (
         'Save & finish',
       ]);
 
-      // Backing out of the top level (Esc, or the input ending) saves.
+      // Backing out of the top level (Esc, or the input ending) saves —
+      // unless the input ended before its first answer. `stratus setup
+      // </dev/null` chose no provider, agent, or service, so saving the
+      // defaults and installing the service would be setup choosing them.
+      if (choice.kind === 'back' && prompter.isClosed() && !prompter.answered()) {
+        writeLine(streams.stderr, 'Setup needs a terminal, or its answers on stdin. The input ended before the first answer, so nothing was saved.');
+        return 1;
+      }
       if (choice.kind !== 'index' || choice.index === 8) {
         break;
       }
@@ -825,15 +914,19 @@ export const runSetup = async (
       } else if (choice.index === 3) {
         await choosePlugins();
       } else if (choice.index === 4) {
+        await ensureFirstAgent();
         await chooseChannels();
       } else if (choice.index === 5) {
         await chooseApprovals();
       } else if (choice.index === 6) {
         await chooseService();
       } else if (choice.index === 7) {
+        await ensureFirstAgent();
         await testRun();
       }
     }
+
+    await ensureFirstAgent();
 
     // Non-zero when the always-on service step failed, matching `stratus
     // service install` and `stratus service uninstall`. Everything setup

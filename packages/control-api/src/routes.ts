@@ -1,10 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AgentGrantStore } from '@stratusagent/permissions';
 import type { Gateway } from '@stratusagent/gateway';
-import { DEFAULT_STRATUS_AGENT, type StateEnvironment } from '@stratusagent/state';
+import { type StateEnvironment } from '@stratusagent/state';
 
 import type { Principal } from './auth.ts';
 import type { CredentialLinkStore } from './credential-links.ts';
+import type { ApiDispatches } from './dispatches.ts';
 import { matchPath } from './http.ts';
 
 import { authRoutes } from './routes/auth.ts';
@@ -73,6 +74,8 @@ export interface RouteContext {
   watchTurn: (sessionId: string, turnId: string) => { reported: () => boolean; release: () => void };
   /** The tokens behind credential links. See `createCredentialLinkStore`. */
   credentialLinks: CredentialLinkStore;
+  /** The turns this API dispatched and the gateway has not finished. See `createApiDispatches`. */
+  dispatches: ApiDispatches;
   version: string;
 }
 
@@ -149,4 +152,3 @@ export const resolveRoute = (
 export const allowedMethodsFor = (pathname: string): string[] =>
   routes.filter((route) => matchPath(route.pattern, pathname)).map((route) => route.method);
 
-export const BUILT_IN_AGENT_ID = DEFAULT_STRATUS_AGENT.id;

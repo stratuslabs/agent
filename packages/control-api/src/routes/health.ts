@@ -1,5 +1,4 @@
 import {
-  DEFAULT_STRATUS_AGENT,
   listAgentSummaries,
   isSignedInRuntime,
   servedRuntimes,
@@ -25,6 +24,10 @@ const credentialSource = (runtime: RuntimeConfig): string => {
   if (runtime.provider === 'codex' && runtime.apiKey === undefined) {
     // No key resolved means the machine's own `codex login` sign-in
     // serves the run — the harness holds those tokens itself.
+    return 'subscription';
+  }
+  if (runtime.provider === 'chatgpt') {
+    // The install's ChatGPT sign-in, in a file of its own.
     return 'subscription';
   }
   if (!isSignedInRuntime(runtime)) {
@@ -111,7 +114,9 @@ export const healthRoutes: Route[] = [
             id: agent.id,
             name: agent.name,
             default: summary?.default ?? false,
-            builtIn: summary?.builtIn ?? agent.id === DEFAULT_STRATUS_AGENT.id,
+            // Always false: every agent has a soul file. Kept for readers
+            // built against the field.
+            builtIn: false,
             // Omitted rather than guessed when no file backs this agent.
             // The gateway keeps dispatching from a cached soul when its file
             // is deleted or momentarily unparseable, and that soul may pin a

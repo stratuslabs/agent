@@ -87,6 +87,7 @@ import {
   loadServePlugins,
   loadServeRuntimeSelection,
   loadServeAgentMaxTurns,
+  loadServeTurnMinutes,
   loadServeAutoContinue,
   loadServeConcurrentScheduledTurns,
   loadServeTasks,
@@ -101,8 +102,8 @@ import {
  */
 /**
  * What the gateway takes from the trusted `events` block: the webhook
- * sources, and the body limit, which also holds plugin-fed events (card 590
- * phase 2), so it goes through even when no webhook source is configured.
+ * sources, and the body limit, which also holds plugin-fed events,
+ * so it goes through even when no webhook source is configured.
  */
 export const gatewayEventOptions = (
   events: EventsConfig,
@@ -125,6 +126,25 @@ export const gatewayEventOptions = (
 const reviewFields = (decision: PermissionDecision): string =>
   `${decision.verdict === undefined ? '' : ` verdict=${decision.verdict}`}${decision.reviewCode === undefined ? '' : ` code=${decision.reviewCode}`}`;
 
+/** Longest reviewer line a shadow log line carries; the policy already cuts it to 300. */
+const SHADOW_WHY_LIMIT = 300;
+
+/**
+ * A shadow review's own reason, as ` why="..."`: one line, quoted as JSON so
+ * a quote or backslash in it can't break the fields around it. Shadow only;
+ * an enforced line never carries the reviewer's words.
+ */
+const shadowWhy = (decision: PermissionDecision): string => {
+  if (decision.reviewReason === undefined) {
+    return '';
+  }
+  const line = decision.reviewReason.replace(/\s+/g, ' ').trim();
+  if (line.length === 0) {
+    return '';
+  }
+  return ` why=${JSON.stringify(line.length > SHADOW_WHY_LIMIT ? `${line.slice(0, SHADOW_WHY_LIMIT)}…` : line)}`;
+};
+
 export const refusalLogLine = (decision: PermissionDecision): string =>
   `${decision.agentId}: ${decision.layer === undefined ? '' : `[${decision.layer}] `}${decision.reason}${reviewFields(decision)} (session ${decision.sessionId})`;
 
@@ -139,7 +159,7 @@ export const decisionLogLine = (decision: PermissionDecision): { level: 'log' | 
   if (decision.shadow === true) {
     return {
       level: 'log',
-      line: `${decision.agentId}: shadow ${decision.layer === undefined ? '' : `[${decision.layer}] `}${decision.reason}${reviewFields(decision)} (session ${decision.sessionId})`,
+      line: `${decision.agentId}: shadow ${decision.layer === undefined ? '' : `[${decision.layer}] `}${decision.reason}${reviewFields(decision)}${shadowWhy(decision)} (session ${decision.sessionId})`,
     };
   }
   if (!decision.allowed) {
@@ -381,6 +401,7 @@ const serveHeldHome = async (
   // with no override.
   const maxTurns = await loadServeMaxTurns(env, command.configPath, warn);
   const agentMaxTurns = await loadServeAgentMaxTurns(env, command.configPath, warn);
+  const { turnMinutes, agentTurnMinutes } = await loadServeTurnMinutes(env, command.configPath, warn);
   const autoContinue = await loadServeAutoContinue(env, command.configPath, warn);
   const concurrentScheduledTurns = await loadServeConcurrentScheduledTurns(env, command.configPath, warn);
   const tasks = await loadServeTasks(env, command.configPath, warn);
@@ -466,7 +487,7 @@ const serveHeldHome = async (
     }
   }
 
-  // The events listener (card 590): its own port, opened only when the
+  // The events listener: its own port, opened only when the
   // trusted config names a source, from the same optional package as the
   // control API. An adapter like the API, so it starts after the roster
   // loads, stops before the stores drain, and waits out a held start.
@@ -562,7 +583,7 @@ const serveHeldHome = async (
       // config this daemon started with; who it answers to (`principals`,
       // and the approvers and approval channel in `approvals`) from
       // `people`, which a reload reads again, so a teammate added or
-      // removed reaches a connected app without a restart (AGT-337).
+      // removed reaches a connected app without a restart.
       const slackAgentConfig = (people: SlackPeople) => ([agentId, tokens]: [string, { appToken: string; botToken: string }]) => {
         const route = resolveAgentApprovals(people.approvals, agentId);
         const principals = resolveAgentPrincipals(people.principals, agentId);
@@ -928,6 +949,13 @@ const serveHeldHome = async (
     ...(gatewayEvents !== undefined ? { events: gatewayEvents } : {}),
     ...(maxTurns !== undefined ? { maxTurns } : {}),
     ...(Object.keys(agentMaxTurns).length > 0 ? { maxTurnsFor: (agentId: string) => agentMaxTurns[agentId] } : {}),
+    ...(turnMinutes !== undefined ? { turnTimeLimitMs: turnMinutes * 60_000 } : {}),
+    ...(Object.keys(agentTurnMinutes).length > 0
+      ? {
+          turnTimeLimitMsFor: (agentId: string) =>
+            (Object.hasOwn(agentTurnMinutes, agentId) ? agentTurnMinutes[agentId]! * 60_000 : undefined),
+        }
+      : {}),
     ...(Object.keys(autoContinue).length > 0 ? { autoContinueFor: (agentId: string) => autoContinue[agentId] } : {}),
     ...(Object.keys(concurrentScheduledTurns).length > 0 ? { schedules: { maxConcurrentByAgent: concurrentScheduledTurns } } : {}),
     tasks,

@@ -241,7 +241,7 @@ export interface SlackPeople {
 /**
  * The two blocks that decide who an agent's Slack app answers to, read
  * again on every reload so a teammate added or removed while the daemon
- * runs takes effect without a restart (AGT-337). Through `loadServeApprovals`
+ * runs takes effect without a restart. Through `loadServeApprovals`
  * and `loadServePrincipals`, so a reload follows the rules start does: a
  * project-local block is ignored, and one that will not read fails closed.
  */
@@ -311,7 +311,7 @@ export const loadServeApi = async (
 };
 
 /**
- * The daemon's `events` block (card 590), only from a trusted location.
+ * The daemon's `events` block, only from a trusted location.
  * It opens a port meant to face the internet and decides who may wake the
  * daemon's agents, so a project-local config's block is ignored loudly,
  * the same as `api`.
@@ -447,6 +447,42 @@ export const loadServeAgentMaxTurns = async (
     }
   }
   return budgets;
+};
+
+/**
+ * How long one turn may run (`turnMinutes`, and `agentTurnMinutes: {
+ * "<id>": n }` for one agent's own), in minutes, 0 for no limit. Trusted
+ * config only, for `maxTurns`'s reason: a clone must not lift the limit on
+ * the operator's agents, nor cut them off. Values are already checked when
+ * the file loads (a bad one makes it unreadable, warned here), so an
+ * unreadable file leaves the gateway's default for every agent.
+ */
+export const loadServeTurnMinutes = async (
+  env: CliEnvironment,
+  configPath: string | undefined,
+  warn: (line: string) => void,
+): Promise<{ turnMinutes?: number; agentTurnMinutes: Record<string, number> }> => {
+  const read = async <K extends 'turnMinutes' | 'agentTurnMinutes'>(key: K) => {
+    let block = await readTrustedConfigBlock(key, env, configPath);
+    if (block.status === 'untrusted') {
+      warn(
+        `ignoring ${key} in ${block.path}: a project-local config cannot decide how long this daemon's turns may run. `
+        + 'Using ~/.stratus/config.json instead.',
+      );
+      block = await readGlobalConfigBlock(key, env);
+    }
+    if (block.status === 'unreadable') {
+      warn(`ignoring ${key} (${block.error instanceof Error ? block.error.message : String(block.error)}); using the default`);
+      return undefined;
+    }
+    return block.status === 'present' ? block.value : undefined;
+  };
+  const turnMinutes = await read('turnMinutes');
+  const agentTurnMinutes = await read('agentTurnMinutes');
+  return {
+    ...(turnMinutes !== undefined ? { turnMinutes } : {}),
+    agentTurnMinutes: { ...(agentTurnMinutes ?? {}) },
+  };
 };
 
 /**

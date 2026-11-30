@@ -42,7 +42,7 @@ export const canonicalDestination = (destination: ScheduleDestination): string =
  * When a schedule runs. Separate shapes rather than one string, because each
  * is advanced differently: an interval adds itself to the previous slot, a
  * cron expression is searched forward, a one-shot has no next at all, and an
- * event trigger (card 590) has no slots: it fires when a delivery from its
+ * event trigger has no slots: it fires when a delivery from its
  * operator-configured `source` passes its `filter`, so the due scan never
  * sees it.
  */
@@ -83,6 +83,19 @@ export interface ScheduleRecord {
    */
   trust?: TrustLevel;
   /**
+   * Who approved the call that set this schedule, when a person said yes to
+   * that exact call (`ExecutionContext.approvedBy`): the approver's
+   * channel-native id, `terminal` for the local prompt, or `remote` for a
+   * remote answer that named nobody. That person was shown this prompt, so
+   * under the review posture it counts as the request even when `trust` is
+   * `external`. Absent when the call ran on anything else (a standing
+   * grant, an open posture, an operator rule, the reviewer) and on a
+   * schedule set before this was recorded. Never changed afterwards: an
+   * edit that changes the prompt must clear it unless a person approves
+   * that edit.
+   */
+  approvedBy?: string;
+  /**
    * The next slot, ISO-8601. Consumed — advanced — BEFORE the dispatch, so
    * a daemon that dies mid-firing can never run the same window twice.
    * Absent for a spent one-shot: it will not fire again and its row stays
@@ -100,7 +113,7 @@ export interface ScheduleRecord {
    * How many runs of this schedule in a row ended stopped early
    * (`Session.stoppedEarly`), counted when the next firing is claimed and
    * written with that claim. Absent is 0. At 2 or more the firing is told
-   * it's a repeat (card 858).
+   * it's a repeat.
    */
   stoppedEarlyStreak?: number;
   /**
@@ -331,6 +344,8 @@ export interface ScheduleCreateInput {
   createdBy?: string;
   /** That session's trust label at the time — see `ScheduleRecord.trust`. */
   trust?: TrustLevel;
+  /** Who approved the creating call, when a person did — see `ScheduleRecord.approvedBy`. */
+  approvedBy?: string;
 }
 
 /**

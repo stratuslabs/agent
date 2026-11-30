@@ -1,6 +1,6 @@
 {
   "name": "@stratusagent/cli",
-  "version": "0.14.21",
+  "version": "0.14.23",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -45,6 +45,7 @@
     "@stratusagent/dashboard": "workspace:*",
     "@stratusagent/plugin-mcp": "workspace:*",
     "@stratusagent/provider-anthropic": "workspace:*",
+    "@stratusagent/provider-chatgpt": "workspace:*",
     "@stratusagent/provider-claude-code": "workspace:*",
     "@stratusagent/provider-codex": "workspace:*",
     "@stratusagent/tool-browser": "workspace:*",

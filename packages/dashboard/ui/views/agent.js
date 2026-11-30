@@ -1,19 +1,41 @@
-import { el } from '../lib/dom.js';
+import { el, when } from '../lib/dom.js';
 import { api } from '../lib/api.js';
+import { icon } from '../lib/icons.js';
 import { endsSettled, settledLines, shadowLineIndex } from '../lib/decisions.js';
+import { conversationTitle, firstLine, sourceOf } from '../lib/sources.js';
 import { transcriptItems } from '../lib/transcript.js';
-import { onEnvelope, store } from '../app.js';
-import { activityPanel, agentHeader, conversationList, sessionPicker } from './agent-panels.js';
+import { navigate, onEnvelope, store } from '../app.js';
+import { approvalCard } from './approval.js';
+import { conversationDrawer, topBar } from './agent-panels.js';
 import { createSettingsTab } from './agent-settings.js';
 import { paintTranscript as paintItems } from './agent-transcript.js';
+
+/**
+ * What a turn this page stopped fails with: the control API's reason for a
+ * stop from a browser session (`POST /sessions/:id/stop`).
+ */
+const STOPPED_HERE = 'Stopped from the dashboard.';
 
 /** A conversation started from this page, distinguishable from a Slack thread. */
 const newSessionId = (agentId) => `web:${agentId}:${crypto.randomUUID()}`;
 
-export const renderAgent = (agentId, initialSessionId) => {
+export const renderAgent = (agentId, initialSessionId, initialTab, fresh) => {
   const state = {
-    tab: 'chat',
+    tab: initialTab === 'settings' ? 'settings' : 'chat',
+    /** Whether the conversation drawer is showing. */
+    drawerOpen: true,
+    /**
+     * Titles of conversations this page has read, by session id: the first
+     * thing said in them, ahead of the listing's own until it re-reads.
+     */
+    titles: new Map(),
     sessions: [],
+    /**
+     * What the daemon found for the search box (`GET /sessions?q=`), across
+     * every conversation, not just the ones listed; undefined while the box
+     * is empty.
+     */
+    found: undefined,
     sessionId: initialSessionId,
     /**
      * True while this conversation exists only in the page.
@@ -110,19 +132,76 @@ export const renderAgent = (agentId, initialSessionId) => {
      * ends, or until the store says it already has.
      */
     turns: new Map(),
+    /**
+     * The conversation whose turn this page asked to stop, from the click
+     * until that turn ends. Its failure is then the stop working, so it
+     * reads as a note rather than an error.
+     */
+    stopping: undefined,
     error: undefined,
+    /** A line that isn't an error, at the end of the thread: "Stopped." */
+    note: undefined,
   };
 
-  const node = el('div', { class: 'main' });
-  const transcriptBox = el('div', { class: 'transcript' });
+  const node = el('div', { class: 'chat-layout' });
+  // The thread, the composer and the search box are built once and kept:
+  // `update()` runs on every event from every agent, and rebuilding them
+  // would take the caret out of a half-typed message and the scroll out of
+  // a long transcript.
+  const transcriptColumn = el('div', { class: 'thread-column' });
+  const transcriptBox = el('div', { class: 'thread', role: 'log', 'aria-live': 'polite' }, transcriptColumn);
+  const growComposer = () => {
+    composer.style.height = 'auto';
+    composer.style.height = `${Math.min(composer.scrollHeight, 200)}px`;
+  };
   const composer = el('textarea', {
-    placeholder: 'Message this agent…',
-    rows: 2,
+    rows: 1,
+    'aria-label': 'Message',
+    onInput: () => growComposer(),
     onKeyDown: (event) => {
-      if (event.key === 'Enter' && !event.shiftKey) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         void send();
       }
+    },
+  });
+  const sendButton = el('button', { class: 'send-btn', 'aria-label': 'Send', onClick: () => void send() }, icon('arrow-up', 16));
+  // In the send button's place while the agent works on this page's turn.
+  const stopButton = el('button', { class: 'send-btn', 'aria-label': 'Stop', title: 'Stop', hidden: true, onClick: () => void stop() }, icon('square', 12));
+  const composerHint = el('span', { class: 'hint' });
+  const composerBox = el('div', { class: 'composer-wrap' },
+    el('div', { class: 'composer' }, composer, el('div', { class: 'bar' }, composerHint, sendButton, stopButton)));
+  /**
+   * Searches every conversation, not just the 50 listed, a moment after
+   * typing stops. The list filters what it has at once meanwhile; the
+   * daemon's answer replaces it for the query it answered, latest only.
+   */
+  let searches = 0;
+  let searchTimer;
+  const runSearch = async () => {
+    const ticket = ++searches;
+    const query = search.value.trim();
+    if (!query) {
+      state.found = undefined;
+      update();
+      return;
+    }
+    const listed = await api.sessions(agentId, 50, query).catch(() => undefined);
+    if (ticket !== searches || listed === undefined) {
+      return;
+    }
+    // Tagged with its query: once the box says something else, it no longer applies.
+    state.found = { query, sessions: listed.sessions ?? [] };
+    update();
+  };
+  const search = el('input', {
+    type: 'search',
+    placeholder: 'Search by title',
+    'aria-label': 'Search conversations by title',
+    onInput: () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => void runSearch(), 200);
+      update();
     },
   });
 
@@ -130,16 +209,62 @@ export const renderAgent = (agentId, initialSessionId) => {
 
   // ---- transcript --------------------------------------------------------
 
+  /** The open conversation's title: its first message, once there is one. */
+  const titleOfOpen = () => {
+    // The daemon's rule (`sessionTitle`): what was said to the agent comes
+    // before what it only overheard.
+    const said = (message) => message.role === 'user' && typeof message.content === 'string' && message.content.trim();
+    const first = state.messages.find((message) => said(message) && !message.overheard && !message.observed)
+      ?? state.messages.find(said);
+    if (first) {
+      return firstLine(first.content, 120);
+    }
+    return state.unsent ? 'New conversation' : conversationTitle({ id: state.sessionId ?? '' }, { schedules: store.schedules });
+  };
+
+  const conversationHeader = () => {
+    if (state.unsent && state.messages.length === 0) {
+      return null;
+    }
+    const source = sourceOf(state.sessionId ?? '', { schedules: store.schedules });
+    const started = state.messages.find((message) => message.createdAt)?.createdAt;
+    const count = state.messages.filter((message) => (message.role === 'user' || message.role === 'assistant') && message.content).length;
+    return el('div', { class: 'conv-header' },
+      el('div', { class: 'title' }, titleOfOpen()),
+      el('div', { class: 'meta' }, icon(source.icon, 13),
+        el('span', {}, `Started on ${source.label}${started ? ` · ${when(started)}` : ''} · ${count} message${count === 1 ? '' : 's'}`)));
+  };
+
   const paintTranscript = () => {
     const settled = state.settled !== undefined && state.settled.sessionId === state.sessionId
       ? settledLines(state.messages, state.settled.lines)
       : new Map();
-    paintItems(transcriptBox, transcriptItems({
+    const items = transcriptItems({
       messages: state.messages,
       toolLines: state.toolLines,
       streaming: state.streaming,
       settled,
-    }));
+    });
+    // An approval this conversation is waiting on belongs where the person
+    // is looking: at the end of the thread, before the reply still arriving.
+    const waiting = store.approvals
+      .filter((request) => request.sessionId === state.sessionId)
+      .map((request) => ({ kind: 'approval', node: approvalCard(request) }));
+    const streamingAt = items.findIndex((item) => item.streaming);
+    if (streamingAt >= 0) {
+      items.splice(streamingAt, 0, ...waiting);
+    } else {
+      items.push(...waiting);
+    }
+    if (state.error) {
+      items.push({ kind: 'approval', node: el('div', { class: 'msg-error', role: 'alert' }, state.error) });
+    } else if (state.note) {
+      items.push({ kind: 'approval', node: el('div', { class: 'msg-note', role: 'status' }, state.note) });
+    }
+    if (state.messages.length > 0 && state.sessionId && !state.unsent) {
+      state.titles.set(state.sessionId, titleOfOpen());
+    }
+    paintItems(transcriptBox, transcriptColumn, items, conversationHeader());
   };
 
   // ---- data --------------------------------------------------------------
@@ -147,6 +272,10 @@ export const renderAgent = (agentId, initialSessionId) => {
   const loadSessions = async () => {
     const listed = await api.sessions(agentId, 50).catch(() => ({ sessions: [] }));
     state.sessions = listed.sessions ?? [];
+    if (search.value.trim()) {
+      // A conversation that started or changed may match now.
+      void runSearch();
+    }
     if (!state.sessionId) {
       const newest = state.sessions[0]?.id;
       state.sessionId = newest ?? newSessionId(agentId);
@@ -204,6 +333,7 @@ export const renderAgent = (agentId, initialSessionId) => {
     state.turnId = state.turns.get(sessionId);
     state.settled = undefined;
     state.sending = state.turnId !== undefined || state.awaitingSend.has(sessionId);
+    state.note = undefined;
     state.tab = 'chat';
     void loadTranscript();
     if (state.sending) {
@@ -221,6 +351,7 @@ export const renderAgent = (agentId, initialSessionId) => {
     state.pending = [];
     state.turnId = undefined;
     state.sending = false;
+    state.note = undefined;
     state.messages = [];
     state.streaming = '';
     state.toolLines = [];
@@ -244,6 +375,11 @@ export const renderAgent = (agentId, initialSessionId) => {
     }
     state.sending = true;
     state.error = undefined;
+    state.note = undefined;
+    if (state.stopping === state.sessionId) {
+      // A stop for a turn that ended while nobody was looking at it.
+      state.stopping = undefined;
+    }
     composer.value = '';
     // Which conversation this message is for. Opening or starting another one
     // while the POST is in flight would otherwise stamp this turn's id onto
@@ -288,6 +424,9 @@ export const renderAgent = (agentId, initialSessionId) => {
       for (const envelope of queued) {
         applyEnvelope(envelope);
       }
+      // Stop waits for this answer (see `update`), and nothing else may
+      // repaint the composer before the turn's first event arrives.
+      update();
       if (state.reconcileAfterSend.delete(sentTo)) {
         // The stream came back while this POST was in flight. Now there is a
         // turn id and a stored session, so the store can finally say whether
@@ -316,6 +455,39 @@ export const renderAgent = (agentId, initialSessionId) => {
     }
   };
 
+  /**
+   * Stops this page's turn. The turn ends the way any failed turn does,
+   * with `session.failed` carrying the stop's reason, which is what clears
+   * the composer; nothing here assumes the stop worked.
+   */
+  const stop = async () => {
+    const sessionId = state.sessionId;
+    if (!sessionId || !state.sending || state.stopping === sessionId) {
+      return;
+    }
+    state.stopping = sessionId;
+    update();
+    try {
+      const result = await api.stopSession(sessionId);
+      if (result.stopped === 0 && state.sessionId === sessionId) {
+        // No turn was running: it ended while the click was on its way, and
+        // its end may have been missed. The store says how it went. Tasks
+        // the stop reached don't change that; their stops end no turn here.
+        state.stopping = undefined;
+        await reconcile();
+      }
+    } catch (error) {
+      if (state.stopping === sessionId) {
+        state.stopping = undefined;
+      }
+      if (state.sessionId === sessionId) {
+        state.error = `Couldn't stop it: ${error.message}`;
+        paintTranscript();
+        update();
+      }
+    }
+  };
+
   // ---- live --------------------------------------------------------------
 
   /**
@@ -331,7 +503,7 @@ export const renderAgent = (agentId, initialSessionId) => {
   const shadowKey = (callId, toolName) => `${callId}\u0000${toolName}`;
 
   /** One tool status line, with the decision that arrived ahead of it when it is the line one belongs beside. */
-  const addToolLine = (text, callId, toolName, decides) => {
+  const addToolLine = (text, callId, toolName, decides, phase) => {
     const decision = decides ? state.decisions.get(callId) : undefined;
     if (decision !== undefined) {
       state.decisions.delete(callId);
@@ -342,7 +514,7 @@ export const renderAgent = (agentId, initialSessionId) => {
     if (waiting !== undefined && waiting.length === 0) {
       state.shadows.delete(key);
     }
-    state.toolLines = [...state.toolLines, { text, callId, toolName, decides, ...(decision ? { decision } : {}), ...(shadow ? { shadow } : {}) }];
+    state.toolLines = [...state.toolLines, { text, callId, toolName, decides, phase, ...(decision ? { decision } : {}), ...(shadow ? { shadow } : {}) }];
     paintTranscript();
   };
 
@@ -447,27 +619,42 @@ export const renderAgent = (agentId, initialSessionId) => {
         break;
       }
       case 'tool.called':
-        addToolLine(`running ${event.call.toolName}…`, event.call.id, event.call.toolName, true);
+        addToolLine(`running ${event.call.toolName}…`, event.call.id, event.call.toolName, true, 'running');
         break;
       case 'tool.completed':
-        addToolLine(`${event.result.toolName} ${event.result.ok ? 'finished' : 'failed'}`, event.result.callId, event.result.toolName, false);
+        addToolLine(`${event.result.toolName} ${event.result.ok ? 'finished' : 'failed'}`, event.result.callId, event.result.toolName, false, event.result.ok ? 'done' : 'failed');
         break;
       case 'tool.denied':
-        addToolLine(`${event.call.toolName} was denied`, event.call.id, event.call.toolName, true);
+        addToolLine(`${event.call.toolName} was denied`, event.call.id, event.call.toolName, true, 'denied');
         break;
       case 'tool.approval-requested':
-        addToolLine(`${event.call.toolName} is waiting for approval`, event.call.id, event.call.toolName, false);
+        addToolLine(`${event.call.toolName} is waiting for approval`, event.call.id, event.call.toolName, false, 'waiting');
         break;
       case 'session.failed':
         settleTurn(envelope);
-        state.error = event.error;
+        // "Stopped." only when the stop is what ended it: a turn that failed
+        // on its own just before the stop reached it still says why.
+        if (state.stopping === envelope.sessionId && String(event.error ?? '').includes(STOPPED_HERE)) {
+          state.note = 'Stopped.';
+        } else {
+          state.error = event.error;
+        }
+        if (state.stopping === envelope.sessionId) {
+          state.stopping = undefined;
+        }
         state.sending = false;
         state.turnId = undefined;
         state.turns.delete(envelope.sessionId);
         void loadTranscript();
+        // A first turn that failed or was stopped still made a conversation.
+        void loadSessions();
         break;
       case 'session.completed':
         settleTurn(envelope);
+        if (state.stopping === envelope.sessionId) {
+          // It finished before the stop reached it.
+          state.stopping = undefined;
+        }
         state.sending = false;
         state.turnId = undefined;
         state.turns.delete(envelope.sessionId);
@@ -494,17 +681,7 @@ export const renderAgent = (agentId, initialSessionId) => {
     applyEnvelope(envelope);
   });
 
-  // ---- tabs --------------------------------------------------------------
-
-  const chatTab = () => el('div', { class: 'chat' },
-    transcriptBox,
-    state.error ? el('div', { class: 'notice bad' }, state.error) : null,
-    el('div', { class: 'composer' },
-      composer,
-      el('button', { class: 'primary', disabled: state.sending || !state.sessionId, onClick: () => void send() },
-        state.sending ? 'Working…' : 'Send'),
-    ),
-  );
+  // ---- layout ------------------------------------------------------------
 
   const settingsTab = createSettingsTab({
     agentId,
@@ -514,25 +691,63 @@ export const renderAgent = (agentId, initialSessionId) => {
     setError: (message) => { state.error = message; },
   });
 
-  const update = () => {
-    const body = state.tab === 'chat' ? chatTab()
-      : state.tab === 'activity' ? activityPanel({ activity: store.activity, sessions: state.sessions, sessionId: state.sessionId })
-        : settingsTab();
+  /**
+   * Shows a tab. History is the shell's: a tab click goes through
+   * `navigate`, which pushes the URL and calls this, and Back or Forward
+   * call this from the shell's popstate. Touching history here replaced the
+   * entry being left, so Back skipped over it.
+   */
+  const showTab = (tab) => {
+    state.tab = tab === 'settings' ? 'settings' : 'chat';
+    update();
+  };
 
-    node.replaceChildren(
-      el('div', { class: 'column' },
-        el('section', { class: 'card' },
-          agentHeader({ current: agent(), agentId, tab: state.tab, onTab: (tab) => { state.tab = tab; update(); } }),
-          state.tab === 'chat'
-            ? el('div', {}, el('label', {}, 'Conversation'), sessionPicker({ sessions: state.sessions, sessionId: state.sessionId, onOpen: openSession }))
-            : null,
-          body,
-        ),
-      ),
-      el('div', { class: 'column' },
-        conversationList({ sessions: state.sessions, sessionId: state.sessionId, onOpen: openSession, onNew: startSession }),
-      ),
+  const update = () => {
+    const current = agent();
+    composer.placeholder = `Message ${current?.name ?? 'this agent'}…`;
+    sendButton.disabled = state.sending || !state.sessionId;
+    sendButton.hidden = state.sending;
+    stopButton.hidden = !state.sending;
+    // Not until the POST has answered: before then there may be no turn to
+    // stop yet, and nothing would say so.
+    const stoppingHere = state.stopping !== undefined && state.stopping === state.sessionId;
+    stopButton.disabled = stoppingHere || (state.sessionId !== undefined && state.awaitingSend.has(state.sessionId));
+    composerHint.textContent = stoppingHere ? 'Stopping…' : state.sending ? 'Working…' : '';
+    const drawerScroll = node.querySelector('.drawer .list-scroll')?.scrollTop ?? 0;
+
+    const pane = el('div', { class: 'chat-pane' },
+      topBar({
+        current,
+        agentId,
+        tab: state.tab,
+        onTab: (tab) => navigate({ name: 'agent', agentId, ...(tab === 'settings' ? { tab } : {}) }),
+        drawerOpen: state.drawerOpen,
+        onToggleDrawer: () => { state.drawerOpen = !state.drawerOpen; update(); },
+        onNew: () => { navigate({ name: 'agent', agentId, fresh: true }); composer.focus(); },
+      }),
+      ...(state.tab === 'chat'
+        ? [transcriptBox, composerBox]
+        : [el('div', { class: 'page-scroll' }, el('div', { class: 'page-body' }, settingsTab()))]),
     );
+    const drawer = state.tab === 'chat' && state.drawerOpen
+      ? conversationDrawer({
+          current,
+          sessions: state.sessions,
+          found: state.found,
+          sessionId: state.sessionId,
+          unsent: state.unsent,
+          titles: state.titles,
+          schedules: store.schedules,
+          search,
+          onOpen: openSession,
+          onClose: () => { state.drawerOpen = false; update(); },
+        })
+      : null;
+    node.replaceChildren(pane, ...(drawer ? [drawer] : []));
+    const scroller = node.querySelector('.drawer .list-scroll');
+    if (scroller) {
+      scroller.scrollTop = drawerScroll;
+    }
     paintTranscript();
   };
 
@@ -580,6 +795,11 @@ export const renderAgent = (agentId, initialSessionId) => {
     if (state.sessionId) {
       state.turns.delete(state.sessionId);
     }
+    // The turn a stop was for has ended, however it ended; its marker would
+    // otherwise disable Stop on every later turn here.
+    if (state.stopping === state.sessionId) {
+      state.stopping = undefined;
+    }
     state.pending = [];
     state.streaming = '';
     state.toolLines = [];
@@ -593,7 +813,23 @@ export const renderAgent = (agentId, initialSessionId) => {
   };
 
   update();
+  if (fresh) {
+    // Asked for a new conversation (Home's New chat): mint it now, and the
+    // listing below will not replace it with the newest stored one.
+    startSession();
+  }
   void loadSessions();
 
-  return { node, update, openSession, reconcile, destroy: detach };
+  return {
+    node,
+    update,
+    openSession,
+    startSession,
+    showTab,
+    reconcile,
+    destroy: () => {
+      clearTimeout(searchTimer);
+      detach();
+    },
+  };
 };

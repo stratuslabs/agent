@@ -45,16 +45,24 @@ export interface PendingApprovalPost {
   oneShot: boolean;
   /** What `always` would grant, from the request, for the same reason. */
   always?: AlwaysMeans;
+  /** The background task whose worker asked, kept so the settled line names it too. */
+  taskId?: string;
   agentId: string;
   /** Bound at render time, so a later config change cannot widen a live request. */
   approvers: Set<string>;
+  /**
+   * Whether the prompt showed the call's whole input, nothing truncated.
+   * Passed on with the click so a yes given on a cut prompt can't vouch for
+   * the part the approver never saw (`ApprovalOutcome.shownInFull`).
+   */
+  shownInFull: boolean;
 }
 
 /**
  * Whether `actor` may decide `post`. Bound when the prompt was posted, so a
  * later config change cannot widen a live request, and checked against the
  * app's approvers now as well, so someone removed while the daemon runs
- * (a reload, AGT-337) cannot decide a prompt posted while they were one.
+ * (a reload) cannot decide a prompt posted while they were one.
  */
 export const mayDecide = (
   post: { connection: AgentConnection; approvers: Set<string> },

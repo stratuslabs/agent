@@ -46,6 +46,8 @@ const seedHome = async (): Promise<{ home: string; stratus: string; stampBytes: 
   // and workspaces (large, and moved rather than rewritten).
   await writeFile(path.join(stratus, 'credentials.json'), '{"anthropic":{"type":"api_key","value":"sk-ant-FIXTURE"}}\n');
   await writeFile(path.join(stratus, 'gateway-token'), 'token-FIXTURE\n');
+  await writeFile(path.join(stratus, 'chatgpt-sign-in.json'), '{"session":{"refreshToken":"rt-FIXTURE"}}\n');
+  await writeFile(path.join(stratus, 'chatgpt-sign-in.lock'), '');
   await writeFile(path.join(stratus, 'gateway.json'), '{"port":1}\n');
   await writeFile(path.join(stratus, 'grants.lock'), '');
   await mkdir(path.join(stratus, 'logs'), { recursive: true });
@@ -109,7 +111,7 @@ test('a run that applies a data migration first copies the state files into a da
 
   const manifest = JSON.parse(await readFile(path.join(backup!.path, 'backup.json'), 'utf8'));
   assert.deepEqual(manifest.from, JSON.parse(stampBytes));
-  assert.deepEqual(manifest.migrations, ['0004-per-agent-workspaces', '0005-safe-tools-default', '0006-task-notes-expiry-notice']);
+  assert.deepEqual(manifest.migrations, ['0004-per-agent-workspaces', '0005-safe-tools-default', '0006-task-notes-expiry-notice', '0007-stratus-agent-soul']);
   assert.equal(manifest.createdAt, backup!.createdAt);
 
   // Owner-only: it holds every agent's conversations and memories.

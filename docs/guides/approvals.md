@@ -150,8 +150,15 @@ control API's event stream carries only its `session.usage`. It sees:
 - **the request**: only what the people the agent serves wrote in this
   conversation (newest last, up to 4 KB), or a schedule's or trigger's own
   prompt (never the event text a trigger delivers, and nothing at all when
-  the schedule was set by a conversation that had read outside content), or
-  a delegating agent's instruction, marked as such;
+  the schedule was set by a conversation that had read outside content,
+  unless a person approved that exact `schedule.every`, `schedule.at` or
+  `schedule.on` call when it was set on a prompt that showed the whole call
+  (a Slack prompt that cut long arguments, or a terminal prompt that capped
+  them, doesn't count); a standing
+  grant, the open posture or shadow running it without asking, a rule or
+  the reviewer allowing it doesn't count, and neither does a schedule set
+  before this was recorded), or a delegating agent's instruction, marked as
+  such;
 - **the proposed call**: tool, risk, the first line of the tool's
   description (never for an `mcp.*` tool, whose description its server
   wrote) and input, marked as data the agent composed. A call over 8 KB
@@ -214,17 +221,21 @@ Each decision is a `permission.decided` event with its verdict, the check
 that made it (`rule`, `review`, or the usual layers) and a fixed code for
 the reviewer's reason (`asked-for`, `not-asked-for`,
 `follows-outside-content`, `sends-secret`, `new-destination`, `unclear`,
-`review-failed`). The reviewer's own words go only to the agent and to the
-approver, since they can echo the call's input. The dashboard's live view
+`review-failed`). The reviewer's own words never go on an event, since they
+can echo the call's input: on an enforced review they go only to the agent
+and to the approver. The dashboard's live view
 shows each decision beside its call, and a shadow one as `would have
 blocked` beside it, drawn dashed, even when the review finishes after the
 turn has. The daemon log gets one line per review
-decision with `verdict=` and `code=` (a shadow one starts with `shadow`),
-which is what to count:
+decision with `verdict=` and `code=`, which is what to count. A shadow one
+starts with `shadow` and also carries the reviewer's one-line reason as
+`why="…"`, with stored credential values redacted, so a shadow run can show
+why review would have asked or blocked. That line can paraphrase the
+conversation, so treat the log as private while shadow is on:
 
 ```text
 approvals: posture review for atlas (model claude-haiku-5-5, shadow: reviewed and logged, never enforced)
-atlas: shadow [review] message.send was blocked by the reviewer (not-asked-for) verdict=block code=not-asked-for (session slack:atlas:…)
+atlas: shadow [review] message.send was blocked by the reviewer (not-asked-for) verdict=block code=not-asked-for why="nobody here asked to post in C0123" (session slack:atlas:…)
 ```
 
 To turn it off, set `posture` back to `open` or `guarded`; your rules stay
@@ -279,12 +290,14 @@ page and you have asked for that to cost it its grants; see
 
 A tool that declares no risk counts as `gated`, never `safe` — forgetting
 to classify something should cost a prompt, not an unattended command. Most
-built-in tools (`demo.echo`, `memory.remember`, `memory.recall`,
-`memory.forget`, `agent.delegate`, `schedule.list`, `schedule.cancel`) are
-`safe`; the built-in exceptions are `schedule.every`, `schedule.at`,
-`schedule.on` and `message.send`, which are `gated` because they act past
-the end of the turn — see [Schedules](./schedules.md). `agent.delegate` is
-`gated` too once the conversation has read external content; see
+built-in tools (`demo.echo`, which only an agent on the demo provider is
+given, `memory.remember`, `memory.recall`,
+`memory.forget`, `agent.delegate`, `agent.messageTask`, `credential.request`,
+`schedule.list`, `schedule.cancel`) are `safe`; the built-in exceptions are `schedule.every`,
+`schedule.at`, `schedule.on` and `message.send`, which are `gated` because
+they act past the end of the turn — see [Schedules](./schedules.md).
+`agent.delegate`, `agent.messageTask` and `credential.request` are `gated`
+too once the conversation has read external content; see
 [After an agent reads the web](#after-an-agent-reads-the-web). Anything you install is where this
 starts to bite, which is what [Tools](./tools.md) is about.
 
@@ -469,22 +482,23 @@ warning naming the file.
 
 ## Commands you installed for your agents
 
-A tool you install on the host for your agents to use (`agentboard`, your
-test runner, `gh`) shouldn't need an approval each time. List it once in
+A tool you install on the host for your agents to use (your issue
+tracker's CLI, your test runner, `gh`) shouldn't need an approval each
+time. List it once in
 `~/.stratus/config.json`:
 
 ```jsonc
 {
   "approvals": {
-    "commands": ["agentboard", "gh pr"],                 // every agent
+    "commands": ["tracker", "gh pr"],                    // every agent
     "agents": { "nova": { "commands": ["pnpm test"] } }  // adds to the list above for nova
   }
 }
 ```
 
 Each entry is a command and, optionally, the subcommands it's limited to.
-Whatever follows may vary: `agentboard` covers `agentboard task get 311`
-and `agentboard list --column todo`, and `pnpm test` covers
+Whatever follows may vary: `tracker` covers `tracker task get 311`
+and `tracker list --column todo`, and `pnpm test` covers
 `pnpm test --filter cli` but not `pnpm publish`. The same things stay
 refused as for an **Always allow** scope: destructive flags like
 `--force`, `-f`, and `--hard`, whatever the built-in list refuses for that
@@ -723,7 +737,7 @@ config:
 
 ```jsonc
 "approvals": {
-  "channels": ["slack:T0123ABCD/C0C1YV12SLC"],
+  "channels": ["slack:T0123ABCD/C0EXAMPLE01"],
   "agents": { "nova": { "channels": ["slack:*"] } }
 }
 ```
@@ -945,16 +959,34 @@ and a schedule's pre-authorized destination — a schedule that reads the web
 and reports to the channel you approved it for is the job it was approved
 to do, and the page can only change the words it sends there.
 
-One `safe` tool changes with the label itself, whatever `externalContent`
-says: `agent.delegate`. Once a conversation has read external content, a
-delegation is judged as a `gated` call, so your posture, your grants and
-this gate decide it exactly as they would `message.send`. A delegate runs
-under its own tools, credentials and memory, which is the move an
-instruction on a page would want. Under `headless` with `guarded`, it is
-refused; with `open`, it runs unless `externalContent` is `gate`. The
-teammate's own conversation starts at the same label, so the rule holds
-down a chain. A conversation that hasn't read anything from outside
-delegates without asking, as before.
+Three `safe` tools change with the label itself, whatever `externalContent`
+says: `agent.delegate`, `agent.messageTask` and `credential.request`. Once a
+conversation has read external content, each call to them is judged as a
+`gated` call, so
+your posture, your grants and this gate decide it exactly as they would
+`message.send`.
+
+- **`agent.delegate`.** A delegate runs under its own tools, credentials
+  and memory, which is the move an instruction on a page would want. Under
+  `headless` with `guarded`, it is refused; with `open`, it runs unless
+  `externalContent` is `gate`. The teammate's own conversation starts at
+  the same label, so the rule holds down a chain.
+- **`agent.messageTask`.** A follow-up steers a background task that is
+  already running, with that task's tools, so a page must not be able to
+  write one. The follow-up also carries the conversation's label into the
+  task's turn, as any message sent during a turn does.
+- **`credential.request`.** A page can tell an agent to ask a person for a
+  key, with an `env` its shell could then read, and the form shows the
+  agent's reason, not the page behind it. So the request is judged before
+  any form or link goes up: under `guarded` an approver is asked first
+  unless a grant covers it (under `headless`, it is refused), and under
+  `review` your rules and the reviewer decide. Under `open` the request
+  goes straight to the form, as it does in a clean conversation, unless
+  `externalContent` is `gate`; that setting is the only thing that changes
+  it there.
+
+In a conversation that hasn't read anything from outside, all three run
+without a check, as before.
 
 Three limits to know before relying on it:
 

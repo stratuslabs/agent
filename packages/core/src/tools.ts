@@ -135,7 +135,7 @@ const isObjectValue = (value: JsonValue | undefined): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
- * The post a tool result carries for its conversation (AGT-324): an ok
+ * The post a tool result carries for its conversation: an ok
  * result whose object output has `post: { text, slack?: { blocks } }`,
  * `text` holding more than whitespace. The one reading of that convention,
  * shared by the channel that posts it, the gateway that counts a turn
@@ -396,6 +396,26 @@ export const originOf = (rawUrl: string): string | undefined => {
  */
 export const matchesToolAllowlist = (toolName: string, allowlist: readonly string[]): boolean =>
   matchesGlobbedAllowlist(toolName, allowlist, '.*');
+
+/**
+ * Whether an agent's `tools:` list lets it call `name`, before any tool a
+ * host grants every agent. An omitted list is the tools registered at risk
+ * `safe` (or every tool where the host passes `unlistedTools: 'every'`); a
+ * name nothing registered passes, so the call is refused as not found. The
+ * runner's gate and a host narrowing a turn's tools (a soul's `front:`)
+ * both read the list through here, so the two can't disagree.
+ */
+export const toolListAllows = (
+  name: string,
+  allowlist: readonly string[] | undefined,
+  registered: Pick<Tool, 'risk'> | undefined,
+  unlistedTools: UnlistedTools | undefined,
+): boolean => {
+  if (allowlist === undefined) {
+    return unlistedTools === 'every' || registered === undefined || resolveToolRisk(registered) === 'safe';
+  }
+  return matchesToolAllowlist(name, allowlist);
+};
 
 /**
  * Whether an allowlist entry and a declared namespace select any of the
@@ -746,6 +766,15 @@ export const DEFAULT_SUBPROCESS_PASS_ENV: readonly string[] = ['PATH', 'HOME', '
 export interface ExecutionContext {
   signal?: AbortSignal;
   /**
+   * The id of the call being run (`ToolCall.id`), as the transcript records
+   * it, set by the runner on the kernel loop and on a hosted call alike. A
+   * tool whose effect must happen once per call, however often a host asks
+   * it to run that call, keys on it. Providers may reuse an id across
+   * responses, so a key should pair it with the assistant message that
+   * carries the call. Absent when a host runs a tool without the runner.
+   */
+  callId?: string;
+  /**
    * Label this one call's output — the per-call half of the producer
    * channel, for a tool whose output is only sometimes external: an
    * `fs.read` of a file the agent downloaded, an MCP tool with mixed
@@ -766,6 +795,16 @@ export interface ExecutionContext {
    * refuses when that is lower. A tool without the hook can ignore it.
    */
   decidedTrust?: TrustLevel;
+  /**
+   * Who said yes to this very call, when a person did: set by the runner
+   * only when the policy's report of the decision that let the call run
+   * names them (`ApprovalDecision.approvedBy`). Absent for a call that ran
+   * on anything else, such as a safe tool, a standing grant, an open
+   * posture, an operator rule or a reviewer. A tool that records what a
+   * person approved, like a schedule's prompt, reads it here; one that
+   * doesn't can ignore it.
+   */
+  approvedBy?: string;
   /**
    * Hand the model an image with this call's result — a screenshot a tool
    * took, an image file it read — so the agent can actually look at it
@@ -867,7 +906,7 @@ export interface Tool {
    * time, in order, because a call may depend on what the one before it
    * did — and calls that each change nothing cannot. So a run of
    * consecutive calls that are all read-only *and* `safe` goes out
-   * together (card 956): only `safe`, because any other call may be held
+   * together: only `safe`, because any other call may be held
    * for a human, and those questions are asked one at a time, in order,
    * with one durable checkpoint per session. A tool that also lowers trust
    * before it runs (`trustBeforeCall`), or whose risk rises with the label
@@ -1065,6 +1104,14 @@ export interface ApprovalDecision {
   reviewCode?: string;
   /** True for a decision worked out without acting on it (shadow mode). */
   shadow?: boolean;
+  /**
+   * On an allow a person gave for this call: who, as the approval's
+   * transport named them (a channel-native user id), or the policy's word
+   * for a person it can't name. Set on no other decision, a standing grant
+   * included. The runner hands it to the tool as
+   * `ExecutionContext.approvedBy` and keeps it off the bus.
+   */
+  approvedBy?: string;
 }
 
 /**

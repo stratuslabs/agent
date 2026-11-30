@@ -1,5 +1,6 @@
 import { chmodSync, closeSync, constants, ftruncateSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { DatabaseSync } from 'node:sqlite';
 import type { StateEnvironment } from './environment.ts';
 import { grantsLockPath } from './paths.ts';
@@ -190,6 +191,54 @@ export const claimFileLock = (lockPath: string, options: { waitMs?: number } = {
 };
 
 /**
+ * Whether some holder has the lock at this path right now, asked without
+ * taking it: true, false, or undefined when this process cannot tell.
+ *
+ * For a reader that only wants to know (doctor, health): is there a daemon
+ * on this home even though it published no control API. Claiming the lock
+ * to find out would create the file, and while held for that instant would
+ * refuse the very daemon being asked about; this opens the file read-only,
+ * creates nothing, and needs only a shared lock for one read. A holder's
+ * exclusive transaction refuses that read, which is the answer.
+ *
+ * False for a file that does not exist, is a symlink (a claim refuses one,
+ * so nobody holds it), or is not a database (a claim empties one before
+ * holding it). Undefined when the file is there but this process may not
+ * open or read it, a sandboxed shell for one: no holder seen is not no
+ * holder.
+ *
+ * The one read holds a shared lock for microseconds. A claim made in that
+ * same instant (`claimHome` waits for nothing) would be refused as if the
+ * home were held; the window is small enough that a human-run doctor or a
+ * health check every few seconds will not meet it in practice, and a
+ * refused start says why and can be repeated.
+ */
+export const fileLockHeld = (lockPath: string): boolean | undefined => {
+  try {
+    if (lstatSync(lockPath).isSymbolicLink()) {
+      return false;
+    }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : undefined;
+  }
+  const { DatabaseSync: Database } = sqlite();
+  let db: DatabaseSync;
+  try {
+    db = new Database(lockPath, { readOnly: true });
+  } catch {
+    return undefined;
+  }
+  try {
+    db.prepare('SELECT count(*) FROM sqlite_master').get();
+    return false;
+  } catch (error) {
+    return isBusy(error) ? true : isNotADatabase(error) ? false : undefined;
+  } finally {
+    db.close();
+  }
+};
+
+/**
  * How long a grant read or revoke waits for the other side. A revoke
  * rewrites one small file, so anything longer than this is a process that
  * is stuck rather than busy.
@@ -279,6 +328,27 @@ export const grantWriteSerializer = (env: StateEnvironment, options: { waitMs?: 
     serializeFileWrite(grantsLockPath(env), write, { waitMs: options.waitMs ?? GRANTS_LOCK_WAIT_MS });
 
 /**
+ * Take the lock without blocking the thread: try at once, and while another
+ * process holds it, try again every `pollMs` until `waitMs` has passed, then
+ * `FileLockHeldError`. For a lock whose holder may take a while, such as a
+ * network round trip, where `claimFileLock`'s blocking wait would stall
+ * everything else this process runs for as long.
+ */
+const claimFileLockPolling = async (lockPath: string, waitMs: number, pollMs: number): Promise<FileLock> => {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return claimFileLock(lockPath);
+    } catch (error) {
+      if (!(error instanceof FileLockHeldError) || Date.now() >= deadline) {
+        throw error;
+      }
+    }
+    await sleep(Math.max(1, Math.min(pollMs, deadline - Date.now())));
+  }
+};
+
+/**
  * Run an async check-and-write under a file lock: queued behind every
  * other write this process makes under the same lock path, so in-process
  * writers take turns rather than block the thread on a lock this process
@@ -286,15 +356,21 @@ export const grantWriteSerializer = (env: StateEnvironment, options: { waitMs?: 
  * it (up to `waitMs`, then `FileLockHeldError` and nothing written). The
  * queue is per lock path for the whole process, not per caller: two stores
  * over one file share it.
+ *
+ * With `pollMs`, waiting for another process does not block the thread
+ * (see `claimFileLockPolling`); without it, the wait blocks, as a short
+ * write lock can afford.
  */
 export const serializeFileWrite = <T>(
   lockPath: string,
   write: () => Promise<T>,
-  options: { waitMs?: number } = {},
+  options: { waitMs?: number; pollMs?: number } = {},
 ): Promise<T> => {
   const key = lockKey(lockPath);
   const run = async (): Promise<T> => {
-    const lock = claimFileLock(lockPath, { waitMs: options.waitMs ?? 0 });
+    const lock = options.pollMs === undefined
+      ? claimFileLock(lockPath, { waitMs: options.waitMs ?? 0 })
+      : await claimFileLockPolling(lockPath, options.waitMs ?? 0, options.pollMs);
     heldHere.add(key);
     try {
       return await write();

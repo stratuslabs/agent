@@ -17,6 +17,19 @@ export { BUILTIN_PROVIDER_NAMES, type BuiltinProviderName } from '@stratusagent/
 export { BUILTIN_EXECUTOR_NAME, BUILTIN_MEMORY_STORE_NAME } from '@stratusagent/core';
 
 export { syncDirectory, writeFileSynced } from './durable-write.ts';
+export {
+  CHATGPT_PLAN_SCOPE,
+  CHATGPT_SIGN_IN_LOCK_WAIT_MS,
+  type ChatGPTSignInFile,
+  type ChatGPTSignInLocation,
+  chatgptSignInLocation,
+  chatgptSignInStatus,
+  describeChatGPTSignIn,
+  type ChatGPTSignInSummary,
+  createChatGPTSignInFile,
+  hasChatGPTSignIn,
+  openChatGPTSignInFile,
+} from './chatgpt-sign-in.ts';
 export { createFileMemoryStore, createShardedFileMemoryStore, type FileMemoryStoreOptions } from './memory.ts';
 export {
   MEMORY_PASSES_FILENAME,
@@ -64,6 +77,8 @@ export {
   type AgentsHomePlan,
   type MovedHomeLink,
   resolveAgentsHome,
+  REMOVED_AGENTS_DIRNAME,
+  retireSoulFile,
   surfaceAgentsHome,
   visibleAgentDirIn,
   visibleSoulPathIn,
@@ -87,6 +102,8 @@ export {
   backupsDirPath,
   credentialsPath,
   credentialAuditPath,
+  chatgptSignInPath,
+  chatgptSignInLockPath,
   agentsDirPath,
   legacyMemoryFilePath,
   legacyMemoryFileIn,
@@ -115,10 +132,13 @@ export {
   promotedVersionPath,
   gatewayInfoPath,
   grantsLockPath,
+  homeLockPath,
+  updateLockPath,
 } from './paths.ts';
 
 export {
   claimFileLock,
+  fileLockHeld,
   FileLockHeldError,
   type FileLock,
   GRANTS_LOCK_WAIT_MS,
@@ -137,6 +157,7 @@ export {
   type CredentialProviderName,
   DEFAULT_ANTHROPIC_BASE_URL,
   DEFAULT_OPENAI_BASE_URL,
+  DEFAULT_CHATGPT_MODEL,
   DEFAULT_OPENAI_MODEL,
   defaultModelFor,
   withoutTrailingSlashes,
@@ -270,6 +291,9 @@ export {
 
 export {
   type ResolvedConfigLocation,
+  type ConfigDiscovery,
+  type SkippedConfigFile,
+  discoverConfigLocation,
   resolveConfigLocation,
   discoverActiveConfig,
   type TrustedConfigBlock,
@@ -279,7 +303,8 @@ export {
 } from './config-location.ts';
 
 export {
-  DEFAULT_STRATUS_AGENT,
+  LEGACY_DEFAULT_AGENT_ID,
+  stratusPersona,
   EVERY_TOOL,
   resolveSoulPath,
   resolveSoul,
@@ -323,6 +348,8 @@ export {
 export {
   createDemoTool,
   createDemoProvider,
+  DEMO_TOOL_NAME,
+  toolsForRuntime,
   FALLBACK_ACTIVE_METADATA_KEY,
   PROVIDER_STATE_METADATA_KEYS,
   redactProviderReplayState,
@@ -335,6 +362,14 @@ export {
   providerPackagesUsedBy,
   PROVIDER_PACKAGE_NAMES,
   type ProviderPackage,
+  CHATGPT_SIGN_IN_TIMEOUT_MS,
+  listChatGPTSignInModels,
+  runChatGPTSignIn,
+  runChatGPTSignOut,
+  type ChatGPTSignInRequest,
+  type ChatGPTModelChoice,
+  type ChatGPTSignInResult,
+  type ChatGPTSignOutResult,
 } from './provider-runtime.ts';
 
 export {

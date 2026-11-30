@@ -15,6 +15,7 @@ import {
   type ImageAttachment,
   type ImageReplayBudget,
   type JsonObject,
+  type JsonValue,
   type Message,
   type ModelProvider,
   type ProviderCallUsage,
@@ -67,7 +68,94 @@ interface OpenAICompatibleToolCall {
     name?: string;
     arguments?: string;
   };
+  /** Opaque data an endpoint attaches to the call; see `TOOL_CALL_EXTRAS_METADATA_KEY`. */
+  extra_content?: JsonValue;
 }
+
+/**
+ * Session metadata holding the `extra_content` an endpoint attached to a
+ * tool call, by call occurrence, beside the endpoint that attached it. Some
+ * endpoints refuse the next step unless every call goes back with its own,
+ * unchanged: Gemini's OpenAI-compatible API carries each call's thought
+ * signature there. Kept in the session rather than in the provider, as the
+ * Anthropic adapter keeps its raw turns, so it survives an approval wait,
+ * a restart and a reload; state lists the key, so it is left out of what
+ * people are shown and left behind on a rollover.
+ */
+export const TOOL_CALL_EXTRAS_METADATA_KEY = 'openaiCompatibleToolCallExtras';
+
+type StoredToolCallExtra = { endpoint: string; extra_content: JsonValue };
+
+/**
+ * How many calls carry each id, in a transcript's assistant messages.
+ *
+ * A call is stored and found by occurrence, the nth call with its id, not
+ * by id alone: ids are not unique across a transcript (the runner matches
+ * results by occurrence for the same reason), and an endpoint that sends
+ * `call-1` in every response would otherwise hand each call the newest
+ * one's data. Counted over the stored transcript, which only grows, so a
+ * call keeps its number across reloads.
+ */
+const toolCallCounts = (messages: readonly Message[]): Map<string, number> => {
+  const counts = new Map<string, number>();
+  for (const message of messages) {
+    for (const call of message.role === 'assistant' ? message.toolCalls ?? [] : []) {
+      counts.set(call.id, (counts.get(call.id) ?? 0) + 1);
+    }
+  }
+  return counts;
+};
+
+const occurrenceKey = (callId: string, occurrence: number): string => `${occurrence}:${callId}`;
+
+const storedToolCallExtras = (session: ProviderRequest['session']): JsonObject | undefined => {
+  const stored = session.metadata?.[TOOL_CALL_EXTRAS_METADATA_KEY];
+  return typeof stored === 'object' && stored !== null && !Array.isArray(stored) ? stored : undefined;
+};
+
+/**
+ * The `extra_content` to send back with a call, only to the endpoint that
+ * attached it: on a fallback or a changed `baseUrl`, one vendor's opaque
+ * data is not another's to read, or to reject the request over.
+ */
+const storedExtraContent = (stored: JsonObject, key: string, endpoint: string): JsonValue | undefined => {
+  const entry = Object.hasOwn(stored, key) ? stored[key] : undefined;
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    return undefined;
+  }
+  return entry.endpoint === endpoint && entry.extra_content !== undefined ? entry.extra_content : undefined;
+};
+
+/**
+ * Keeps a response's extras, `extras[i]` for `calls[i]`, numbered after the
+ * calls the session already holds: the runner records these calls next.
+ */
+const storeToolCallExtras = (
+  session: ProviderRequest['session'],
+  calls: readonly ToolCall[],
+  extras: ReadonlyArray<JsonValue | undefined>,
+  endpoint: string,
+): void => {
+  if (!extras.some((extra) => extra !== undefined)) {
+    return;
+  }
+  const metadata = (session.metadata ??= {});
+  const stored = storedToolCallExtras(session) ?? {};
+  const seen = toolCallCounts(session.messages);
+  calls.forEach((call, index) => {
+    const occurrence = (seen.get(call.id) ?? 0) + 1;
+    seen.set(call.id, occurrence);
+    const extra_content = extras[index];
+    if (extra_content === undefined) {
+      return;
+    }
+    const entry: StoredToolCallExtra = { endpoint, extra_content };
+    // Defined rather than assigned, so no key, whatever its id, can reach
+    // the object's prototype.
+    Object.defineProperty(stored, occurrenceKey(call.id, occurrence), { value: entry, enumerable: true, writable: true, configurable: true });
+  });
+  metadata[TOOL_CALL_EXTRAS_METADATA_KEY] = stored;
+};
 
 /**
  * A user turn's content on the chat-completions wire: a string when it is
@@ -87,6 +175,7 @@ interface OpenAICompatibleMessage {
     id: string;
     type: 'function';
     function: { name: string; arguments: string };
+    extra_content?: JsonValue;
   }>;
   tool_call_id?: string;
 }
@@ -275,7 +364,7 @@ export const createOpenAICompatibleProvider = ({
       // endpoint that just said it takes none.
       let imagesRetried = false;
       for (;;) {
-        const { messages, sent } = createOpenAICompatibleMessages(request, systemPrompt, toolNames, vision && !imagesRetried, imageReplayBudget);
+        const { messages, sent } = createOpenAICompatibleMessages(request, systemPrompt, toolNames, vision && !imagesRetried, imageReplayBudget, normalizedBaseUrl);
         try {
           response = await fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
             method: 'POST',
@@ -404,7 +493,7 @@ export const createOpenAICompatibleProvider = ({
         builder.addText(text);
       }
 
-      const toolCalls = extractOpenAICompatibleToolCalls(payload, toolNames);
+      const { calls: toolCalls, extras } = extractOpenAICompatibleToolCalls(payload, toolNames);
       for (const call of toolCalls) {
         builder.addToolCall(call);
       }
@@ -442,6 +531,9 @@ export const createOpenAICompatibleProvider = ({
         }
       }
 
+      // Kept only for a response that is returned, so a refused one leaves
+      // nothing behind for calls that were never recorded.
+      storeToolCallExtras(request.session, toolCalls, extras, normalizedBaseUrl);
       return usage ? { ...result, usage } : result;
     },
   });
@@ -554,9 +646,11 @@ const createOpenAICompatibleTools = (
 const extractOpenAICompatibleToolCalls = (
   payload: OpenAICompatibleResponse,
   toolNames: OpenAICompatibleToolNameMapping,
-): ToolCall[] => {
+): { calls: ToolCall[]; extras: Array<JsonValue | undefined> } => {
   const toolCalls = payload.choices?.[0]?.message?.tool_calls ?? [];
   const calls: ToolCall[] = [];
+  // One per call, in order: the call's `extra_content`, if it has one to keep.
+  const extras: Array<JsonValue | undefined> = [];
 
   for (const [index, toolCall] of toolCalls.entries()) {
     const wireName = toolCall.function?.name;
@@ -584,9 +678,10 @@ const extractOpenAICompatibleToolCalls = (
       toolName: name,
       input,
     });
+    extras.push(toolCall.extra_content ?? undefined);
   }
 
-  return calls;
+  return { calls, extras };
 };
 
 const parseOpenAICompatibleResponse = async (response: Response): Promise<OpenAICompatibleResponse> => {
@@ -608,6 +703,7 @@ const createOpenAICompatibleMessages = (
   toolNames: OpenAICompatibleToolNameMapping,
   vision: boolean,
   imageReplayBudget: ImageReplayBudget | undefined,
+  endpoint: string,
 ): { messages: OpenAICompatibleMessage[]; sent: ImageAttachment[] } => {
   const messages: OpenAICompatibleMessage[] = [];
   const replayed = imagesWithinReplayBudget(transcriptOf(request), imageReplayBudget);
@@ -627,7 +723,26 @@ const createOpenAICompatibleMessages = (
 
   const transcript = transcriptOf(request);
   const latest = latestUserMessageOf(transcript);
-  // Marked as said to the agent after an overheard message (card 1034).
+  // Each call's stored extra, found by its occurrence in the stored
+  // transcript (see `toolCallCounts`). What is sent may be a window, the
+  // stored transcript's tail behind a note, so a call's number there is
+  // its number in the window plus the calls with its id cut off before it.
+  const storedExtras = storedToolCallExtras(request.session);
+  const before = storedExtras ? toolCallCounts(request.session.messages) : undefined;
+  if (before) {
+    for (const [id, count] of toolCallCounts(transcript)) {
+      before.set(id, (before.get(id) ?? 0) - count);
+    }
+  }
+  const extraContentOf = (callId: string): JsonValue | undefined => {
+    if (!storedExtras || !before) {
+      return undefined;
+    }
+    const occurrence = (before.get(callId) ?? 0) + 1;
+    before.set(callId, occurrence);
+    return storedExtraContent(storedExtras, occurrenceKey(callId, occurrence), endpoint);
+  };
+  // Marked as said to the agent after an overheard message.
   const afterOverheard = messagesAfterOverheard(transcript);
   // Images tool calls returned, held until the run of tool messages ends:
   // a chat-completions tool message is text only, and every call of an
@@ -655,14 +770,18 @@ const createOpenAICompatibleMessages = (
       flushToolImages();
     }
     if (message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0) {
-      const wireCalls = message.toolCalls.map((call) => ({
-        id: call.id,
-        type: 'function' as const,
-        function: {
-          name: toWireToolName(call.toolName, toolNames),
-          arguments: JSON.stringify(call.input),
-        },
-      }));
+      const wireCalls = message.toolCalls.map((call) => {
+        const extra = extraContentOf(call.id);
+        return {
+          id: call.id,
+          type: 'function' as const,
+          function: {
+            name: toWireToolName(call.toolName, toolNames),
+            arguments: JSON.stringify(call.input),
+          },
+          ...(extra !== undefined ? { extra_content: extra } : {}),
+        };
+      });
       // The runner records one message per call (and the response's text
       // separately), but on the wire they are ONE assistant turn: OpenAI
       // rejects a tool_calls message that is not fully answered before the
@@ -732,7 +851,7 @@ const userContentParts = (
   }
   return [
     ...(text.length > 0 ? [{ type: 'text' as const, text }] : []),
-    // An overheard message's images are labeled as its own (card 625).
+    // An overheard message's images are labeled as its own.
     ...(message.overheard === true ? [{ type: 'text' as const, text: OVERHEARD_IMAGES_NOTE }] : []),
     ...message.images.map((image) => (replayed.has(image)
       ? { type: 'image_url' as const, image_url: { url: `data:${image.mediaType};base64,${image.data}` } }

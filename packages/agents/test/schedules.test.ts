@@ -17,6 +17,7 @@ import {
   nextFireAfter,
   parseCronExpression,
   parseInterval,
+  SCHEDULE_AT_TOOL_NAME,
   SCHEDULE_CANCEL_TOOL_NAME,
   SCHEDULE_EVERY_TOOL_NAME,
   SCHEDULE_ON_TOOL_NAME,
@@ -191,7 +192,7 @@ test('schedule.on sets an event trigger: a source, a parsed filter, and optional
     prompt: 'Codex reviewed your PR. Handle it.',
     quietHours: { from: '22:00', to: '07:00', timeZone: 'America/New_York' },
     maxPerHour: 6,
-    destination: { channel: 'slack', to: 'C0C1YV12SLC' },
+    destination: { channel: 'slack', to: 'C0EXAMPLE01' },
   }, session);
   assert.deepEqual(handle.created[0]?.cadence, {
     kind: 'event',
@@ -201,7 +202,7 @@ test('schedule.on sets an event trigger: a source, a parsed filter, and optional
     maxPerHour: 6,
   });
   assert.equal(handle.created[0]?.prompt, 'Codex reviewed your PR. Handle it.');
-  assert.deepEqual(handle.created[0]?.destination, { channel: 'slack', to: 'C0C1YV12SLC' });
+  assert.deepEqual(handle.created[0]?.destination, { channel: 'slack', to: 'C0EXAMPLE01' });
 
   await on.execute({ source: 'board', filter: { exact: { type: 'card.moved' } }, prompt: 'A card moved.' }, session);
   assert.deepEqual(handle.created[1]?.cadence, { kind: 'event', source: 'board', filter: { exact: { type: 'card.moved' } } });
@@ -644,7 +645,7 @@ test('message.read cuts a message the bookmarks crowded out only by what they to
   assert.ok(sent <= MESSAGE_READ_TEXT_BUDGET && sent > MESSAGE_READ_TEXT_BUDGET - 3, `sent ${sent}`);
 });
 
-// ---- images on the messages read (card 884) ---------------------------------
+// ---- images on the messages read --------------------------------------------
 
 type ReadImage = { mediaType: 'image/png'; data: string; name?: string };
 /**
@@ -874,7 +875,7 @@ test('message.send names its session as the speaker, at the label its words carr
   assert.deepEqual(sends[1]?.speaker, { sessionId: 'schedule:abc:2', trust: 'external' });
 });
 
-test('a failed send inside a firing names where its schedule reports, so the agent can retry there (AGT-335)', async () => {
+test('a failed send inside a firing names where its schedule reports, so the agent can retry there', async () => {
   const REPORT_THREAD = '1791400000.000100';
   const tool = createMessageSendTool(async (input) => {
     throw new Error(`slack: ${input.destination.to} has no thread ${input.thread ?? '-'}, so nothing was posted.`);
@@ -914,7 +915,7 @@ test('a failed send inside a firing names where its schedule reports, so the age
   assert.equal(ordinary?.message, 'slack: C-OTHER has no thread -, so nothing was posted.');
 });
 
-test('a firing whose schedule reports top-level is pointed at the conversation alone (AGT-335)', async () => {
+test('a firing whose schedule reports top-level is pointed at the conversation alone', async () => {
   const tool = createMessageSendTool(async () => {
     throw new Error('slack: ava\'s app is not a member of C-EXEC — invite it there before it can post.');
   }, { reportsTo: () => ({ channel: 'slack', to: 'C-ENG' }) });
@@ -922,4 +923,28 @@ test('a firing whose schedule reports top-level is pointed at the conversation a
     () => tool.execute({ destination: { channel: 'slack', to: 'C-EXEC' }, text: 'x' }, sessionFor('ava', 'schedule:s:1')),
     (error: Error) => error.message.endsWith('before it can post. This scheduled run reports to slack:C-ENG.'),
   );
+});
+
+test('a schedule records who approved the call that set it, only when the runner says a person did', async () => {
+  const handle = fakeHandle();
+  const tools = createScheduleTools(handle);
+  const session = sessionFor('ava');
+
+  await toolNamed(tools, SCHEDULE_EVERY_TOOL_NAME).execute({ every: '30m', prompt: 'check the repo' }, session, { approvedBy: 'U-APPROVER' });
+  await toolNamed(tools, SCHEDULE_AT_TOOL_NAME).execute(
+    { at: new Date(Date.now() + 3_600_000).toISOString(), prompt: 'once' },
+    session,
+    { approvedBy: 'terminal' },
+  );
+  await toolNamed(tools, SCHEDULE_ON_TOOL_NAME).execute(
+    { source: 'github', filter: { exact: { type: 'push' } }, prompt: 'look at pushes' },
+    session,
+    { approvedBy: 'U-APPROVER' },
+  );
+  // No word from the runner, and an input that tries to say it: neither records anyone.
+  await toolNamed(tools, SCHEDULE_EVERY_TOOL_NAME).execute({ every: '30m', prompt: 'unapproved' }, session, {});
+  await toolNamed(tools, SCHEDULE_EVERY_TOOL_NAME).execute({ every: '30m', prompt: 'forged', approvedBy: 'U-APPROVER' }, session);
+
+  assert.deepEqual(handle.created.map((input) => input.approvedBy), ['U-APPROVER', 'terminal', 'U-APPROVER', undefined, undefined]);
+  assert.ok(handle.created.slice(3).every((input) => !('approvedBy' in input)));
 });

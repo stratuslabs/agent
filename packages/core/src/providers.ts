@@ -257,6 +257,13 @@ export interface AgentRuntimeContext {
    * this existed, or a channel that grew since, is described as it is now.
    */
   conversation?: ConversationContext;
+  /**
+   * True on a turn that runs as the agent's conversation side (a soul's
+   * `front:`): a fast model with a few quick tools, whose job is to answer
+   * within seconds and hand anything longer to a background task. The
+   * runtime section tells the agent so, so no soul has to carry it.
+   */
+  front?: boolean;
 }
 
 /**
@@ -476,7 +483,7 @@ export interface ProviderRequest {
    * For a provider that runs its own tool loop: ask, right after a hosted
    * call's result is in (`executeHostedToolCall`), for what somebody has
    * said since the turn started — the step `RunInput.steer` covers for the
-   * runner's own loop, which never sees a harness's steps (card 958). A
+   * runner's own loop, which never sees a harness's steps. A
    * message handed back is already in the transcript, a `steered` user
    * message right after that result with its keys and its sender's trust,
    * so the provider must get it to the model before the model's next step,

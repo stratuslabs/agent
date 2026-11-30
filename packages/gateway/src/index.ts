@@ -34,6 +34,8 @@ import {
   conversationContextFrom,
   STRATUS_SKILL_ID,
   redactSecrets,
+  matchesToolAllowlist,
+  toolListAllows,
   type AgentDefinition,
   type AgentRuntimeContext,
   type AgentMemoryStore,
@@ -75,6 +77,9 @@ import {
   reportsToHint,
   type ParsedSoul,
   type ScheduleDestination,
+  type SoulFront,
+  frontToolEntries,
+  FRONT_MAX_STEPS,
   loadStratusSkill,
   STRATUS_SKILL_PATH,
 } from '@stratusagent/agents';
@@ -154,6 +159,8 @@ export {
   ShardedSessionStore,
   FleetSessionIndex,
   SessionIdTakenError,
+  SESSION_TITLE_MAX,
+  sessionTitle,
   tightenSqliteFile,
   type SqliteSessionStoreOptions,
   type ShardedSessionStoreOptions,
@@ -230,6 +237,7 @@ import {
   BUILTIN_MEMORY_STORE_NAME,
   BUILTIN_PROVIDER_NAMES,
   createDemoTool,
+  toolsForRuntime,
   createFileCredentialResolver,
   credentialValuesFor,
   resolveDaemonCredential,
@@ -238,8 +246,8 @@ import {
   drainSharedMemory,
   hasBracketedLegacyStateIn,
   createRuntimeProvider,
+  createFallbackWrappedProvider,
   describeServingModel,
-  DEFAULT_STRATUS_AGENT,
   isRegisteredProviderName,
   loadChannelTransportSecrets,
   registeredProviderNameOf,
@@ -252,7 +260,8 @@ import {
   PROVIDER_STATE_METADATA_KEYS,
   ConfigFileError,
   loadConfigFile,
-  resolveConfigLocation,
+  discoverConfigLocation,
+  type SkippedConfigFile,
   resolveConfiguredSoul,
   resolveRuntimeConfig,
   runsOnHarness,
@@ -273,6 +282,36 @@ import {
 } from '@stratusagent/state';
 
 const DEFAULT_IDLE_TIMEOUT_MS = 120_000;
+/**
+ * The longest one turn may run before it is stopped. Long enough
+ * for real work (a coding turn that spends its whole step budget on builds
+ * and tests), short enough that a turn stuck where the idle watchdog can't
+ * see it (a provider that doesn't stream, a tool that never returns, an
+ * auto-continue loop with no cap) gives its session and its task slot back
+ * the same afternoon.
+ */
+const DEFAULT_TURN_TIME_LIMIT_MS = 2 * 60 * 60_000;
+
+/** A time limit as a person reads it: hours or minutes when it is whole ones. */
+const limitText = (ms: number): string => {
+  if (ms > 0 && ms % 3_600_000 === 0) {
+    return ms === 3_600_000 ? '1 hour' : `${ms / 3_600_000} hours`;
+  }
+  if (ms > 0 && ms % 60_000 === 0) {
+    return ms === 60_000 ? '1 minute' : `${ms / 60_000} minutes`;
+  }
+  return `${ms}ms`;
+};
+
+/**
+ * What a turn its time limit stopped fails with. Names the settings,
+ * because the person reading it is the one who can raise them, and says
+ * the work isn't lost: the session keeps every step it took. Not a path:
+ * `--config` or `STRATUS_CONFIG` may have chosen another file.
+ */
+const turnTimeLimitError = (limitMs: number): string =>
+  `Stopped: this turn ran past its time limit of ${limitText(limitMs)}. Raise turnMinutes in the daemon's config file `
+  + '(or agentTurnMinutes for one agent) for agents that do long work, or reply to carry on from where it got to.';
 /**
  * How long a parked call waits for a person. Long enough to survive a
  * meeting, short enough that a request nobody saw does not hold a turn (and
@@ -308,6 +347,24 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   const log = options.log ?? (() => {});
   const warn = options.warn ?? (() => {});
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const turnTimeLimitMs = options.turnTimeLimitMs ?? DEFAULT_TURN_TIME_LIMIT_MS;
+  // Refused, not absorbed, as `approvalTimeoutMs` is: a negative or NaN
+  // limit would read as "no limit", the last thing a bad number meant.
+  if (!Number.isFinite(turnTimeLimitMs) || turnTimeLimitMs < 0) {
+    throw new Error(
+      `turnTimeLimitMs must be a non-negative number of milliseconds (0 for no limit); received ${String(options.turnTimeLimitMs)}.`,
+    );
+  }
+  /**
+   * An agent's turn time limit: its own when it has a usable one, else the
+   * shared one, clamped to Node's timer range (past it, a delay becomes
+   * 1ms, which would stop every turn at once). 0 is no limit.
+   */
+  const turnTimeLimitFor = (agentId: string): number => {
+    const own = options.turnTimeLimitMsFor?.(agentId);
+    const limit = own !== undefined && Number.isFinite(own) && own >= 0 ? own : turnTimeLimitMs;
+    return Math.min(limit, MAX_TIMER_DELAY_MS);
+  };
 
   const bus = new EventBus({
     onError: (error) => warn(`event handler failed: ${error instanceof Error ? error.message : String(error)}`),
@@ -355,7 +412,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   // schedule store's own connection (see its docs for why).
   const scheduleStore = new SqliteScheduleStore(fleetDbIn(stateDir), { stateHome: stateDir });
 
-  // ---- events (card 590) ---------------------------------------------------
+  // ---- events --------------------------------------------------------------
 
   // Opened for the first source, so a daemon that never takes events never
   // grows the tables: at construction for the config's sources, or when the
@@ -471,7 +528,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       await outboundFor(agentId, destination);
     },
     sessionStatus: async (sessionId) => (await store.get(sessionId))?.status,
-    // Card 858: the previous firing, for the next one's checkpoint. The
+    // The previous firing, for the next one's checkpoint. The
     // reply and its label, never the transcript.
     previousRun: async (sessionId) => {
       const session = await store.get(sessionId);
@@ -486,7 +543,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
         trust: sessionWriteTrust(session),
       };
     },
-    // AGT-335 and AGT-353: how a completed firing's sends ended at its
+    // How a completed firing's sends ended at its
     // destination. Tool results only, never the transcript's words.
     sendOutcome: async (sessionId, destination, idempotencyKey) => {
       const session = await store.get(sessionId);
@@ -545,6 +602,8 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     resolveApproval,
     suspendWatchdog,
     approvalWaits,
+    turnClocks,
+    personWaits,
     holdApprovalWait,
   } = createApprovalBroker({
     warn,
@@ -610,9 +669,9 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     : options.approvals;
 
   /**
-   * A live firing's refused message.send, told where its schedule reports
-   * (AGT-336). The policy refuses before the tool runs, so the tool's own
-   * hint for a send the channel rejected (AGT-335) never sees it, and a
+   * A live firing's refused message.send, told where its schedule reports.
+   * The policy refuses before the tool runs, so the tool's own
+   * hint for a send the channel rejected never sees it, and a
    * headless refusal alone leaves the agent nowhere to retry. Only the
    * agent's words change: the policy has already reported its decision in
    * its own words, so the log and `permission.decided` read as before. A
@@ -691,11 +750,11 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   /**
    * The agent an agentId-less dispatch routes to: the configured default
    * soul when one is set (what `stratus setup` writes to config.json),
-   * the built-in Stratus definition otherwise. Re-resolved per call so an
+   * and none otherwise: no agent is defined in code to fall back on, so
+   * such a turn fails saying how to make one. Re-resolved per call so an
    * edited default soul reaches conversations without a restart — the
    * runtime config already re-reads it, and the identity (persona, tool
-   * allowlist, memory id) must follow along, not stay pinned to the
-   * built-in definition.
+   * allowlist, memory id) must follow along.
    */
   let lastDefaultAgentId: string | undefined;
   /**
@@ -708,6 +767,35 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   // The last successfully loaded config snapshot, serving dispatches while
   // the file on disk is temporarily broken (an operator mid-edit).
   let lastGoodConfigSnapshot: NonNullable<RuntimeSelection['presetConfig']> | undefined;
+  // The last project config discovery passed over, said once per new
+  // reason rather than on every dispatch.
+  let lastSkippedConfig: string | undefined;
+  /**
+   * The config a dispatch resolves from, read once. A project config in the
+   * daemon's folder that won't load is skipped for the global one, so a
+   * broken untrusted file is never the reason nothing dispatches. One the
+   * daemon was running on is an operator mid-edit, though: that throws the
+   * ConfigFileError the last-known-good paths handle, so neither the
+   * runtime nor the default agent moves to another file's settings. Each
+   * caller resolves from the snapshot this returns rather than discovering
+   * again, which a save landing in between could send to a different file.
+   */
+  const dispatchConfigSnapshot = async (): Promise<{
+    snapshot: NonNullable<RuntimeSelection['presetConfig']>;
+    skipped?: SkippedConfigFile;
+  }> => {
+    const { location, skipped } = await discoverConfigLocation(
+      options.selection?.configPath ? { configPath: options.selection.configPath } : {},
+      env,
+    );
+    if (skipped !== undefined && lastGoodConfigSnapshot?.path === skipped.path) {
+      throw new ConfigFileError(skipped.path, new Error(skipped.reason));
+    }
+    const snapshot = location
+      ? { config: await loadConfigFile(location.path), trusted: location.trusted, path: location.path }
+      : { config: {}, trusted: true };
+    return skipped !== undefined ? { snapshot, skipped } : { snapshot };
+  };
   /**
    * Read from the home once, on first use, which is after the migrations
    * `serve` runs before it starts the gateway. It changes only when 0005
@@ -721,8 +809,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
    * agent whose soul never wrote the key cannot run a shell, write a file
    * or send a message, and nothing else says why. On a home an older build
    * set up it is every tool, as it always was there, and the line says so
-   * the way it always did. The built-in agent is exempt: it has no file,
-   * and says `tools: ["*"]` in code.
+   * the way it always did.
    */
   const warnNoToolsList = (agentId: string, soulPath: string): void => {
     warn(unlistedTools() === 'every'
@@ -732,7 +819,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
         + `add tools: [...] to ${soulPath} to give it more, or tools: ["*"] for every tool`);
   };
 
-  const defaultAgentId = async (): Promise<string> => {
+  const defaultAgentId = async (): Promise<string | undefined> => {
     // Identity only — never full runtime resolution: credential checks do
     // not belong here, or a daemon default provider without installed keys
     // would throw while the soul pins a provider that has them, taking
@@ -740,46 +827,47 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // happens at dispatch, where pin demotion applies.
     let resolved: { soul: ParsedSoul; path: string } | undefined;
     try {
-      resolved = await resolveConfiguredSoul({ ...options.selection }, env);
+      const { snapshot } = await dispatchConfigSnapshot();
+      resolved = await resolveConfiguredSoul({ ...options.selection, presetConfig: snapshot }, env);
     } catch (error) {
       warn(`could not load the configured default soul: ${error instanceof Error ? error.message : String(error)}`);
       // A transiently unreadable default keeps routing to the last known
       // default agent (whose source serves from cache) rather than
-      // silently switching identities to the built-in.
-      return lastDefaultAgentId ?? DEFAULT_STRATUS_AGENT.id;
+      // failing turns that were reaching it a moment ago.
+      return lastDefaultAgentId;
     }
     if (!resolved) {
-      // The operator removed the default soul on purpose: the built-in is
+      // The operator removed the default soul on purpose: no default is
       // now the cached answer too, so a later transient read failure
       // cannot resurrect the retired soul's identity.
-      lastDefaultAgentId = DEFAULT_STRATUS_AGENT.id;
+      lastDefaultAgentId = undefined;
       lastDefaultResolved = undefined;
-      return DEFAULT_STRATUS_AGENT.id;
+      return undefined;
     }
     const id = resolved.soul.agent.id;
     // The roster refuses two *souls* whose ids name one state directory,
     // but this soul never went through it: a config-only default is
     // resolved here, by path, and registered by exact id. So `Ava` in
-    // config beside `ava` on the roster — or `Stratus` beside the built-in
-    // — passed as two agents sharing one `agents/<id>/`, which is one
+    // config beside `ava` on the roster passed as two agents sharing one
+    // `agents/<id>/`, which is one
     // `whitelist.json` and therefore one agent acting on the other's
     // unattended grants.
     //
     // Warned and dropped rather than thrown: this runs on every
     // agentId-less dispatch, and a configuration mistake must not turn
-    // every such turn into an error. Dropping routes to the built-in,
-    // which is the documented answer when there is no usable default, and
-    // leaves the colliding agent serving from its own directory alone.
+    // every turn that names its agent into an error too. Dropped, it is no
+    // default, which is the documented answer when there is no usable one,
+    // and leaves the colliding agent serving from its own directory alone.
     const peer = stateDirectoryPeer(id);
     if (peer !== undefined) {
       warn(
         `the configured default soul at ${resolved.path} declares the agent id ${id}, which names the same `
         + `state directory as ${peer} — sessions, memories, and the grants that say what may run unattended. `
-        + `Ignoring it and routing to ${DEFAULT_STRATUS_AGENT.id}; rename one of the two ids.`,
+        + 'Ignoring it, so turns that name no agent fail until you rename one of the two ids.',
       );
-      lastDefaultAgentId = DEFAULT_STRATUS_AGENT.id;
+      lastDefaultAgentId = undefined;
       lastDefaultResolved = undefined;
-      return DEFAULT_STRATUS_AGENT.id;
+      return undefined;
     }
     lastDefaultResolved = resolved;
     // The normal setup layout has the default soul in ~/.stratus/agents
@@ -818,13 +906,6 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       seen.add(source.definition.id);
     };
 
-    // The built-in id is reserved BEFORE ordinary roster entries load: a
-    // roster file that happens to declare id "stratus" must not hijack
-    // the documented built-in fallback for agentId-less dispatches — the
-    // guard below skips it with a warning. Only the explicitly
-    // configured default soul may take the id over (defaultAgentId
-    // replaces a pathless source).
-    registerFresh({ definition: { ...DEFAULT_STRATUS_AGENT } });
     // Throws on two roster files claiming one id: that is a collision with
     // no correct winner, and refusing to serve beats letting sort order
     // decide whose sessions, memory, and credentials an agent inherits.
@@ -833,17 +914,6 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // configured default is not named twice when it is one of them.
     const namedThisPass = new Set<string>();
     for (const entry of entries) {
-      // Against ids claimed by THIS pass, not by any earlier one: a reload
-      // must be free to re-register the agent it just re-read, and only the
-      // built-in above can legitimately block a roster file.
-      if (seen.has(entry.soul.agent.id)) {
-        // Only reachable for the reserved built-in id now — roster-vs-
-        // roster duplicates never get this far. Reserved is not the same
-        // failure as duplicated: a soul may not take the fallback over,
-        // and must not be able to take the daemon down by trying.
-        warn(`agent id ${entry.soul.agent.id} is reserved for the built-in agent; ignoring ${entry.path}`);
-        continue;
-      }
       registerFresh({ definition: entry.soul.agent, soulPath: entry.path, soul: entry.soul });
       if (entry.soul.agent.tools === undefined) {
         warnNoToolsList(entry.soul.agent.id, entry.path);
@@ -855,17 +925,25 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // directory, and it survives a read failure by name, so what it
     // resolves to is kept whether or not this pass re-registered it.
     const defaultId = await defaultAgentId();
-    seen.add(defaultId);
+    if (defaultId !== undefined) {
+      seen.add(defaultId);
+    }
     // The same notice for a default soul that lives outside the agents
     // directory — the one path into the roster that skips the loop above
     // — on every load, judged on what the resolution just read rather
     // than on the registered source, so a key removed after startup is
     // reported at the next reload. A roster-backed default was named by
     // the loop, and is not named twice.
-    if (lastDefaultResolved !== undefined
+    if (defaultId !== undefined
+      && lastDefaultResolved !== undefined
       && lastDefaultResolved.soul.agent.tools === undefined
       && !namedThisPass.has(lastDefaultResolved.path)) {
       warnNoToolsList(defaultId, lastDefaultResolved.path);
+    }
+    // Once per load, so a daemon started before anyone made an agent says
+    // why every turn it is handed fails.
+    if (seen.size === 0) {
+      warn('no agents yet: create one with `stratus setup` or `stratus agent new`, and turns have someone to answer them');
     }
 
     for (const id of [...sources.keys()]) {
@@ -1096,8 +1174,8 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
    * `soulReloads` is true because `refreshAgent` re-reads the file on every
    * dispatch. A refresh that failed serves from cache and carries no path,
    * so the agent is told nothing about a soul file for that turn rather
-   * than something the daemon could not just read. The built-in agent has
-   * no file, so it is told only where its workspace is.
+   * than something the daemon could not just read. An agent registered
+   * with no file is told only where its workspace is.
    *
    * The language and the model come from the config this same dispatch
    * resolved for that source, for the same reason: the turn runs on it.
@@ -1197,7 +1275,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     reportsTo: (session) => scheduler.approvalDestinationFor(session),
   }));
   // A mid-task message goes where the conversation is, through the channel
-  // carrying this agent there, and nowhere else (card 1009). A session no
+  // carrying this agent there, and nowhere else. A session no
   // channel started (a terminal run, a schedule nobody watches) has nobody
   // to say it to before the reply.
   tools.register(createMessageSayTool(async ({ session, text }) => {
@@ -1418,7 +1496,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
 
 
 
-  // Background tasks (AGT-211): started only when `tasks.enabled`; the
+  // Background tasks: started only when `tasks.enabled`; the
   // restart sweep runs either way. Everything they reach is declared
   // further down: late-bound.
   const backgroundTasks = createBackgroundTasks({
@@ -1427,7 +1505,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     stateHome: stateDir,
     store,
     bus,
-    dispatchInternal: (input) => dispatchInternal(input),
+    dispatchInternal: (input, conversation, steer) => dispatchInternal(input, [], undefined, steer, conversation),
     onSessionChain: (sessionId, work) => onSessionChain(sessionId, work),
     onWorkerChain: (sessionId, work) => onSessionChain(sessionId, work, undefined, { background: true }),
     settleRepeat: (sessionId, idempotencyKey, agentId) => settleRepeat(sessionId, idempotencyKey, agentId, undefined, undefined),
@@ -1534,13 +1612,24 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   // reads the agent's memory; no skill catalog, so its prompt is its
   // instruction and its tools; and grants nothing to every agent, since
   // the credential request asks a person.
-  const runnerFor = (config: RuntimeConfig, agentId: string, subAgent = false): AgentRunner => {
+  /**
+   * `main` is set for a front turn (a soul's `front:`, with `config` the
+   * front's runtime): the agent's own runtime, which answers any call the
+   * front model fails, that call only.
+   */
+  const runnerFor = (config: RuntimeConfig, agentId: string, subAgent = false, main?: RuntimeConfig): AgentRunner => {
+    const front = main !== undefined;
     // The budget is a provider-construction input too (the harness
     // runtimes take it as their inner limit), so it is part of the key:
     // two agents on one model with different budgets get their own runners.
-    const maxTurns = options.maxTurnsFor?.(agentId) ?? options.maxTurns;
-    const autoContinue = options.autoContinueFor?.(agentId);
-    const key = `${runnerKeyFor(config)}:${maxTurns ?? 'default'}:${autoContinue ?? 'off'}${subAgent ? ':sub' : ''}`;
+    const agentMaxTurns = options.maxTurnsFor?.(agentId) ?? options.maxTurns;
+    // A front turn stops at its own small cap, or the agent's if that is
+    // lower, and never auto-continues: a front that loops must not hold the
+    // conversation it exists to keep moving. It wraps up instead, saying
+    // where it got to, as any turn at its cap does.
+    const maxTurns = front ? Math.min(FRONT_MAX_STEPS, agentMaxTurns ?? FRONT_MAX_STEPS) : agentMaxTurns;
+    const autoContinue = front ? undefined : options.autoContinueFor?.(agentId);
+    const key = `${runnerKeyFor(config)}:${maxTurns ?? 'default'}:${autoContinue ?? 'off'}${subAgent ? ':sub' : ''}${main !== undefined ? `:front:${runnerKeyFor(main)}` : ''}`;
     const existing = runners.get(key);
     if (existing) {
       return existing;
@@ -1552,22 +1641,24 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     let hostedRunner: AgentRunner | undefined;
     // One set for both places a provider's error text leaves the runner:
     // the switch warning below and a failed turn.
-    const secretsOf = async (session: Session): Promise<string[]> => [...runtimeKeysOf(config), ...await failureSecrets(session)];
-    const provider = createRuntimeProvider(
-      config,
+    const keysOf = (): string[] => [...runtimeKeysOf(config), ...(main !== undefined ? runtimeKeysOf(main) : [])];
+    const secretsOf = async (session: Session): Promise<string[]> => [...keysOf(), ...await failureSecrets(session)];
+    const executeHosted = async (session: Session, call: Parameters<AgentRunner['executeHostedToolCall']>[1], context: Parameters<AgentRunner['executeHostedToolCall']>[2]) => {
+      if (!hostedRunner) {
+        throw new Error('The Stratus runtime is not ready to execute tools yet.');
+      }
+      return hostedRunner.executeHostedToolCall(session, call, context);
+    };
+    const ownProvider = (own: RuntimeConfig) => createRuntimeProvider(
+      own,
       async (error, session) => {
         // Masked like a failed turn's text, since the primary's error can
         // quote any stored secret. When the store can't be read, the
         // runtime's own keys are still masked.
-        const secrets = await secretsOf(session).catch(() => runtimeKeysOf(config));
+        const secrets = await secretsOf(session).catch(() => keysOf());
         warn(`default model failed (${redactSecrets(error instanceof Error ? error.message : String(error), secrets)}); using the fallback model`);
       },
-      async (session, call, context) => {
-        if (!hostedRunner) {
-          throw new Error('The Stratus runtime is not ready to execute tools yet.');
-        }
-        return hostedRunner.executeHostedToolCall(session, call, context);
-      },
+      executeHosted,
       maxTurns,
       // The sticky-fallback switch is durable the moment it happens, not
       // when the turn's next save lands — a daemon killed mid-fallback
@@ -1575,10 +1666,31 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       (session) => store.save(session),
       providerContributions,
     );
+    // A front answers on its own model, and a call that model fails is
+    // answered by the agent's own (and its configured fallback behind it),
+    // for that call only: the next tries the front again. Slower, but the
+    // conversation still gets its answer. Logged by the error's name alone:
+    // a provider's message can quote the conversation.
+    const provider = main !== undefined
+      ? createFallbackWrappedProvider(
+        createRuntimeProvider(config, undefined, executeHosted, maxTurns, undefined, providerContributions),
+        ownProvider(main),
+        // Named from the session, not `agentId`: two agents whose front and
+        // own runtimes match share this runner, and the first one's id
+        // would be the one closed over.
+        (error, session) => {
+          warn(`${session.agent.id}: the front model failed (${error instanceof Error ? error.name : 'unknown error'}); this call answers on the agent's own model`);
+        },
+        undefined,
+        { perCall: true },
+      )
+      : ownProvider(config);
 
     const runner = new AgentRunner({
       provider,
-      tools,
+      // demo.echo only for the demo provider, which is what calls it. The
+      // key above holds the provider, so a demo runner is never shared.
+      tools: toolsForRuntime(tools, config),
       // Runners are built on dispatch, after the plugins loaded and the
       // selection below ran, so a contributed executor is in place for
       // the first turn.
@@ -1588,8 +1700,9 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       bus,
       agents: registry,
       // Asking a person for a key is harmless to grant: they decide
-      // everything after the question, so no soul has to list it.
-      grantedToEveryAgent: subAgent ? [] : [CREDENTIAL_REQUEST_TOOL_NAME],
+      // everything after the question, so no soul has to list it. Not to a
+      // front, which holds exactly the front tools; a task asks instead.
+      grantedToEveryAgent: subAgent || front ? [] : [CREDENTIAL_REQUEST_TOOL_NAME],
       unlistedTools: unlistedTools(),
       ...(subAgent ? {} : { skills: skillCatalog, memory }),
       streaming: true,
@@ -1650,6 +1763,8 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     (fallback.provider === 'anthropic' && Boolean(fallback.apiKey || fallback.authToken))
     // The codex harness streams item snapshots in every auth mode.
     || fallback.provider === 'codex'
+    // A ChatGPT sign-in runs on the Responses API, which streams.
+    || fallback.provider === 'chatgpt'
     // A contributed fallback says for itself, exactly as a contributed
     // primary does below; a session that switched to one must not lose
     // the watchdog the plugin declared it could have.
@@ -1665,8 +1780,73 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // call would abort every long turn.
     (config.provider === 'anthropic' && Boolean(config.apiKey || config.authToken))
     || config.provider === 'codex'
+    // A ChatGPT sign-in runs on the Responses API, which streams.
+    || config.provider === 'chatgpt'
     || (isRegisteredProviderName(config.provider)
       && providerContributions.get(registeredProviderNameOf(config.provider))?.streams === true);
+
+  /**
+   * A turn's time limit, on the controller that stops the turn,
+   * until the returned dispose runs. Wall clock, not progress, so it ends
+   * what the idle watchdog can't see: a provider that doesn't stream, a
+   * tool that never returns. Its clock stops while the turn has a request
+   * parked on a person (`turnClocks`, driven by the approval broker) and
+   * starts again with the time already spent. Whatever stops the turn
+   * first stops the clock too: a stop, a restart or the idle timer can take
+   * a moment to land (a tool's grace period), and the limit passing inside
+   * it isn't what ended the turn.
+   *
+   * Stopping goes through the same abort as a person's stop, with the
+   * reason on the signal, so the runner records it on the session and
+   * `session.failed`, and a task's worker settles as failed saying why.
+   * Not resumable: a restart must not continue a turn its limit ended.
+   *
+   * Unref'd, unlike the idle timer: it runs for hours, and a turn really in
+   * flight has its own handles keeping the process up, so the clock must
+   * not be the thing that keeps a finished host alive.
+   */
+  const armTurnTimeLimit = (sessionId: string, agentId: string, controller: AbortController): (() => void) => {
+    const limitMs = turnTimeLimitFor(agentId);
+    if (limitMs <= 0) {
+      return () => {};
+    }
+    let timer: NodeJS.Timeout | undefined;
+    let spentMs = 0;
+    let since: number | undefined;
+    const start = (): void => {
+      if (since !== undefined || controller.signal.aborted) {
+        return;
+      }
+      since = Date.now();
+      timer = setTimeout(() => {
+        warn(`time limit: session ${sessionId} (${agentId}) ran past its time limit of ${limitText(limitMs)}; stopping the turn`);
+        controller.abort(new RunAbortedError(turnTimeLimitError(limitMs)));
+      }, Math.max(0, limitMs - spentMs));
+      timer.unref();
+    };
+    const stop = (): void => {
+      if (since === undefined) {
+        return;
+      }
+      clearTimeout(timer);
+      timer = undefined;
+      spentMs += Date.now() - since;
+      since = undefined;
+    };
+    const clock = { pause: stop, resume: start };
+    turnClocks.set(sessionId, clock);
+    controller.signal.addEventListener('abort', stop, { once: true });
+    if ((personWaits.get(sessionId) ?? 0) === 0) {
+      start();
+    }
+    return () => {
+      stop();
+      controller.signal.removeEventListener('abort', stop);
+      if (turnClocks.get(sessionId) === clock) {
+        turnClocks.delete(sessionId);
+      }
+    };
+  };
 
   /**
    * Progress-based abort, armed only while the turn is actually awaiting a
@@ -1683,6 +1863,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
    */
   const withWatchdog = async <T>(
     sessionId: string,
+    agentId: string,
     external: AbortSignal | undefined,
     idleEnabled: boolean,
     fallbackStreams: boolean,
@@ -1691,15 +1872,18 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     const effectiveIdleMs = idleEnabled || fallbackStreams ? idleTimeoutMs : 0;
     if (effectiveIdleMs <= 0 && !external) {
       // No watchdog and nobody outside to cancel it — but still a turn an
-      // announced restart must be able to cut short at the window.
+      // announced restart must be able to cut short at the window, and
+      // one its time limit stops.
       const idle = new AbortController();
       trackTurn(sessionId, idle);
       if (abortingWith !== undefined) {
         idle.abort(shutdownAbort());
       }
+      const disposeLimit = armTurnTimeLimit(sessionId, agentId, idle);
       try {
         return await run(idle.signal);
       } finally {
+        disposeLimit();
         untrackTurn(sessionId, idle);
       }
     }
@@ -1757,7 +1941,10 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     };
 
     const armTimer = (): void => {
-      if (effectiveIdleMs <= 0) {
+      // Never once the turn is stopped: whatever stopped it (a stop, a
+      // restart, its time limit) is why it ended, and the events a stopping
+      // turn still emits must not start a silence it would then report.
+      if (effectiveIdleMs <= 0 || controller.signal.aborted) {
         return;
       }
       suspendTimer();
@@ -1788,7 +1975,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // actually the thing being waited on (never during tool phases,
     // post-switch silent fallbacks, or turn wrap-up).
     // A background task's start or end names the conversation that started
-    // it (AGT-357), but it isn't this turn's provider doing anything: heard
+    // it, but it isn't this turn's provider doing anything: heard
     // as activity, every task ending would give a stalled provider a fresh
     // window. Both subscriptions pass it by.
     const unsubscribeObserver = bus.subscribe((event: StratusEvent) => {
@@ -1864,15 +2051,20 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     });
 
     suspendWatchdog.set(sessionId, suspendTimer);
+    controller.signal.addEventListener('abort', suspendTimer, { once: true });
 
     if (streamingActive) {
       armTimer();
     }
 
+    const disposeLimit = armTurnTimeLimit(sessionId, agentId, controller);
+
     try {
       return await run(controller.signal);
     } finally {
       suspendTimer();
+      controller.signal.removeEventListener('abort', suspendTimer);
+      disposeLimit();
       unsubscribeObserver();
       unsubscribeDrain();
       suspendWatchdog.delete(sessionId);
@@ -1891,7 +2083,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
    * Work queued on each session's chain that has not started, of every
    * kind (a dispatch, an overheard message, a recovery). What says whether
    * a merged-turn batch is first in line behind the running turn, which
-   * steering needs (card 948): a batch with anything ahead of it would be
+   * steering needs: a batch with anything ahead of it would be
    * answered before what was said first.
    */
   const queuedWork = new Map<string, number>();
@@ -2062,7 +2254,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   // for a turn nobody asked for, which `holdsMessage` does not count.
   const liveWorkItems = new Map<string, Map<string, { turn: Promise<Session>; agentId: string | undefined; confirmed: boolean; addressed: boolean }>>();
   /**
-   * The merged turn still taking messages, per session (card 423): led by
+   * The merged turn still taking messages, per session: led by
    * the first opted-in dispatch that queued behind a running turn, closed
    * the moment that dispatch reaches the head of the chain. See
    * `DispatchInput.onAbsorbed`.
@@ -2103,15 +2295,18 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // in a real conversation. With no known-good snapshot to fall back
     // on, failing is the honest outcome. Credential and provider errors
     // are never masked — only the file itself degrades.
+    // A project config that won't load: see dispatchConfigSnapshot.
     let configSnapshot: NonNullable<RuntimeSelection['presetConfig']>;
     try {
-      const location = await resolveConfigLocation(
-        options.selection?.configPath ? { configPath: options.selection.configPath } : {},
-        env,
-      );
-      configSnapshot = location
-        ? { config: await loadConfigFile(location.path), trusted: location.trusted, path: location.path }
-        : { config: {}, trusted: true };
+      const { snapshot, skipped } = await dispatchConfigSnapshot();
+      const skippedLine = skipped === undefined
+        ? undefined
+        : `ignoring ${skipped.path}, which can't be used (${skipped.reason}); serving on ${snapshot.path ?? 'built-in defaults'}`;
+      if (skippedLine !== undefined && skippedLine !== lastSkippedConfig) {
+        warn(skippedLine);
+      }
+      lastSkippedConfig = skippedLine;
+      configSnapshot = snapshot;
       lastGoodConfigSnapshot = configSnapshot;
     } catch (error) {
       if (!(error instanceof ConfigFileError) || !lastGoodConfigSnapshot) {
@@ -2136,16 +2331,46 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       });
       resolveEnv = normalized.env;
     } else {
-      // A soul-less agent (the built-in default) resolves with no soul at
-      // all: the config file's default soul belongs to another identity —
-      // and when the default route degrades to the built-in, it is exactly
-      // because that file is currently unusable.
+      // An agent with no soul file resolves with no soul at all: the
+      // config file's default soul belongs to another identity.
       selection.presetSoul = null;
     }
 
     // The preset snapshot means resolution reads no config file — every
     // failure from here is a credential or provider problem and surfaces.
     return resolveRuntimeConfig(selection, resolveEnv);
+  };
+
+  /**
+   * The runtime a front turn runs on: the agent's own, resolved through the
+   * same chain with the front's model (and provider, when it names one)
+   * pinned in place of the soul's. Without the configured fallback, which
+   * was chosen for the agent's own model.
+   */
+  const frontRuntimeFor = async (source: AgentSource, front: SoulFront): Promise<RuntimeConfig> => {
+    const soul = source.soul;
+    const resolved = await runtimeForAgent(soul === undefined ? source : {
+      ...source,
+      soul: { ...soul, model: front.model, ...(front.provider !== undefined ? { provider: front.provider } : {}) },
+    });
+    const { fallback: _fallback, ...primary } = resolved as RuntimeConfig & { fallback?: unknown };
+    return primary as RuntimeConfig;
+  };
+
+  /**
+   * The definition a front turn runs as: the agent, held to the front's
+   * tools and, inside those, to what its own `tools:` allows. Written out as
+   * exact names read off the registry, so the runner's one allowlist gate
+   * holds both lists, and the agent's list is read through `toolListAllows`,
+   * the rule that gate applies, rather than a copy of it.
+   */
+  const frontDefinitionFor = (agent: AgentDefinition, front: SoulFront): AgentDefinition => {
+    const entries = frontToolEntries(front);
+    const unlisted = unlistedTools();
+    const allowed = tools.list()
+      .filter((tool) => matchesToolAllowlist(tool.name, entries) && toolListAllows(tool.name, agent.tools, tool, unlisted))
+      .map((tool) => tool.name);
+    return { ...agent, tools: allowed };
   };
 
   /**
@@ -2194,7 +2419,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       if (error instanceof RunAbortedError && error.resumable) {
         const left = await store.get(input.sessionId).catch(() => undefined);
         // The dispatch's own key, or, for an unkeyed one whose turn took
-        // keyed messages in at a tool step (card 948), the key the turn has
+        // keyed messages in at a tool step, the key the turn has
         // from them: its steered callers are told what a keyed caller is.
         const key = input.idempotencyKey ?? (left === undefined ? undefined : turnKeyOf(turnMessageOf(left)));
         if (left !== undefined && key !== undefined && workItemState(left, key) === 'unfinished' && leftForNextStart(left, error)) {
@@ -2218,6 +2443,8 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     withWatchdog,
     onTurnRuntime,
     runtimeForAgent,
+    frontRuntimeFor,
+    frontDefinitionFor,
     watchdogStreamsFor,
     reachesHarness,
     settleLeftForNextStart,
@@ -2244,6 +2471,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     runtimeContextFor,
     runnerFor,
     withWatchdog,
+    armTurnTimeLimit,
     isStopping: () => stopping,
     trackTurn,
     untrackTurn,
@@ -2647,7 +2875,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
 
     // Heard after the batch waiting on this session opened, so anything
     // said after it must not be answered ahead of it: the batch takes no
-    // more, and a later message leads the next one (card 423).
+    // more, and a later message leads the next one.
     openBatches.delete(input.sessionId);
     return onSessionChain(input.sessionId, async () => {
       assertStateCompatible(env);
@@ -2929,8 +3157,18 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       log(`intake is paused (since ${intakeState.since ?? 'unknown'}); new work will be refused until it resumes`);
     }
     const named = registry.list().map((agent) => agent.name).join(', ');
-    log(`stratusd ready — ${registry.list().length} agent(s): ${named}`);
+    log(named ? `stratusd ready — ${registry.list().length} agent(s): ${named}` : 'stratusd ready — no agents yet');
     log(backgroundTasks.summary);
+    {
+      // Said at every start: a limit that stops turns should never be a
+      // surprise, and an agent with its own says so here.
+      const limitOrNone = (ms: number): string => (ms > 0 ? limitText(ms) : 'none');
+      const shared = Math.min(turnTimeLimitMs, MAX_TIMER_DELAY_MS);
+      const own = registry.list()
+        .filter((agent) => turnTimeLimitFor(agent.id) !== shared)
+        .map((agent) => `${agent.id} ${limitOrNone(turnTimeLimitFor(agent.id))}`);
+      log(`turn time limit: ${shared > 0 ? `${limitText(shared)} per turn` : 'none'}${own.length > 0 ? ` (${own.join(', ')})` : ''}`);
+    }
 
     // Read before anything can dispatch, so this is exactly what the
     // last process left running and not a turn of ours caught in flight.
@@ -3472,7 +3710,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       // placeholder by a process that died before saving its reply). It is
       // a new gateway seam, and it has to be ordered against the overhears
       // queued on the same session chain, so it is not built yet.
-      // A post a tool handed the thread (`postOf`, AGT-324) is speaking the
+      // A post a tool handed the thread (`postOf`) is speaking the
       // same way a file is.
       const spoken = (message: Message): boolean =>
         (message.role === 'assistant' && message.content.trim().length > 0)

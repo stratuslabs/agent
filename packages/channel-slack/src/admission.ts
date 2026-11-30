@@ -16,13 +16,14 @@ import {
   type ListensMode,
   RunAbortedError,
 } from '@stratusagent/core';
+import { neutralizeMentions } from './posts.ts';
 import type { ReplyRenderer } from './reply.ts';
 import type { AgentConnection } from './connection.ts';
 import type { SlackAgentConfig, SlackInboundEvent, SlackSocketEventArgs } from './index.ts';
 import type { ThreadTracking } from './threads.ts';
 
 /**
- * Message subtypes that are another agent's bot speaking (card 513): a plain
+ * Message subtypes that are another agent's bot speaking: a plain
  * bot post, an upload with a comment, or a thread reply also sent to the
  * channel. Edits, deletions and joins are never a mention to answer.
  */
@@ -61,7 +62,7 @@ interface Admission {
   overhear: boolean;
   /**
    * An untagged message reaching an agent that judges (`listens: judge`)
-   * that is this agent's to judge (card 541): the person last addressed it
+   * that is this agent's to judge: the person last addressed it
    * by name, or else it owns the thread. It runs a turn nobody asked for,
    * which may stay quiet. With `settled: false` only the sessions can say
    * whose the thread is, and the intake decides.
@@ -71,7 +72,7 @@ interface Admission {
   judgeReason?: string;
   /**
    * An approver's untagged stop in a thread this agent holds, reaching an
-   * agent that listens to mentions or judges (card 337). Still heard if
+   * agent that listens to mentions or judges. Still heard if
    * nothing is running to stop, but if something is, it stops it: the
    * holder rule is what makes an untagged stop this agent's, whatever
    * `listens` says about ordinary replies.
@@ -79,12 +80,12 @@ interface Admission {
   holderStop?: boolean;
   /**
    * The team agent this message came from, when another agent's bot named
-   * this one (card 513). Its words are labelled `unknown`, and it is never
+   * this one. Its words are labelled `unknown`, and it is never
    * a stop or an approver's reply.
    */
   fromAgent?: string;
   /**
-   * Said to this agent, but possibly needing no answer (card 601): another
+   * Said to this agent, but possibly needing no answer: another
    * agent's tagged message, or a person's untagged follow-up in a thread
    * this agent holds on the `thread` rule. Dispatched `replyOptional`, and
    * rendered like a judged turn — nothing posted until it speaks, and a
@@ -113,6 +114,9 @@ export interface AdmitterDeps extends Pick<ThreadTracking, 'threadKeyFor' | 'rem
   SLACK_STOP_REASON: string;
   mentions: (text: string, botUserId: string) => boolean;
   AGENT_MENTION_HOP_LIMIT: number;
+  AGENT_MENTION_HOP_WINDOW_MS: number;
+  warn: (line: string) => void;
+  now: () => number;
   THREAD_ADDRESSEE_CAPACITY: number;
   isPersonSpeaking: (event: SlackInboundEvent) => boolean;
   compareSlackTs: (left: string, right: string) => number;
@@ -137,6 +141,9 @@ export const createAdmitter = ({
   SLACK_STOP_REASON,
   mentions,
   AGENT_MENTION_HOP_LIMIT,
+  AGENT_MENTION_HOP_WINDOW_MS,
+  warn,
+  now,
   THREAD_ADDRESSEE_CAPACITY,
   isPersonSpeaking,
   compareSlackTs,
@@ -175,7 +182,7 @@ export const createAdmitter = ({
    * this process.
    */
   /**
-   * Stop (card 337): cancels every turn this agent is running or has queued
+   * Stop: cancels every turn this agent is running or has queued
    * in this conversation, including messages still in intake, and says
    * nothing was stopped when there was nothing to stop. Synchronous, and
    * called off the intake chain before any dispatch, so a stop is never
@@ -188,8 +195,7 @@ export const createAdmitter = ({
    * it on the chain has already been dispatched, and everything still in
    * intake arrived after it, so it cancels the dispatched turns only.
    *
-   * It also stops the background tasks this conversation started (AGT-357,
-   * decision 3 of agent-plans roadmap/952-background-tasks.md): a person
+   * It also stops the background tasks this conversation started: a person
    * who says stop means those too. Tasks alone make it a stop, and once
    * their stops are written one line in `thread` names them.
    */
@@ -210,7 +216,7 @@ export const createAdmitter = ({
         renderer.controller.abort(new RunAbortedError(reason));
       }
     }
-    // Also a turn no renderer of this process started (card 501): one the
+    // Also a turn no renderer of this process started: one the
     // gateway recovered after a restart, or another caller's on this
     // session. The gateway counts every turn still on the session, one
     // already stopping included, so a repeated stop while a stopped turn
@@ -252,11 +258,28 @@ export const createAdmitter = ({
   };
 
   /**
-   * Agent mentions admitted per thread since a person last spoke there, by
-   * message ts (card 513). A copy of one message reaching a second socket,
-   * or redelivered, is the same hop. Bounded like the addressee map.
+   * Agent mentions admitted per thread, then per agent they named:
+   * each agent here has its own count, so one busy pair in a
+   * thread can't silence another agent there. A hop is the message ts, so a
+   * copy of one message reaching a second socket, or redelivered, is the
+   * same hop, and when it was admitted: only hops admitted in the last
+   * `AGENT_MENTION_HOP_WINDOW_MS` count. A person an agent admits speaking
+   * in the thread clears that agent's hops from before their message.
+   * `noticedAt` is when the agent last said in the thread that it skipped
+   * a tag, so it says so once a window. Bounded like the addressee map.
    */
-  const agentHops = new Map<string, string[]>();
+  const agentHops = new Map<string, Map<string, { hops: Array<{ ts: string; at: number }>; noticedAt?: number }>>();
+  const hopWindowMinutes = Math.round(AGENT_MENTION_HOP_WINDOW_MS / 60_000);
+
+  /**
+   * The line an agent posts in a thread when it skips a tag at its hop
+   * limit. It names nobody, so it can't start anyone's turn: a configured
+   * team agent name is any string, so Slack markup in it is neutralized.
+   */
+  const hopLimitNotice = (from: string, reopensInMinutes: number): string => neutralizeMentions(
+    `I'm skipping ${from}'s tag: agents have tagged me ${AGENT_MENTION_HOP_LIMIT} times in this thread in the last ${hopWindowMinutes} minutes, which is my limit for agent tags. `
+    + `I'll answer agent tags here again in ${reopensInMinutes} minute${reopensInMinutes === 1 ? '' : 's'}, or as soon as a person posts in this thread.`,
+  );
 
   /**
    * Which team agent a bot user in `team` is, for the agent configured by
@@ -298,7 +321,7 @@ export const createAdmitter = ({
 
   /**
    * A message another agent's bot posted, for an agent that answers team
-   * agents (`agentMentions`, card 513). Admitted only when it names this
+   * agents (`agentMentions`). Admitted only when it names this
    * agent, comes from a team agent this one listens to, and the thread is
    * under its hop limit; anything else from a bot is dropped, as every
    * bot message was before. Never part of the holder rule: a bot naming an
@@ -334,16 +357,34 @@ export const createAdmitter = ({
     }
     const thread = event.thread_ts ?? event.ts;
     const threadKey = threadKeyFor({ team, conversation: event.channel, thread });
-    const hops = agentHops.get(threadKey) ?? [];
-    if (!hops.includes(event.ts)) {
+    const agentId = connection.config.agentId;
+    const at = now();
+    const byAgent = agentHops.get(threadKey) ?? new Map<string, { hops: Array<{ ts: string; at: number }>; noticedAt?: number }>();
+    const counted = byAgent.get(agentId);
+    const hops = (counted?.hops ?? []).filter((hop) => at - hop.at < AGENT_MENTION_HOP_WINDOW_MS);
+    if (!hops.some((hop) => hop.ts === event.ts)) {
       if (hops.length >= AGENT_MENTION_HOP_LIMIT) {
+        byAgent.set(agentId, { ...counted, hops });
         if (!alreadySeen(eventKey)) {
-          log(`slack: ${connection.config.agentId} ignored a mention from agent ${name}: the thread reached its hop limit of ${AGENT_MENTION_HOP_LIMIT} agent mentions; a person has to speak there first`);
+          const reopensIn = Math.max(1, Math.ceil((Math.min(...hops.map((hop) => hop.at)) + AGENT_MENTION_HOP_WINDOW_MS - at) / 60_000));
+          warn(`slack: ${agentId} ignored a mention from agent ${name}: it has taken ${AGENT_MENTION_HOP_LIMIT} agent mentions in this thread in the last ${hopWindowMinutes} minutes, its hop limit; it answers agents there again in ${reopensIn} min, or once a person speaks there`);
+          // Said in the thread too, once a window, so the agent that tagged
+          // it (and anyone reading) can see why there's no answer.
+          if (counted?.noticedAt === undefined || at - counted.noticedAt >= AGENT_MENTION_HOP_WINDOW_MS) {
+            byAgent.set(agentId, { hops, noticedAt: at });
+            track(connection.web.chat.postMessage({ channel: event.channel, thread_ts: thread, text: hopLimitNotice(name, reopensIn) }).then(
+              () => undefined,
+              (error: unknown) => {
+                warn(`slack: ${agentId} could not say in ${event.channel} that it skipped a mention from agent ${name}: ${error instanceof Error ? error.message : String(error)}`);
+              },
+            ));
+          }
         }
         return undefined;
       }
+      byAgent.set(agentId, { ...counted, hops: [...hops, { ts: event.ts, at }] });
       agentHops.delete(threadKey);
-      agentHops.set(threadKey, [...hops, event.ts]);
+      agentHops.set(threadKey, byAgent);
       if (agentHops.size > THREAD_ADDRESSEE_CAPACITY) {
         const oldest = agentHops.keys().next();
         if (!oldest.done) {
@@ -380,18 +421,29 @@ export const createAdmitter = ({
     if (getGateway() && event && (event.bot_id !== undefined || event.subtype === 'bot_message')) {
       return admitAgentMention(connection, args);
     }
-    if (event && event.user !== undefined && event.channel_type !== 'im' && isPersonSpeaking(event) && admitsSender(connection.config, event.user)) {
-      // A person this agent admits, speaking in a thread, ends a run of
-      // agent mentions there. Someone it refuses can't restart one. Only
-      // hops before the person's message reset: another agent's socket can
-      // deliver an older human message late, after newer hops.
+    if (event && event.user !== undefined && event.channel_type !== 'im' && isPersonSpeaking(event)) {
+      // A person speaking in a thread ends each run of agent mentions there
+      // for the agents that admit them, judged on each agent's own terms
+      // whichever socket heard it: someone an agent refuses can't restart
+      // its run. Only hops before the person's message reset: another
+      // agent's socket can deliver an older human message late, after
+      // newer hops.
+      const sender = event.user;
       const hopKey = threadKeyFor({ team: args.body?.team_id ?? connection.teamId, conversation: event.channel, thread: event.thread_ts ?? event.ts });
-      const hops = agentHops.get(hopKey);
-      if (hops) {
-        const newer = hops.filter((hop) => compareSlackTs(hop, event.ts) > 0);
-        if (newer.length > 0) {
-          agentHops.set(hopKey, newer);
-        } else {
+      const byAgent = agentHops.get(hopKey);
+      if (byAgent) {
+        for (const [agentId, counted] of byAgent) {
+          if (!admitsSender(agentConfigFor(agentId), sender)) {
+            continue;
+          }
+          const newer = counted.hops.filter((hop) => compareSlackTs(hop.ts, event.ts) > 0);
+          if (newer.length > 0) {
+            byAgent.set(agentId, { ...counted, hops: newer });
+          } else {
+            byAgent.delete(agentId);
+          }
+        }
+        if (byAgent.size === 0) {
           agentHops.delete(hopKey);
         }
       }
@@ -506,7 +558,7 @@ export const createAdmitter = ({
     // nothing a later copy could be needed for.
     if (!admitsSender(connection.config, sender)) {
       // An approver the operator did not list as a principal can still stop
-      // the agent (card 337): approving is its own grant. Only when the
+      // the agent: approving is its own grant. Only when the
       // message names this agent (or is a DM to it), and nothing else they
       // say gets through.
       if (
@@ -529,8 +581,8 @@ export const createAdmitter = ({
         return undefined;
       }
       const refusal = `slack: ${connection.config.agentId} refused a message from ${sender}: not a listed principal, and admit is "principals"`;
-      // Whose message this is, as for an admitted one: the thread's owner's
-      // (card 508), or for a stop, whoever was asked last (card 337).
+      // Whose message this is, as for an admitted one: the thread's owner's,
+      // or for a stop, whoever was asked last.
       const refusedStop = (connection.config.approvers ?? []).includes(sender) && isStopRequest(text, connection.botUserId);
       const held = threadKey === undefined
         ? undefined
@@ -629,13 +681,13 @@ export const createAdmitter = ({
     // An untagged reply. How this agent listens decides what it is: an
     // agent that answers only mentions hears it and nothing more. One that
     // judges takes a turn nobody asked for on it — one it may stay quiet
-    // on — when the reply is its own by the rule every agent shares (card
-    // 541): the agent this person last addressed, else the thread's owner.
+    // on — when the reply is its own by the rule every agent shares:
+    // the agent this person last addressed, else the thread's owner.
     // No window: an owner an hour past its last answer still hears an
     // instruction as its own, and exactly one agent takes each reply.
     const listens = listensOf(connection.config.agentId);
     if (listens === 'mentions' || listens === 'judge') {
-      // Except a stop (card 337): the holder rule decides whose it is, as
+      // Except a stop: the holder rule decides whose it is, as
       // for any agent, and it only acts if there is something to stop. A
       // thread the record has forgotten is left to the sessions, as below,
       // so a stop for a turn that outlived its record still reaches it.
@@ -656,7 +708,7 @@ export const createAdmitter = ({
         const reason = senderAddresseeAt(threadKey, sender, event.ts) === target ? 'addressed it last' : 'owner';
         return { ...admission, overhear: true, judge: true, judgeReason: reason };
       }
-      // An approver's stop is never judged (card 541): it stops the turn of
+      // An approver's stop is never judged: it stops the turn of
       // whoever holds the thread, and with nothing to stop it is only heard.
       return {
         ...admission,
@@ -668,9 +720,9 @@ export const createAdmitter = ({
 
     // The record is what this process has actually seen, in the order it
     // saw it — right even inside the window before a handover reaches the
-    // store. Whose an untagged reply is, is the thread's owner's (card
-    // 508), not the last speaker's — except a stop, which is for whoever
-    // was asked last, since that is the turn it means (card 337).
+    // store. Whose an untagged reply is, is the thread's owner's,
+    // not the last speaker's — except a stop, which is for whoever
+    // was asked last, since that is the turn it means.
     const stopRequest = threadKey !== undefined &&
       (connection.config.approvers ?? []).includes(sender) &&
       isStopRequest(text, connection.botUserId);
@@ -694,8 +746,8 @@ export const createAdmitter = ({
         return { ...admission, overhear: true };
       }
       rememberAddressee(threadKey, connection.config.agentId, event.ts);
-      // Untagged, so it may need nothing back: a thanks, an acknowledgment
-      // (card 601). A stop never gets here as a turn to answer.
+      // Untagged, so it may need nothing back: a thanks, an acknowledgment.
+      // A stop never gets here as a turn to answer.
       return { ...admission, replyOptional: true };
     }
     // Nothing seen for this thread since startup: only the sessions can

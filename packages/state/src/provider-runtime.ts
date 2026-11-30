@@ -2,6 +2,7 @@ import {
   BUILTIN_PROVIDER_NAMES,
   describeEffort,
   resolveEffort,
+  ToolRegistry,
   type AgentModelContext,
   type ContributionRegistry,
   type ProviderContribution,
@@ -21,6 +22,7 @@ import {
   hasHostedToolSideEffects,
   SDK_SESSION_AUTH_METADATA_KEY,
   SDK_SESSION_METADATA_KEY,
+  TOOL_CALL_EXTRAS_METADATA_KEY,
   type HostedToolExecutor,
 } from '@stratusagent/providers';
 import { ContextOverflowError, HostRefusalError } from '@stratusagent/core';
@@ -30,13 +32,18 @@ import { ContextOverflowError, HostRefusalError } from '@stratusagent/core';
 // with none of them.
 import type { ClaudeCodeQueryFn } from '@stratusagent/provider-claude-code';
 import type { CodexRunTurn } from '@stratusagent/provider-codex';
+import { chatgptSignInLocation, openChatGPTSignInFile } from './chatgpt-sign-in.ts';
 import type { RuntimeConfig } from './config.ts';
+import type { StateEnvironment } from './environment.ts';
 import { packageOnDisk } from './package-on-disk.ts';
 import { registeredProviderNameOf } from './provider-names.ts';
 
+/** The tool the demo provider calls, and only it: see `toolsForRuntime`. */
+export const DEMO_TOOL_NAME = 'demo.echo';
+
 export const createDemoTool = () =>
   defineLocalCommandTool({
-    name: 'demo.echo',
+    name: DEMO_TOOL_NAME,
     description: 'Return a tiny transformed summary for CLI demos through a real local process.',
     // It does spawn a process, but a fixed one: `node -e` over a script this
     // tool builds, with the model's text placed as a JSON string literal and
@@ -64,6 +71,53 @@ export const createDemoTool = () =>
     },
   });
 
+/**
+ * The host's tool registry with some names left out, read live: a tool
+ * the host registers or drops after the runner was built (a plugin
+ * reconnecting) is seen at once. A registration through it still lands
+ * on the host's registry, as it would have without it, so a runner that
+ * registers `skill.read` itself puts it where every other runner reads.
+ * `describe` comes from `ToolRegistry` and reads `list`.
+ */
+class ToolRegistryWithout extends ToolRegistry {
+  readonly #host: ToolRegistry;
+  readonly #hidden: ReadonlySet<string>;
+
+  constructor(host: ToolRegistry, hidden: Iterable<string>) {
+    super();
+    this.#host = host;
+    this.#hidden = new Set(hidden);
+  }
+
+  override register(tool: Parameters<ToolRegistry['register']>[0]): void {
+    this.#host.register(tool);
+  }
+
+  override unregister(name: string): boolean {
+    return this.#hidden.has(name) ? false : this.#host.unregister(name);
+  }
+
+  override get(name: string): ReturnType<ToolRegistry['get']> {
+    return this.#hidden.has(name) ? undefined : this.#host.get(name);
+  }
+
+  override list(): ReturnType<ToolRegistry['list']> {
+    return this.#host.list().filter((tool) => !this.#hidden.has(tool.name));
+  }
+}
+
+/**
+ * The tools a runner on this runtime gets. Hosts register `demo.echo` with
+ * the rest of their kernel tools, so it is listed, its name is the
+ * kernel's, and a soul naming it is not warned about. But it exists for
+ * the offline demo provider, which calls it to show a tool round trip, so
+ * only a demo runtime is given it: a real model is never offered it, and
+ * a call to it by name is refused like a call to any tool the runner
+ * lacks. A fallback is always a real provider, so the primary decides.
+ */
+export const toolsForRuntime = (tools: ToolRegistry, config: Pick<RuntimeConfig, 'provider'>): ToolRegistry =>
+  config.provider === 'demo' ? tools : new ToolRegistryWithout(tools, [DEMO_TOOL_NAME]);
+
 export const createDemoProvider = (): ModelProvider =>
   defineProvider({
     name: 'demo',
@@ -89,7 +143,7 @@ export const createDemoProvider = (): ModelProvider =>
       if (wantsTool) {
         builder.addToolCall({
           id: `${session.id}:call:demo-echo`,
-          toolName: 'demo.echo',
+          toolName: DEMO_TOOL_NAME,
           input: { text: prompt },
         });
       } else {
@@ -120,11 +174,13 @@ export const ANTHROPIC_RAW_TURNS_METADATA_KEY = 'anthropicRawTurns';
 /**
  * Session metadata that holds model output deliberately never shown to
  * people: the raw turns, thinking blocks included, that a provider hands
- * back verbatim on the next request. Stores keep them, because replay
- * needs them; anything that exports, prints or serves a session for people
- * passes it through `redactProviderReplayState` first.
+ * back verbatim on the next request, and the opaque data (a thought
+ * signature) an OpenAI-compatible endpoint attached to a tool call. Stores
+ * keep them, because replay needs them; anything that exports, prints or
+ * serves a session for people passes it through `redactProviderReplayState`
+ * first.
  */
-const REPLAY_CONTENT_METADATA_KEYS: readonly string[] = [ANTHROPIC_RAW_TURNS_METADATA_KEY];
+const REPLAY_CONTENT_METADATA_KEYS: readonly string[] = [ANTHROPIC_RAW_TURNS_METADATA_KEY, TOOL_CALL_EXTRAS_METADATA_KEY];
 
 /**
  * A copy of the session without provider replay content (see
@@ -147,8 +203,9 @@ export const redactProviderReplayState = (session: Session): Session => {
 
 /**
  * The session metadata keys that describe a provider's view of *this
- * transcript* — the Anthropic raw-turn replay cache, the Claude Code SDK
- * session id, the Codex thread id, and the sticky fallback switch. They
+ * transcript* — the Anthropic raw-turn replay cache, the OpenAI-compatible
+ * tool-call extras, the Claude Code SDK session id, the Codex thread id,
+ * and the sticky fallback switch. They
  * belong to the messages they were written beside and must not follow a
  * conversation onto a fresh transcript: a harness handed its old session id
  * would resume the old thread, and the rollover that was meant to leave a
@@ -158,6 +215,7 @@ export const redactProviderReplayState = (session: Session): Session => {
 export const PROVIDER_STATE_METADATA_KEYS: readonly string[] = [
   FALLBACK_ACTIVE_METADATA_KEY,
   ANTHROPIC_RAW_TURNS_METADATA_KEY,
+  TOOL_CALL_EXTRAS_METADATA_KEY,
   SDK_SESSION_METADATA_KEY,
   SDK_SESSION_AUTH_METADATA_KEY,
   CODEX_THREAD_METADATA_KEY,
@@ -202,10 +260,22 @@ export const createFallbackWrappedProvider = (
   fallback: ModelProvider,
   onFallback: FallbackNotice,
   persistSession?: (session: Session) => Promise<void>,
+  options: {
+    /**
+     * Fall back for the one call that failed, and try the primary again on
+     * the next, with nothing recorded on the session. A soul's `front:`
+     * falls back to the agent's own model this way: a conversation whose
+     * fast model hit one rate limit should be fast again on the next turn,
+     * not on the slow model for good. Every other rule here (what is not a
+     * failure, the reset, the guard asked about the fallback) is the same.
+     */
+    perCall?: boolean;
+  } = {},
 ): ModelProvider => {
+  const perCall = options.perCall === true;
   const fallbackSessions = new Set<string>();
-  const switchedTo = (session: Session): boolean => session.metadata?.[FALLBACK_ACTIVE_METADATA_KEY] === true
-    || fallbackSessions.has(session.id);
+  const switchedTo = (session: Session): boolean => !perCall && (session.metadata?.[FALLBACK_ACTIVE_METADATA_KEY] === true
+    || fallbackSessions.has(session.id));
   // Either side may itself route to another model and say which.
   const answering = (provider: ModelProvider, session: Session): string => provider.nameFor?.(session) ?? provider.name;
 
@@ -271,8 +341,10 @@ export const createFallbackWrappedProvider = (
           if (error instanceof HostRefusalError) {
             throw error;
           }
-          fallbackSessions.add(request.session.id);
-          (request.session.metadata ??= {})[FALLBACK_ACTIVE_METADATA_KEY] = true;
+          if (!perCall) {
+            fallbackSessions.add(request.session.id);
+            (request.session.metadata ??= {})[FALLBACK_ACTIVE_METADATA_KEY] = true;
+          }
           // Awaited, so a host that masks the error first (the daemon reads
           // its stored secrets) has said so before the fallback answers. A
           // notice that fails is not a model failure: the switch stands.
@@ -286,7 +358,7 @@ export const createFallbackWrappedProvider = (
           // the primary on restart — stickiness is the contract.
           // Best-effort: if the save itself fails, the in-memory
           // stickiness still covers this process's lifetime.
-          if (persistSession) {
+          if (persistSession && !perCall) {
             try {
               await persistSession(request.session);
             } catch {
@@ -437,7 +509,7 @@ export const describeRuntimeEffort = (config: RuntimeConfig): string | undefined
  * one is not installed fails the turn that needs it, with the fix, rather
  * than failing to start.
  */
-export type ProviderPackage = 'anthropic' | 'claude-code' | 'codex';
+export type ProviderPackage = 'anthropic' | 'claude-code' | 'codex' | 'chatgpt';
 
 const PROVIDER_PACKAGES: Record<ProviderPackage, { specifier: string; label: string }> = {
   anthropic: {
@@ -452,6 +524,10 @@ const PROVIDER_PACKAGES: Record<ProviderPackage, { specifier: string; label: str
     specifier: '@stratusagent/provider-codex',
     label: 'the Codex runtime',
   },
+  chatgpt: {
+    specifier: '@stratusagent/provider-chatgpt',
+    label: 'a ChatGPT sign-in',
+  },
 };
 
 /** The package that carries each provider, for whoever has to install one. */
@@ -459,6 +535,7 @@ export const PROVIDER_PACKAGE_NAMES: Readonly<Record<ProviderPackage, string>> =
   anthropic: PROVIDER_PACKAGES.anthropic.specifier,
   'claude-code': PROVIDER_PACKAGES['claude-code'].specifier,
   codex: PROVIDER_PACKAGES.codex.specifier,
+  chatgpt: PROVIDER_PACKAGES.chatgpt.specifier,
 };
 
 /**
@@ -470,6 +547,7 @@ export const PROVIDER_PACKAGE_NAMES: Readonly<Record<ProviderPackage, string>> =
 export const providerPackagesUsedBy = (config: RuntimeConfig): ProviderPackage[] => {
   const of = (runtime: { provider: string; apiKey?: string | undefined; authToken?: string | undefined }): ProviderPackage | undefined => {
     if (runtime.provider === 'codex') return 'codex';
+    if (runtime.provider === 'chatgpt') return 'chatgpt';
     if (runtime.provider !== 'anthropic') return undefined;
     return runsOnHarness(runtime) ? 'claude-code' : 'anthropic';
   };
@@ -508,13 +586,16 @@ type ProviderModules = {
   anthropic: typeof import('@stratusagent/provider-anthropic');
   'claude-code': typeof import('@stratusagent/provider-claude-code');
   codex: typeof import('@stratusagent/provider-codex');
+  chatgpt: typeof import('@stratusagent/provider-chatgpt');
 };
 
 type ProviderOptions<P extends ProviderPackage> = P extends 'anthropic'
   ? Parameters<ProviderModules['anthropic']['createAnthropicProvider']>[0]
   : P extends 'claude-code'
     ? Parameters<ProviderModules['claude-code']['createClaudeCodeProvider']>[0]
-    : Parameters<ProviderModules['codex']['createCodexProvider']>[0];
+    : P extends 'codex'
+      ? Parameters<ProviderModules['codex']['createCodexProvider']>[0]
+      : Parameters<ProviderModules['chatgpt']['createChatGPTProvider']>[0];
 
 const loadProviderPackage = async <P extends ProviderPackage>(pkg: P): Promise<ProviderModules[P]> => {
   // Disk first: Node 24+ remembers a failed import for the life of the
@@ -528,6 +609,110 @@ const loadProviderPackage = async <P extends ProviderPackage>(pkg: P): Promise<P
   } catch (error) {
     throw providerPackageNotInstalledError(pkg, error) ?? error;
   }
+};
+
+/** How long a ChatGPT sign-in waits for the browser to come back. */
+export const CHATGPT_SIGN_IN_TIMEOUT_MS = 5 * 60_000;
+
+export interface ChatGPTSignInRequest {
+  /**
+   * `saved` signs the saved account in again, or a first one when there is
+   * none; `new` adds another account, refused while the saved one is
+   * signed in.
+   */
+  readonly account: 'saved' | 'new';
+  /**
+   * Shows the person the sign-in page. A returning sign-in's URL carries
+   * the saved ID token as a hint, so never log it.
+   */
+  readonly openUrl: (url: string) => void | Promise<void>;
+  readonly fetch?: typeof fetch;
+}
+
+export interface ChatGPTSignInResult {
+  readonly email?: string;
+  /** Whether the person let Stratus Agent use their ChatGPT plan; no turn runs on the sign-in without it. */
+  readonly planUsage: boolean;
+}
+
+export interface ChatGPTSignOutResult {
+  /** False when there was no sign-in to end. */
+  readonly signedOut: boolean;
+  readonly email?: string;
+  /** Present when there was a refresh token to revoke; the tokens are cleared even when OpenAI didn't confirm. */
+  readonly revocation?: { readonly confirmed: boolean; readonly reason?: string };
+}
+
+/**
+ * Signs this install in with ChatGPT in the browser (provider-chatgpt's
+ * flow) and saves it in the sign-in file every run on it reads, under that
+ * file's lock. Here rather than in the CLI, which never imports a provider
+ * adapter: the package loads the way a turn loads it, and a missing one
+ * throws the error that says how to install it. Throws provider-chatgpt's
+ * errors as they are; their messages are written for the person signing in
+ * and carry no token.
+ */
+export const runChatGPTSignIn = async (env: StateEnvironment, request: ChatGPTSignInRequest): Promise<ChatGPTSignInResult> => {
+  const chatgpt = await loadProviderPackage('chatgpt');
+  const file = openChatGPTSignInFile(chatgptSignInLocation(env));
+  const outcome = await chatgpt.signInWithChatGPT({
+    document: file,
+    withSessionLock: (work) => file.withLock(work),
+    account: request.account,
+    openUrl: request.openUrl,
+    timeoutMs: CHATGPT_SIGN_IN_TIMEOUT_MS,
+    ...(request.fetch ? { fetch: request.fetch } : {}),
+  });
+  return { ...(outcome.email !== undefined ? { email: outcome.email } : {}), planUsage: outcome.planUsage };
+};
+
+/**
+ * Signs this install out of ChatGPT: under the sign-in file's lock,
+ * provider-chatgpt revokes the refresh token, then clears the tokens
+ * whether or not OpenAI confirmed. The account stays, for signing in again.
+ */
+export const runChatGPTSignOut = async (env: StateEnvironment, request: { readonly fetch?: typeof fetch } = {}): Promise<ChatGPTSignOutResult> => {
+  const chatgpt = await loadProviderPackage('chatgpt');
+  const file = openChatGPTSignInFile(chatgptSignInLocation(env));
+  const outcome = await chatgpt.signOutOfChatGPT({
+    document: file,
+    withSessionLock: (work) => file.withLock(work),
+    ...(request.fetch ? { fetch: request.fetch } : {}),
+  });
+  return {
+    signedOut: outcome.signedOut,
+    ...(outcome.email !== undefined ? { email: outcome.email } : {}),
+    ...(outcome.revocation !== undefined ? { revocation: outcome.revocation } : {}),
+  };
+};
+
+/** One model the install's ChatGPT account may run: the slug to pass, and the name to show. */
+export interface ChatGPTModelChoice {
+  readonly slug: string;
+  readonly displayName: string;
+}
+
+/**
+ * The models the install's ChatGPT account may run, as OpenAI lists them for
+ * it, for setup's picker. The token comes from the sign-in file through the
+ * token source a turn uses, so one about to run out is refreshed there,
+ * under the file's lock, first. Throws provider-chatgpt's errors as they
+ * are (no sign-in that allows plan usage sends nothing), and the error that
+ * says how to install it when it's missing. None carries a token.
+ */
+export const listChatGPTSignInModels = async (
+  env: StateEnvironment,
+  request: { readonly fetch?: typeof fetch; readonly signal?: AbortSignal } = {},
+): Promise<ChatGPTModelChoice[]> => {
+  const chatgpt = await loadProviderPackage('chatgpt');
+  const file = openChatGPTSignInFile(chatgptSignInLocation(env));
+  const models = await chatgpt.listSignedInChatGPTModels({
+    store: chatgpt.createChatGPTSessionStore(file),
+    withSessionLock: (work) => file.withLock(work),
+    ...(request.fetch ? { fetch: request.fetch } : {}),
+    ...(request.signal ? { signal: request.signal } : {}),
+  });
+  return models.map(({ slug, displayName }) => ({ slug, displayName }));
 };
 
 /**
@@ -648,6 +833,27 @@ export const createRuntimeProvider = (
       ...(maxTurns !== undefined ? { maxTurns } : {}),
     };
     return createDeferredProvider('codex', async () => (await loadProviderPackage('codex')).createCodexProvider(options));
+  }
+
+  if (config.provider === 'chatgpt') {
+    // The Responses API on the install's ChatGPT sign-in. The provider reads
+    // the tokens from the file on each request and refreshes them there,
+    // under the file's lock, which every process that refreshes shares.
+    const { model, signIn } = config;
+    const systemPrompt = config.systemPrompt;
+    const fetchFn = config.fetch;
+    return createDeferredProvider('chatgpt', async () => {
+      const chatgpt = await loadProviderPackage('chatgpt');
+      const file = openChatGPTSignInFile(signIn);
+      const options: ProviderOptions<'chatgpt'> = {
+        model,
+        store: chatgpt.createChatGPTSessionStore(file),
+        withSessionLock: (work) => file.withLock(work),
+        ...(systemPrompt ? { systemPrompt } : {}),
+        ...(fetchFn ? { fetch: fetchFn } : {}),
+      };
+      return chatgpt.createChatGPTProvider(options);
+    });
   }
 
   if (config.provider === 'openai') {

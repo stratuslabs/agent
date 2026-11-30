@@ -67,7 +67,8 @@ export interface ChatGPTTokenSource {
    * usable sign-in, `plan_usage_not_granted` when it doesn't allow plan usage
    * (OpenAI: don't proceed to inference then), `temporary` when a refresh is due but
    * OpenAI can't be reached and the token has run out, `storage_failed` when
-   * the store or the lock fails, `cancelled` when the signal fires first.
+   * the store fails, or the lock does and the token has run out, `cancelled`
+   * when the signal fires first.
    */
   accessToken(signal: AbortSignal | undefined): Promise<string>;
 }
@@ -105,7 +106,7 @@ const grantsPlanUsage = (session: ChatGPTSession): boolean => session.scopes.inc
  * a store's error may quote the record, tokens included. Our own errors,
  * which the work inside the lock throws, come through as they are.
  */
-const storageFailed = (what: string, error: unknown): ChatGPTAuthError =>
+export const storageFailed = (what: string, error: unknown): ChatGPTAuthError =>
   error instanceof ChatGPTAuthError ? error : new ChatGPTAuthError('storage_failed', `Couldn't ${what}.`, { cause: error });
 
 const local = async <T>(what: string, call: () => Promise<T>): Promise<T> => {
@@ -227,7 +228,18 @@ export const createChatGPTTokenSource = (options: ChatGPTTokenSourceOptions): Ch
         if (signal?.aborted === true) {
           throw cancelled(signal);
         }
-        return local('take the ChatGPT sign-in lock', () => options.withSessionLock(() => refreshUnderLock(signal)));
+        try {
+          return await options.withSessionLock(() => refreshUnderLock(signal));
+        } catch (error) {
+          // Our own errors come from the work inside the lock and say what
+          // happened. Anything else is the lock itself: held past its wait
+          // by another process, or its file unusable. The token read above
+          // still works until it runs out, and the next call tries again.
+          if (!(error instanceof ChatGPTAuthError) && unexpired(saved)) {
+            return saved.accessToken;
+          }
+          throw storageFailed('take the ChatGPT sign-in lock', error);
+        }
       }),
   };
 };

@@ -33,8 +33,56 @@ const grantStoreOf = (context: RouteContext): AgentGrantStore => {
   return context.grants;
 };
 
+/**
+ * Takes back every standing grant an agent holds, through the store, so the
+ * daemon's cache drops them with the file. For a deleted agent: a new agent
+ * later given the same id must ask again rather than inherit them. Returns
+ * how many revocations removed something.
+ */
+export const revokeEveryGrant = async (store: AgentGrantStore, agentId: string): Promise<number> => {
+  const listing = describeAgentGrants(await store.grantsFor(agentId));
+  let revoked = 0;
+  const count = (removed: boolean): void => {
+    revoked += removed ? 1 : 0;
+  };
+  for (const grant of listing.tools) {
+    count(await store.forgetTool(agentId, grant.tool));
+  }
+  // A scope and a command granted by name that read the same are one
+  // revocation (`forgetScope` takes both), so each text is asked once.
+  for (const text of new Set([...listing.scopes.map((scope) => scope.description), ...listing.commands.map((grant) => grant.command)])) {
+    count(await store.forgetScope(agentId, text));
+  }
+  for (const origin of new Set(listing.origins.map((grant) => grant.origin))) {
+    count(await store.forgetOrigin(agentId, origin));
+  }
+  for (const destination of new Set(listing.destinations.map((grant) => grant.destination))) {
+    count(await store.forgetDestination(agentId, destination));
+  }
+  return revoked;
+};
+
 export const grantRoutes: Route[] = [
   // ---- grants --------------------------------------------------------------
+  {
+    method: 'GET',
+    pattern: `${API_PREFIX}/grants`,
+    async handler(context) {
+      const store = grantStoreOf(context);
+      if (!store.owners) {
+        throw new ApiError(
+          501,
+          'grant_owners_unavailable',
+          'This daemon\'s grant store cannot list whose grants it holds. GET /agents/:id/grants still answers for an id you know.',
+        );
+      }
+      // Ids only, and only ones that are ids: a file someone dropped in the
+      // agents directory by hand names nobody `GET /agents/:id/grants`
+      // could answer for. Off the roster or on it, alike: a grant outlives
+      // its agent, and this is how an operator finds the ones that did.
+      return { agents: (await store.owners()).filter((agentId) => isValidAgentId(agentId)) };
+    },
+  },
   {
     method: 'GET',
     pattern: `${API_PREFIX}/agents/:id/grants`,

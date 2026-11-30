@@ -239,9 +239,13 @@ machines, turn on `agentMentions`:
   its bot is listed as a principal. Nothing here can see what its words were
   built from. It can't stop a turn, and approvals still go to the people in
   `approvals`.
-- Loop guard: a thread takes at most 4 agent mentions in a row on each
-  daemon. After that the agents stop answering each other until a person
-  says something in the thread. The count is kept in memory, so a restart
+- Loop guard: each agent answers at most 4 agent mentions per thread in
+  any 30 minutes. Each agent has its own count, so two agents going back
+  and forth don't use up a third agent's. A tag past the limit gets no
+  answer; the agent says so once in the thread, without tagging anyone,
+  and the daemon log has a warning. Older mentions stop counting after 30
+  minutes, and a person the agent admits saying something in the thread
+  clears its count at once. The count is kept in memory, so a restart
   resets it.
 - It takes effect on restart.
 
@@ -283,6 +287,9 @@ first tool, since it may decide to say nothing; one that then stays
 silent clears it. Slack takes the status down whenever the agent's app posts
 in the thread, so the agent puts it back after its own posts, uploads,
 answered approvals, and a `message.send` from another of its sessions.
+In a DM, where its replies don't go in a thread, the status sits under your
+newest message: send three more while a long tool runs and the status moves
+down to the last one, rather than one "is thinking…" under each.
 
 Messages you send while it is still working reach it at its next step:
 once the tool it is running finishes, it reads them before it decides what
@@ -503,7 +510,11 @@ whatever its `tools:` says, because the form goes to an approver who
 decides everything after that. The one-time link it can fall back to is a
 bearer credential, so a link needs the soul to list `credential.request`
 (by name, a glob, or `"*"`); a soul with no `tools:` key gets forms only,
-except on a home set up before 0.14.3:
+except on a home set up before 0.14.3. Once the conversation has read
+external content, the request is a gated call that your approvals posture
+decides before any form goes up; see
+[After an agent reads the web](./approvals.md#after-an-agent-reads-the-web).
+A form looks like this:
 
 ```
 Kai is asking for a credential: github.token, for Kai only.

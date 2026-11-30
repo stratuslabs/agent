@@ -50,15 +50,34 @@ with piped input. To change it later, edit `approvals.posture`; see
   codex's tokens) or paste an OpenAI API key, verified against the platform
   and passed to codex as `CODEX_API_KEY`. Runs route through the Codex
   harness with its native shell and web tools disabled, so it is the same
-  agent under the same kernel policy as every other provider.
+  agent under the same kernel policy as every other provider. **ChatGPT**
+  signs in with your ChatGPT account, so agents run on your ChatGPT plan
+  through the Responses API with no API key and no Codex CLI: choose
+  **Continue with ChatGPT** and finish in the browser. If you didn't allow
+  Stratus Agent to use your plan there, the sign-in is kept but no agent runs
+  on it until you sign in again and allow it. Over SSH, on Linux without a
+  desktop session, or when no browser opens, setup prints the link instead,
+  plus the `ssh -L` command that forwards the sign-in's callback port (1455
+  unless it's taken) from the computer you open it on. **Sign out** revokes the sign-in at OpenAI, then clears its
+  tokens here even if OpenAI doesn't confirm. Signing in and out takes effect
+  at once, saved in `~/.stratus/chatgpt-sign-in.json`, not at Save & finish.
 - **Models** — pick a **default** and a **fallback**, listed live from the
   provider APIs where possible (subscription sign-ins and offline setups fall
   back to the known Claude lineup, and codex always lists its known harness
-  lineup — no endpoint serves it). If the default model errors mid-run, the
-  run automatically retries on the fallback — even across providers.
+  lineup — no endpoint serves it). A ChatGPT sign-in that allows plan usage
+  lists its own models first, as OpenAI lists them for that account; if the
+  list can't be read, setup says why and you can type `chatgpt:<model>`. A
+  model you type goes to the default provider when that provider lists it or
+  nobody does. If the default model errors mid-run, the run automatically
+  retries on the fallback — even across providers.
 - **Agent** — name your agent (or accept a generated identity), describe
   their personality, and their soul file lands in `~/.stratus/agents/`, ready
-  to edit. See [Agents](../concepts/agents.md) for what a soul is.
+  to edit. See [Agents](../concepts/agents.md) for what a soul is. No agent
+  is defined in code, so on a new install setup makes your first one before
+  anything that needs it (Channels, the test run, Save & finish) if you
+  haven't: it asks for a name, Enter keeps Stratus, and writes a soul with
+  every tool, set as your default. Piped into setup, it is named Stratus
+  without the question, so a script's answers still line up.
 - **Plugins** — what your agents *can* do. The list shows each first-party
   package as installed, enabled, or neither; picking one installs it with
   `npm install -g` and enables it in the same step, writing the `plugins`
@@ -111,8 +130,8 @@ with piped input. To change it later, edit `approvals.posture`; see
 
   Enabling is only the second of the two gates — the soul's `tools:` list is
   the other, and setup does not edit souls. What it prints depends on which
-  it is: a soul with **no** `tools:` list is allowlisted for every registered
-  tool, and the built-in `stratus` agent has none, so on a fresh install
+  it is: a soul with `tools: ["*"]` is allowlisted for every registered tool,
+  and the first agent setup creates is written that way, so on a fresh install
   enabling a plugin makes its tools callable at the next daemon start and
   setup says exactly that, naming the agents — except where it has just
   said it did not check something the plugin needs, as for `tool-browser`
@@ -224,6 +243,11 @@ with piped input. To change it later, edit `approvals.posture`; see
   stopped the daemon it answered through), the closing lines end with the
   `stratus serve` command that brings it online.
 
+  Backing out of this menu, or piped answers running out, saves too. Input
+  that ends before its first answer (`stratus setup </dev/null`, say) saves
+  nothing: setup exits 1 and says it needs a terminal or answers on stdin,
+  and the always-on service is left as it was.
+
 ## What Save & finish offers
 
 The CLI ships no transport, so a fresh machine that connected Slack finishes
@@ -308,10 +332,8 @@ What it changes, and what it does not:
   sign-in, and the `ANTHROPIC_API_KEY` / `STRATUS_API_KEY` environment
   keys, for that agent and no other. Agents without one resolve exactly as
   before.
-- **Only an agent with a soul file.** The built-in `stratus` agent has
-  none, so its turns always run on the shared sign-in and `signin set`
-  refuses it. A configured default soul that takes the `stratus` id over
-  does have one, and can have its own sign-in.
+- **Only an agent on the roster.** `signin set` refuses an id no soul
+  declares.
 - **Only when Anthropic serves it.** An agent whose soul pins another
   provider ignores the entry. An Anthropic fallback model uses the agent's
   own sign-in too; a fallback on another provider is not used for that

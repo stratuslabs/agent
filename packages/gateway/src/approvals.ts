@@ -33,6 +33,7 @@ export type SettleApproval = (
   answer: ApprovalAnswer,
   reason: ApprovalResolutionReason,
   actor?: string,
+  shownInFull?: boolean,
 ) => void;
 
 /**
@@ -61,7 +62,7 @@ export interface ApprovalBrokerDeps {
   isStopping: () => boolean;
   /**
    * The background task a session is the running worker of, marked waiting
-   * on a person (AGT-358); undefined for any other session. Late-bound:
+   * on a person; undefined for any other session. Late-bound:
    * background tasks are made after the broker.
    */
   taskApprovalWait: (sessionId: string) => Promise<TaskApprovalWait | undefined>;
@@ -145,6 +146,39 @@ export const createApprovalBroker = ({
   const isHostSubAgent = (session: Session): boolean =>
     liveSubAgentIds.has(hostIdOf(session)) || isSubAgentSession(session);
 
+  /**
+   * How a running turn's time limit stops and starts its clock,
+   * registered while the turn runs, and the requests each session has
+   * parked on a person. Only that wait stops the clock: an approval policy
+   * or a channel's preflight is work that can hang like any other (they
+   * hold `approvalWaits`, which only quiets the idle watchdog). A balanced
+   * counter, opened when a request parks and closed when it settles, so
+   * the clock stops at the first and starts again after the last.
+   */
+  const turnClocks = new Map<string, { pause(): void; resume(): void }>();
+  const personWaits = new Map<string, number>();
+  const holdPersonWait = (sessionId: string): (() => void) => {
+    const waits = (personWaits.get(sessionId) ?? 0) + 1;
+    personWaits.set(sessionId, waits);
+    if (waits === 1) {
+      turnClocks.get(sessionId)?.pause();
+    }
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      const remaining = (personWaits.get(sessionId) ?? 1) - 1;
+      if (remaining > 0) {
+        personWaits.set(sessionId, remaining);
+      } else {
+        personWaits.delete(sessionId);
+        turnClocks.get(sessionId)?.resume();
+      }
+    };
+  };
+
   const requestApproval: ApprovalRequester = async (request) => {
     // A sub-agent asks no one (roadmap 24): its parent turn is the one a
     // person is accountable for, and that turn gets the refusal back as a
@@ -162,7 +196,7 @@ export const createApprovalBroker = ({
       return { answer: 'deny' };
     }
     const delegatedFrom = await delegationOriginOf(request.session);
-    // A background task's worker (AGT-358): the question names its task,
+    // A background task's worker: the question names its task,
     // and the task waits on the person until it is answered, whatever the
     // answer. Not for a request denied before anyone is asked: during a
     // shutdown, or for a turn already stopped.
@@ -207,6 +241,8 @@ export const createApprovalBroker = ({
 
     let timer: NodeJS.Timeout | undefined;
     const onAbort = (): void => settle('deny', 'cancelled');
+    /** Closes this request's wait on a person; set once it parks. */
+    let releasePersonWait = (): void => {};
 
     /**
      * Settles once the request has finished being announced.
@@ -242,7 +278,7 @@ export const createApprovalBroker = ({
     const oneShot = request.oneShot === true || forAnotherAgent;
     const always = forAnotherAgent ? undefined : request.always;
 
-    const settle: SettleApproval = (given, reason, actor) => {
+    const settle: SettleApproval = (given, reason, actor, shownInFull) => {
       const answer: ApprovalAnswer = forAnotherAgent && given === 'always' ? 'once' : given;
       // Identity, not presence: a request that already settled is gone from
       // the registry, and comparing against this exact function is what
@@ -251,11 +287,12 @@ export const createApprovalBroker = ({
         return;
       }
       pendingApprovals.delete(requestId);
+      releasePersonWait();
       if (timer) {
         clearTimeout(timer);
       }
       request.signal?.removeEventListener('abort', onAbort);
-      resolve({ answer, ...(actor ? { actor } : {}) });
+      resolve({ answer, ...(actor ? { actor } : {}), ...(shownInFull === true && reason === 'decided' ? { shownInFull } : {}) });
       const emitted = announced.then(() => bus.emit({
         type: 'tool.approval-resolved',
         sessionId: request.session.id,
@@ -301,6 +338,9 @@ export const createApprovalBroker = ({
         ...(taskId !== undefined ? { taskId } : {}),
       },
     });
+    // Parked from here until `settle`, every ending included, so the turn's
+    // time limit doesn't count what a person takes to answer.
+    releasePersonWait = holdPersonWait(hostIdOf(request.session));
 
     if (effectiveApprovalTimeoutMs > 0 && remainingTimeoutMs <= 0) {
       // Nothing left to wait with. Settled here rather than armed with a
@@ -369,7 +409,7 @@ export const createApprovalBroker = ({
     if (!parked) {
       return false;
     }
-    parked.settle(input.answer, input.reason ?? 'decided', input.actor);
+    parked.settle(input.answer, input.reason ?? 'decided', input.actor, input.shownInFull);
     return true;
   };
 
@@ -432,6 +472,8 @@ export const createApprovalBroker = ({
     resolveApproval,
     suspendWatchdog,
     approvalWaits,
+    turnClocks,
+    personWaits,
     holdApprovalWait,
   };
 };
