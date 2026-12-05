@@ -31,17 +31,21 @@ Cloudflare Tunnel. This page says what you need and what a call is like.
 2. Add its block under `plugins` in the trusted config: `publicUrl`, and
    under `agents.<id>` the agent's `phoneNumberId`, `allowFrom` and
    `passcode: true`. Add `summaryTo` there for a summary after each call.
-3. Store the line's secrets for that agent. Each value is asked for without
-   echoing it:
+3. Store the line's secrets for that agent, in one command. Each value is
+   asked for without echoing it:
 
    ```sh
-   stratus channel set vapi --agent blair webhookSecret llmKey publicKey apiKey passcode
+   stratus channel set vapi --agent blair webhookSecret llmKey publicKey passcode
    ```
 
-   `apiKey` is optional. With a Cloudflare Access service token in front of
-   the listener, store `accessClientId` and `accessClientSecret` too. These
-   are the daemon's secrets, like Slack's tokens, and the agent can't read
-   them (see [Channels](./extending.md#channels)).
+   Name `passcode` when the config says `passcode: true`. Add `apiKey` to
+   the same command to have the daemon check the number's settings at
+   start, and `accessClientId accessClientSecret` when a Cloudflare Access
+   service token guards the listener. Every name you list needs a value,
+   and running the command again replaces everything stored for that agent
+   on `vapi`, so name every secret each time. These are the daemon's
+   secrets, like Slack's tokens, and the agent can't read them (see
+   [Channels](./extending.md#channels)).
 4. In Vapi, add an HMAC credential with the same `webhookSecret`, then set
    the phone number's Server URL to `<publicUrl>/vapi/events` with that
    credential and leave its assistant empty. The README has the exact
@@ -68,11 +72,12 @@ Cloudflare Tunnel. This page says what you need and what a call is like.
 ## The summary after a call
 
 With `summaryTo`, the agent gets one more turn when the call ends and posts
-a summary there with `message.send`, written from its own session. That
-turn can't be approved either, so list the summary's channel in the agent's
-`approvals.channels` (see
+a summary there with `message.send`, written from its own session. Under
+the default `open` approvals posture, that post runs without asking. Under
+a posture that would ask first, nobody can approve it, so the post is
+denied and the daemon's log says so. Then list the summary's channel in the
+agent's `approvals.channels` (see
 [Channels your agents may read and post in](./approvals.md#channels-your-agents-may-read-and-post-in)).
-Otherwise the post is denied, and the daemon's log says so.
 
 ## What Vapi sees
 
