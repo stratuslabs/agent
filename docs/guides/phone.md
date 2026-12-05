@@ -75,8 +75,8 @@ With `summaryTo`, the agent gets one more turn when the call ends and posts
 a summary there with `message.send`, written from its own session. Under
 the default `open` approvals posture, that post runs without asking. Under
 a posture that would ask first, nobody can approve it, so the post is
-denied and the daemon's log says so. Then list the summary's channel in the
-agent's `approvals.channels` (see
+denied and the daemon's log says so. To let it post, list the summary's
+channel in the agent's `approvals.channels` (see
 [Channels your agents may read and post in](./approvals.md#channels-your-agents-may-read-and-post-in)).
 With `approvals.externalContent: "gate"`, a call that read outside content
 (a web page, a search result, an MCP reply) can't post its summary at all,
