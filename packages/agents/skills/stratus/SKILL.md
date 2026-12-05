@@ -183,6 +183,19 @@ Work that takes minutes doesn't have to hold the conversation. Under the daemon,
 - **Restarts.** A daemon stop or restart doesn't wait for a running task: it cuts it off, and the next start adds an interrupted outcome to its conversation. It is never run again on its own, because its worker may have half-run, so say what was interrupted and let the person decide whether to start it again.
 - **Off.** `tasks.enabled: false` in the trusted config refuses `background: true` and takes `agent.tasks`, `agent.cancelTask` and `agent.messageTask` away. `stratus serve` prints which it is when it starts. A project config can't set `tasks`.
 
+## Phone calls
+
+- **What it is.** The `@stratusagent/plugin-vapi` plugin lets the numbers an operator allows call one agent through Vapi, which runs the number, the speech-to-text and the voice. Each caller turn is a turn of yours, in one session per call. It isn't part of core: the operator installs it with `npm install -g @stratusagent/plugin-vapi`.
+- **Setting it up** happens at the daemon's machine and in Vapi, never in chat:
+  1. A `"@stratusagent/plugin-vapi"` block under `plugins` in the trusted config: `publicUrl` (the HTTPS origin Vapi reaches), and under `agents.<id>` that agent's `phoneNumberId` (one Vapi number per agent), `allowFrom` (E.164 numbers like `+14155550123`), `passcode: true`, and `summaryTo` (`channel`, `to` and optionally `thread`, as `message.send` takes them) for a summary after each call. Keys at the top of the block are every agent's defaults, and a list under `agents.<id>` replaces the default rather than adding to it.
+  2. `stratus channel set vapi --agent <id> webhookSecret llmKey publicKey passcode`, naming `passcode` (4 to 12 digits) when the config says `passcode: true`. `apiKey` (optional, so the daemon checks the number's settings at start) and `accessClientId accessClientSecret` (when a Cloudflare Access service token guards the listener) go in that same command. Every name listed needs a value, and running it again replaces everything stored for that agent on `vapi`, so it names every secret each time. These are the daemon's secrets, so you can't read them, and nobody should paste them to you.
+  3. In Vapi: an HMAC credential with the same `webhookSecret`, and the phone number's Server URL set to `<publicUrl>/vapi/events` with that credential and no assistant.
+  4. The plugin listens on `127.0.0.1:4131`. Getting Vapi's HTTPS requests to it (a tunnel or a proxy) is up to the operator's deployment. Then `stratus restart`.
+- **The summary and approvals.** Nobody can approve anything on a call, the summary turn included. Under the default `open` posture the summary posts without asking. Under a posture that would ask first, the post is denied and the daemon's log says so, so list `summaryTo`'s channel in your `approvals.channels`. With `approvals.externalContent: "gate"`, a call that read outside content can't post its summary at all, because the gate withdraws that grant too.
+- **On a call.** Your first turn says it's a phone call. Answer in short spoken sentences with no markdown, lists, links or code, and send anything like that to a text channel with `message.send`, saying that you did. Start long work as a background task. A tool call that needs approval is denied at once. The caller saying only "stop" stops your turn and the tasks you started on the call. The passcode never reaches you.
+- **What's kept.** Vapi hears the audio. Recording and live listening are off, and so are Vapi's call logs and transcript unless `vapiLogs` is on. The daemon logs one line per call with no words from it, and your session is the record. Caller ID can be spoofed, so recommend the passcode to anyone setting it up.
+- The plugin's README, <https://github.com/stratuslabs/plugins/tree/main/vapi>, has every setting and the Vapi and Cloudflare steps.
+
 ## The daemon
 
 - **Running it.** `stratus serve` runs the daemon in the foreground. `stratus service install` keeps it always on, with `stratus service start|stop|status|uninstall`. There is no top-level `stratus start`, `stop`, or `status`, and no `stratus service restart`.
@@ -277,6 +290,7 @@ The full documentation is at <https://github.com/stratuslabs/agent/tree/main/doc
 - [Tools](https://github.com/stratuslabs/agent/blob/main/docs/guides/tools.md)
 - [Shell](https://github.com/stratuslabs/agent/blob/main/docs/guides/shell.md)
 - [Slack](https://github.com/stratuslabs/agent/blob/main/docs/guides/slack.md)
+- [Phone calls](https://github.com/stratuslabs/agent/blob/main/docs/guides/phone.md)
 - [Approvals](https://github.com/stratuslabs/agent/blob/main/docs/guides/approvals.md)
 - [Always on](https://github.com/stratuslabs/agent/blob/main/docs/guides/always-on.md)
 - [Memory](https://github.com/stratuslabs/agent/blob/main/docs/concepts/memory.md)
