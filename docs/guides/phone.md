@@ -78,6 +78,9 @@ a posture that would ask first, nobody can approve it, so the post is
 denied and the daemon's log says so. Then list the summary's channel in the
 agent's `approvals.channels` (see
 [Channels your agents may read and post in](./approvals.md#channels-your-agents-may-read-and-post-in)).
+With `approvals.externalContent: "gate"`, a call that read outside content
+(a web page, a search result, an MCP reply) can't post its summary at all,
+because the gate withdraws that grant too.
 
 ## What Vapi sees
 
