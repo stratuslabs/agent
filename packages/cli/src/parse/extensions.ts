@@ -43,6 +43,7 @@ export interface ParsedPluginsCommand {
 
 export interface ParsedSkillsCommand {
   command: 'skills';
+  format: 'text' | 'json';
 }
 
 export interface ParsedSkillReloadCommand {
@@ -78,13 +79,20 @@ export const parsePluginsCommand = (command: 'plugins' | 'plugin', rest: string[
 
 export const parseSkillsCommand = (command: 'skills' | 'skill', rest: string[]): ParsedSkillsCommand | ParsedHelpCommand => {
   const skillsRest = command === 'skills' ? rest : rest.slice(1);
-  for (const token of skillsRest) {
+  let format: 'text' | 'json' = 'text';
+  for (let index = 0; index < skillsRest.length; index += 1) {
+    const token = skillsRest[index] as string;
     if (token === '--help' || token === '-h') {
       return { command: 'help' };
     }
+    if (token === '--format') {
+      format = readFormatValue(skillsRest, index, ['text', 'json']);
+      index += 1;
+      continue;
+    }
     throw new Error(`Unknown option: ${token}`);
   }
-  return { command: 'skills' };
+  return { command: 'skills', format };
 };
 
 export const parseTemplateCommand = (rest: string[]): ParsedTemplateAddCommand | ParsedHelpCommand => {
