@@ -536,7 +536,7 @@ const OPTIONS: readonly OptionHelp[] = [
   },
   {
     name: '--format',
-    for: ['run', 'doctor', 'plugins', 'health', 'events', 'sessions', 'tasks', 'schedules', 'grants', 'logs', 'agents', 'memory list', 'memory search', 'memory forget', 'memory audit', 'memory pin', 'memory import', 'memory reassert', 'memory passes', 'memory undo-pass'],
+    for: ['run', 'doctor', 'plugins', 'skills', 'health', 'events', 'sessions', 'tasks', 'schedules', 'grants', 'logs', 'agents', 'memory list', 'memory search', 'memory forget', 'memory audit', 'memory pin', 'memory import', 'memory reassert', 'memory passes', 'memory undo-pass'],
     text: `Output format: text or json (default: text)`,
   },
   {
