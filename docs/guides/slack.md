@@ -506,6 +506,23 @@ pixels. The same happens to an image the model
 API refuses outright: it is dropped from the session and the turn retried
 without it, so one bad file cannot fail a thread from then on.
 
+## Getting a file back
+
+An agent can send you a file it made, such as a chart, a PDF, or a CSV
+export, with the `fs.share` tool from
+[`@stratusagent/tool-fs`](../../packages/tool-fs/README.md#fsshare-sends-a-file-back).
+The file is uploaded into the thread the agent is replying in (in a DM, into
+the DM), as a Slack attachment, and two files land in the order the agent
+shared them. What is sent is the file as it was when the agent shared it. That uses the `files:write` scope, which the manifest
+`stratus setup` prints has always included.
+
+The agent can share only a file inside its `fs` roots, never one Stratus keeps
+from every agent, and only up to 50 MB; it is told why when it can't. A soul
+whose `tools:` is `"*"` or covers `fs.*`, or that has no `tools:` key, has
+the tool already; one that names its fs tools one by one needs `fs.share`
+added. If Slack refuses an upload, the daemon log names the file and
+Slack's reason.
+
 ## Adding a credential from Slack
 
 An agent that needs a key it does not hold can ask for one in the

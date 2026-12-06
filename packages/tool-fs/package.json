@@ -37,7 +37,7 @@
     "url": "git+https://github.com/stratuslabs/agent.git",
     "directory": "packages/tool-fs"
   },
-  "description": "Filesystem tools for Stratus agents: read, list, search, and write inside per-agent roots, with symlink-safe containment",
+  "description": "Filesystem tools for Stratus agents: read, list, search, share, and write inside per-agent roots, with symlink-safe containment",
   "keywords": [
     "stratus",
     "agent",
@@ -73,6 +73,10 @@
         {
           "name": "fs.move",
           "risk": "gated"
+        },
+        {
+          "name": "fs.share",
+          "risk": "safe"
         }
       ]
     },

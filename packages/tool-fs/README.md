@@ -1,7 +1,8 @@
 # @stratusagent/tool-fs
 
 The `fs` toolset: an agent reads, lists, and searches inside directories you
-chose, and writes only with the permission engine's blessing.
+chose, sends you a file from them, and writes only with the permission
+engine's blessing.
 
 This is a **plugin** — it contributes a toolset, and nothing loads it unless
 your config says so. See [`plugins.md`](../../docs/architecture/plugins.md)
@@ -52,6 +53,7 @@ Under the default `approvals.posture: "open"` a `gated` call runs without asking
 | `fs.read` | `safe` | Runs unattended. Nothing outside the agent's roots is readable, which is what makes reading safe rather than merely convenient. |
 | `fs.list` | `safe` | Runs unattended. Symlinks are listed as symlinks and never followed. |
 | `fs.search` | `safe` | Runs unattended. Matches **literal text** (optionally `wholeWord`), never a regular expression — see below. Given a directory it walks it without following symlinks, skipping `.git`, `node_modules`, and files over 1 MB — each skipped file is named in the result's `skipped` list (the first fifty; `skippedTotal` counts them all), never silently passed over; given a file it searches that file and no others, streamed a line at a time, whatever its size — a single line longer than a million characters (Unicode code points, whatever their encoding) is searched in its first million only, and a file that reports no size (a `/proc` file) is searched in its first 1 MB only; the result says so either way. |
+| `fs.share` | `safe` | Runs unattended. Sends one file inside the roots to the conversation the agent is replying in (Slack posts it in the thread); see below. |
 | `fs.write` | `gated` | `interactive` asks at the terminal, `remote` asks in Slack, `headless` refuses. Writing where other people read is the thing worth a person's attention. |
 | `fs.move` | `gated` | Same as `fs.write`. Moves or renames a file or directory inside the roots (both ends checked), never overwrites, never moves a symlink, and carries provenance labels to the new path — see below. |
 
@@ -132,6 +134,35 @@ loader — the ledger is process-local, and the read-back-next-week case
 survives only as long as the process does. The
 labels themselves are documented in
 [Memory](../../docs/concepts/memory.md#where-a-fact-came-from).
+
+## `fs.share` sends a file back
+
+An agent that made a chart, a PDF, or a CSV export hands it over with
+`fs.share`: it checks the file the way `fs.read` does (inside the roots, not
+a path Stratus protects, a regular file), copies it, and returns the copy as
+the result's `file`, which is the convention a channel uploads from. In Slack
+the file is posted in the thread the agent is replying in, under its own
+name, like a browser screenshot. Where a surface cannot show files
+(`stratus chat`, the dashboard), nothing is sent.
+
+The copy is what makes the checks hold. The channel uploads after the call
+returns, so a file changed or replaced with a link in between would
+otherwise be sent as whatever it had become. Copies are kept owner-only in
+the plugin's state directory, `~/.stratus/plugins/@stratusagent/tool-fs/shared/`,
+which the fs tools refuse and the shell sandbox keeps out of reach. They are
+kept for a week, so a reply sent again after a restart still has its files,
+and together hold at most 256 MB and 1,000 files: a share makes room by
+clearing the oldest copies, never one from the last 10 minutes, whose upload
+may still be waiting. When those alone fill the limit, the share is refused
+with the reason, rather than the disk filling 50 MB a call. A host that gives
+the plugin no state directory gets a refusal naming that; `stratus serve` and
+`stratus run` both give one.
+
+It refuses a directory, an empty file, and anything over 50 MB, each with
+the reason, so the agent does not tell you a file is in the thread when it is
+not. A file goes only to the conversation the reply goes to, which is why the
+tool is `safe`: an agent that may read a file there may already put its words
+in the reply. Sending to another channel is not something it does.
 
 ## `fs.search` takes literal text, not a pattern
 
