@@ -149,10 +149,14 @@ The copy is what makes the checks hold. The channel uploads after the call
 returns, so a file changed or replaced with a link in between would
 otherwise be sent as whatever it had become. Copies are kept owner-only in
 the plugin's state directory, `~/.stratus/plugins/@stratusagent/tool-fs/shared/`,
-which the fs tools refuse and the shell sandbox keeps out of reach, and each
-share clears the ones older than a week. A host that gives the plugin no
-state directory gets a refusal naming that; `stratus serve` and `stratus run`
-both give one.
+which the fs tools refuse and the shell sandbox keeps out of reach. They are
+kept for a week, so a reply sent again after a restart still has its files,
+and together hold at most 256 MB and 1,000 files: a share makes room by
+clearing the oldest copies, never one from the last 10 minutes, whose upload
+may still be waiting. When those alone fill the limit, the share is refused
+with the reason, rather than the disk filling 50 MB a call. A host that gives
+the plugin no state directory gets a refusal naming that; `stratus serve` and
+`stratus run` both give one.
 
 It refuses a directory, an empty file, and anything over 50 MB, each with
 the reason, so the agent does not tell you a file is in the thread when it is

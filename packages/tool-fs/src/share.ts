@@ -14,7 +14,7 @@ import type { JsonObject, PluginStateDirectory, Tool } from '@stratusagent/core'
 import type { ProtectedPathGuard } from '@stratusagent/plugins';
 
 import { openContained, resolveWithinRoots } from './paths.ts';
-import { refuseProtected, relativeTo, requireString, settingsFor } from './shared.ts';
+import { type KeyedSerializer, refuseProtected, relativeTo, requireString, settingsFor } from './shared.ts';
 
 /**
  * The most one shared file may be. A channel reads the whole file into
@@ -27,10 +27,25 @@ export const SHARE_MAX_BYTES = 50 * 1024 * 1024;
 /**
  * How long a copy is kept. The live upload reads it moments after the call;
  * what still needs it later is a finished turn whose reply is sent again
- * (after a restart, say), which reads the files from the session. A week
- * covers that and keeps the directory from growing without end.
+ * (after a restart, say), which reads the files from the session.
  */
 export const SHARE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * What the copies may hold together, in bytes and in number: the limits an
+ * agent's saved Slack attachments have. Without them a looping agent, or
+ * one a web page talked into it, could fill the disk 50 MB a call, with
+ * none of it old enough to clear for a week.
+ */
+export const SHARE_KEEP_BYTES = 256 * 1024 * 1024;
+export const SHARE_KEEP_COPIES = 1000;
+
+/**
+ * A copy this recent may still be waiting for its upload (behind earlier
+ * files in the thread, or a turn handing over), so it is never dropped to
+ * make room. Past the limits with only these left, a share is refused.
+ */
+export const SHARE_FRESH_MS = 10 * 60 * 1000;
 
 const SHARED_DIRNAME = 'shared';
 
@@ -52,18 +67,71 @@ const sharedDirectory = async (state: PluginStateDirectory): Promise<string> => 
   return dir;
 };
 
+interface Copy {
+  name: string;
+  made: number;
+  bytes: number;
+}
+
 /**
- * Drop copies older than `SHARE_KEEP_MS`, judged by the time their own
- * directory name starts with. A name that does not start with one is not a
- * copy this tool made, and is left alone.
+ * The copies in `dir`, oldest first, each dated by the time its directory
+ * name starts with. A name that does not start with one is not a copy this
+ * tool made: it is left alone and not counted.
  */
-const pruneCopies = async (dir: string, now: number): Promise<void> => {
-  for (const entry of await readdir(dir)) {
-    const made = Number.parseInt(entry, 10);
-    if (Number.isFinite(made) && now - made > SHARE_KEEP_MS) {
-      // `rm` removes a link rather than following it.
-      await rm(path.join(dir, entry), { recursive: true, force: true });
+const copiesIn = async (dir: string): Promise<Copy[]> => {
+  const copies: Copy[] = [];
+  for (const name of await readdir(dir)) {
+    const made = Number.parseInt(name, 10);
+    if (!Number.isFinite(made)) {
+      continue;
     }
+    let bytes = 0;
+    try {
+      const holder = path.join(dir, name);
+      for (const file of await readdir(holder)) {
+        bytes += (await lstat(path.join(holder, file))).size;
+      }
+    } catch {
+      // Not a directory, or gone since the listing: it holds nothing.
+    }
+    copies.push({ name, made, bytes });
+  }
+  return copies.sort((a, b) => a.made - b.made);
+};
+
+/**
+ * Make room for one more copy of `incoming` bytes: drop every copy past
+ * `SHARE_KEEP_MS`, then the oldest ones that are no longer fresh until the
+ * new one fits both limits. Refuses when it still would not.
+ */
+const makeRoom = async (dir: string, now: number, incoming: number, requested: string): Promise<void> => {
+  // `rm` removes a link rather than following it.
+  const drop = (copy: Copy) => rm(path.join(dir, copy.name), { recursive: true, force: true });
+  const kept: Copy[] = [];
+  for (const copy of await copiesIn(dir)) {
+    if (now - copy.made > SHARE_KEEP_MS) {
+      await drop(copy);
+    } else {
+      kept.push(copy);
+    }
+  }
+  let total = kept.reduce((sum, copy) => sum + copy.bytes, 0);
+  const full = (): boolean => total + incoming > SHARE_KEEP_BYTES || kept.length + 1 > SHARE_KEEP_COPIES;
+  for (let oldest = kept[0]; oldest !== undefined && full() && now - oldest.made > SHARE_FRESH_MS; oldest = kept[0]) {
+    await drop(oldest);
+    kept.shift();
+    total -= oldest.bytes;
+  }
+  if (total + incoming > SHARE_KEEP_BYTES) {
+    throw new Error(
+      `Files shared in the last 10 minutes already take ${megabytes(total)} of the 256 MB kept for sending, so ${requested} (${megabytes(incoming)}) was not sent. `
+      + 'Share fewer or smaller files, or try again in a few minutes.',
+    );
+  }
+  if (kept.length + 1 > SHARE_KEEP_COPIES) {
+    throw new Error(
+      `${kept.length} files were shared in the last 10 minutes, the most kept for sending at once, so ${requested} was not sent. Try again in a few minutes.`,
+    );
   }
 };
 
@@ -71,6 +139,7 @@ export const createShareTool = (
   config: JsonObject,
   isProtected: () => Promise<ProtectedPathGuard>,
   stateDirectory: PluginStateDirectory | undefined,
+  serialized: KeyedSerializer,
 ): Tool => ({
   name: 'fs.share',
   description: 'Send a file inside one of this agent’s roots to the person you are replying to, such as an image, a PDF, or a CSV you made. What is sent is the file as it is now. In Slack it is posted in the thread as an attachment; where files cannot be shown, nothing is sent. Up to 50 MB.',
@@ -145,15 +214,18 @@ export const createShareTool = (
     // host's state for this plugin, which the fs tools refuse and the shell
     // sandbox keeps out of reach, under the file's own name, since that is the name the
     // thread shows.
-    const now = Date.now();
     const shared = await sharedDirectory(stateDirectory);
-    // Best effort: an old copy that cannot be removed is no reason to
-    // refuse sending a new one.
-    await pruneCopies(shared, now).catch(() => undefined);
-    const holder = path.join(shared, `${now}-${randomUUID()}`);
-    await mkdir(holder, { mode: 0o700 });
-    const copy = path.join(holder, path.basename(resolved.path));
-    await writeFile(copy, data, { flag: 'wx', mode: 0o600 });
+    // One share at a time per directory, so two calls at once cannot both
+    // find room for themselves and together pass the limits.
+    const copy = await serialized(shared, async () => {
+      const now = Date.now();
+      await makeRoom(shared, now, data.length, requested);
+      const holder = path.join(shared, `${now}-${randomUUID()}`);
+      await mkdir(holder, { mode: 0o700 });
+      const target = path.join(holder, path.basename(resolved.path));
+      await writeFile(target, data, { flag: 'wx', mode: 0o600 });
+      return target;
+    });
     return {
       path: relativeTo(resolved.root, resolved.path),
       // The key a channel uploads from (`filePathsOf`).

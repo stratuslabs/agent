@@ -133,6 +133,64 @@ test('fs.share clears copies older than a week when it makes a new one, and keep
   assert.equal(left.length, 3, 'the new copy is there too');
 });
 
+const MB = 1024 * 1024;
+
+/** A copy as fs.share leaves one, `ageMs` old, of `bytes` (sparse, so nothing that big is written). */
+const plantCopy = async (state: string, ageMs: number, bytes: number, tag: string): Promise<string> => {
+  const holder = path.join(state, 'shared', `${Date.now() - ageMs}-${tag}`);
+  await mkdir(holder, { recursive: true });
+  const handle = await open(path.join(holder, 'old.bin'), 'w');
+  await handle.truncate(bytes);
+  await handle.close();
+  return path.basename(holder);
+};
+
+test('fs.share keeps at most 256 MB of copies, making room by dropping the oldest ones whose upload is long done', async () => {
+  const root = await newRoot();
+  await writeFile(path.join(root, 'chart.png'), PNG);
+  const state = await newRoot('stratus-fs-share-state-');
+  const dayOld = await plantCopy(state, 24 * 60 * 60 * 1000, 200 * MB, 'day');
+  const hourOld = await plantCopy(state, 60 * 60 * 1000, 50 * MB, 'hour');
+  const fresh = await plantCopy(state, 60 * 1000, 10 * MB, 'fresh');
+  const tools = await registryFor({ roots: [root] }, undefined, stateDirectoryAt(state));
+
+  await share(tools, { path: 'chart.png' });
+  const left = await readdir(path.join(state, 'shared'));
+  assert.ok(!left.includes(dayOld), 'the oldest copy made room');
+  assert.ok(left.includes(hourOld), 'only as much as needed went');
+  assert.ok(left.includes(fresh));
+  assert.equal(left.length, 3);
+});
+
+test('fs.share refuses when copies too recent to drop already fill the 256 MB, rather than growing past it', async () => {
+  const root = await newRoot();
+  await writeFile(path.join(root, 'chart.png'), PNG);
+  const state = await newRoot('stratus-fs-share-state-');
+  await plantCopy(state, 60 * 1000, 250 * MB, 'fresh-a');
+  await plantCopy(state, 30 * 1000, 6 * MB, 'fresh-b');
+  const tools = await registryFor({ roots: [root] }, undefined, stateDirectoryAt(state));
+
+  await assert.rejects(share(tools, { path: 'chart.png' }), /shared in the last 10 minutes already take 256\.0 MB of the 256 MB/);
+  assert.equal((await readdir(path.join(state, 'shared'))).length, 2, 'no copy was written');
+});
+
+test('fs.share keeps at most 1,000 copies, dropping the oldest to make room', async () => {
+  const root = await newRoot();
+  await writeFile(path.join(root, 'chart.png'), PNG);
+  const state = await newRoot('stratus-fs-share-state-');
+  const names: string[] = [];
+  for (let i = 0; i < 1000; i += 1) {
+    names.push(await plantCopy(state, 2 * 60 * 60 * 1000 - i * 1000, 1, `n${i}`));
+  }
+  const tools = await registryFor({ roots: [root] }, undefined, stateDirectoryAt(state));
+
+  await share(tools, { path: 'chart.png' });
+  const left = await readdir(path.join(state, 'shared'));
+  assert.equal(left.length, 1000);
+  assert.ok(!left.includes(names[0] as string), 'the oldest went');
+  assert.ok(left.includes(names[1] as string));
+});
+
 test('fs.share is safe, since it reaches only the conversation the reply goes to, and is not run alongside other calls', async () => {
   const tools = await registryFor({ roots: [os.tmpdir()] });
   const tool = tools.get('fs.share');
