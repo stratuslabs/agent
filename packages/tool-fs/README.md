@@ -139,11 +139,20 @@ labels themselves are documented in
 
 An agent that made a chart, a PDF, or a CSV export hands it over with
 `fs.share`: it checks the file the way `fs.read` does (inside the roots, not
-a path Stratus protects, a regular file) and returns it as the result's
-`file`, which is the convention a channel uploads from. In Slack the file is
-posted in the thread the agent is replying in, like a browser screenshot.
-Where a surface cannot show files (`stratus chat`, the dashboard), the result
-names the path and nothing is sent.
+a path Stratus protects, a regular file), copies it, and returns the copy as
+the result's `file`, which is the convention a channel uploads from. In Slack
+the file is posted in the thread the agent is replying in, under its own
+name, like a browser screenshot. Where a surface cannot show files
+(`stratus chat`, the dashboard), nothing is sent.
+
+The copy is what makes the checks hold. The channel uploads after the call
+returns, so a file changed or replaced with a link in between would
+otherwise be sent as whatever it had become. Copies are kept owner-only in
+the plugin's state directory, `~/.stratus/plugins/@stratusagent/tool-fs/shared/`,
+which the fs tools refuse and the shell sandbox keeps out of reach, and each
+share clears the ones older than a week. A host that gives the plugin no
+state directory gets a refusal naming that; `stratus serve` and `stratus run`
+both give one.
 
 It refuses a directory, an empty file, and anything over 50 MB, each with
 the reason, so the agent does not tell you a file is in the thread when it is

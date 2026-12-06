@@ -132,7 +132,7 @@ export const createFsPlugin = (config: JsonObject = {}): Plugin => {
       context.tools.register(createSearchTool(config, ledger, isLedger, isProtected));
       context.tools.register(createWriteTool(config, ledger, isLedger, serialized, isProtected));
       context.tools.register(createMoveTool(config, ledger, ledgerView, serialized, isProtected, protectedHolders));
-      context.tools.register(createShareTool(config, isProtected));
+      context.tools.register(createShareTool(config, isProtected, context.stateDirectory));
     },
   };
 };

@@ -513,7 +513,7 @@ export, with the `fs.share` tool from
 [`@stratusagent/tool-fs`](../../packages/tool-fs/README.md#fsshare-sends-a-file-back).
 The file is uploaded into the thread the agent is replying in (in a DM, into
 the DM), as a Slack attachment, and two files land in the order the agent
-shared them. That uses the `files:write` scope, which the manifest
+shared them. What is sent is the file as it was when the agent shared it. That uses the `files:write` scope, which the manifest
 `stratus setup` prints has always included.
 
 The agent can share only a file inside its `fs` roots, never one Stratus keeps

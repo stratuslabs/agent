@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, realpath, symlink, writeFile } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
+import { mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -8,6 +9,7 @@ import {
   filePathsOf,
   ToolRegistry,
   type JsonObject,
+  type PluginStateDirectory,
   type ProtectedPaths,
   type Session,
   type Tool,
@@ -15,12 +17,25 @@ import {
 
 import { createFsPlugin } from '../src/index.ts';
 
-const registryFor = async (config: JsonObject, protectedPaths?: ProtectedPaths): Promise<ToolRegistry> => {
+/** A host's plugin state directory, the way the daemon's makes one: created on demand, owner-only. */
+const stateDirectoryAt = (dir: string): PluginStateDirectory => ({
+  prepare: () => {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  },
+});
+
+const registryFor = async (
+  config: JsonObject,
+  protectedPaths?: ProtectedPaths,
+  stateDirectory: PluginStateDirectory | null = stateDirectoryAt(path.join(os.tmpdir(), `stratus-fs-share-state-${process.pid}`)),
+): Promise<ToolRegistry> => {
   const tools = new ToolRegistry();
   await createFsPlugin(config).setup({
     bus: { emit: async () => undefined, subscribe: () => () => undefined } as never,
     tools,
     ...(protectedPaths !== undefined ? { protectedPaths } : {}),
+    ...(stateDirectory !== null ? { stateDirectory } : {}),
   });
   return tools;
 };
@@ -53,15 +68,69 @@ test('fs.share hands a file inside the root to the channel the way a screenshot 
   const tools = await registryFor({ roots: [root] });
 
   const chart = await share(tools, { path: 'out/chart.png' });
-  assert.equal(chart.file, path.join(root, 'out', 'chart.png'));
   assert.equal(chart.path, path.join('out', 'chart.png'));
   assert.equal(chart.bytes, PNG.length);
   // The convention every channel reads: an ok result whose output names
-  // `file` is uploaded into the turn's thread.
-  assert.deepEqual(filePathsOf({ ok: true, output: chart }), [path.join(root, 'out', 'chart.png')]);
+  // `file` is uploaded into the turn's thread, under the file's own name.
+  assert.deepEqual(filePathsOf({ ok: true, output: chart }), [chart.file]);
+  assert.equal(path.basename(String(chart.file)), 'chart.png');
+  assert.deepEqual(await readFile(String(chart.file)), PNG);
 
   const report = await share(tools, { path: path.join(root, 'report.pdf') });
-  assert.deepEqual(filePathsOf({ ok: true, output: report }), [path.join(root, 'report.pdf')]);
+  assert.equal(path.basename(String(report.file)), 'report.pdf');
+  assert.deepEqual(await readFile(String(report.file)), PDF);
+});
+
+test('fs.share sends a copy taken at the call, so changing or swapping the file afterwards changes nothing that is sent', async () => {
+  const root = await newRoot();
+  const elsewhere = await newRoot('stratus-fs-share-elsewhere-');
+  await writeFile(path.join(elsewhere, 'credentials.json'), '{"api_key":"sk-ant-share-swap"}');
+  await writeFile(path.join(root, 'chart.png'), PNG);
+  const state = await newRoot('stratus-fs-share-state-');
+  const tools = await registryFor({ roots: [root] }, undefined, stateDirectoryAt(state));
+
+  const chart = await share(tools, { path: 'chart.png' });
+  // The channel uploads after the call returns, by path. Were that the
+  // agent's own file, a link put in its place in between would be followed
+  // to wherever it points, past every check made here.
+  assert.notEqual(chart.file, path.join(root, 'chart.png'));
+  assert.ok(String(chart.file).startsWith(state + path.sep), `the copy is under the host's state directory: ${String(chart.file)}`);
+  await rm(path.join(root, 'chart.png'));
+  await symlink(path.join(elsewhere, 'credentials.json'), path.join(root, 'chart.png'));
+  assert.deepEqual(await readFile(String(chart.file)), PNG);
+  // Owner-only, like the rest of the daemon's state.
+  assert.equal((await stat(String(chart.file))).mode & 0o777, 0o600);
+  assert.equal((await stat(path.dirname(String(chart.file)))).mode & 0o777, 0o700);
+});
+
+test('fs.share refuses on a host that gives it no state directory, naming what is missing', async () => {
+  const root = await newRoot();
+  await writeFile(path.join(root, 'chart.png'), PNG);
+  const tools = await registryFor({ roots: [root] }, undefined, null);
+
+  await assert.rejects(share(tools, { path: 'chart.png' }), /no plugin state directory/);
+});
+
+test('fs.share clears copies older than a week when it makes a new one, and keeps newer ones', async () => {
+  const root = await newRoot();
+  await writeFile(path.join(root, 'chart.png'), PNG);
+  const state = await newRoot('stratus-fs-share-state-');
+  const day = 24 * 60 * 60 * 1000;
+  const old = path.join(state, 'shared', `${Date.now() - 8 * day}-old`);
+  const recent = path.join(state, 'shared', `${Date.now() - day}-recent`);
+  const unrelated = path.join(state, 'shared', 'not-a-copy');
+  for (const dir of [old, recent, unrelated]) {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'chart.png'), PNG);
+  }
+  const tools = await registryFor({ roots: [root] }, undefined, stateDirectoryAt(state));
+
+  await share(tools, { path: 'chart.png' });
+  const left = await readdir(path.join(state, 'shared'));
+  assert.ok(!left.includes(path.basename(old)), 'the week-old copy is gone');
+  assert.ok(left.includes(path.basename(recent)), 'a day-old copy stays');
+  assert.ok(left.includes('not-a-copy'), 'a name that is not one of its copies is left alone');
+  assert.equal(left.length, 3, 'the new copy is there too');
 });
 
 test('fs.share is safe, since it reaches only the conversation the reply goes to, and is not run alongside other calls', async () => {
@@ -108,7 +177,7 @@ test('fs.share refuses what the host protects, whatever the roots allow', async 
   await assert.rejects(share(tools, { path: credentials }), /Stratus keeps from every agent/);
   // The agent's own workspace is exempt, which is where its files are made.
   const chart = await share(tools, { path: path.join(workspace, 'chart.png') });
-  assert.equal(chart.file, path.join(workspace, 'chart.png'));
+  assert.deepEqual(await readFile(String(chart.file)), PNG);
 });
 
 test('fs.share refuses a directory, a missing file, and an empty one, each with a reason an agent can act on', async () => {
@@ -143,5 +212,5 @@ test('fs.share uses the calling agent’s roots, not another agent’s', async (
 
   await assert.rejects(share(tools, { path: path.join(juno, 'plan.pdf') }, sessionFor('ava')), /outside every root this agent may reach/);
   const shared = await share(tools, { path: path.join(juno, 'plan.pdf') }, sessionFor('juno'));
-  assert.equal(shared.file, path.join(juno, 'plan.pdf'));
+  assert.deepEqual(await readFile(String(shared.file)), PDF);
 });
