@@ -407,7 +407,7 @@ test('parseCommand accepts the agents command and the agent list alias', () => {
   assert.deepEqual(parseCommand(['agents']), { command: 'agents', format: 'text' });
   assert.deepEqual(parseCommand(['agents', '--format', 'json']), { command: 'agents', format: 'json' });
   assert.deepEqual(parseCommand(['agent', 'list']), { command: 'agents', format: 'text' });
-  assert.throws(() => parseCommand(['agents', '--format', 'soul']), /Unsupported format: soul/);
+  assert.throws(() => parseCommand(['agents', '--format', 'soul']), /Unsupported --format: soul\. Use text or json\./);
   assert.throws(() => parseCommand(['agents', '--bogus']), /Unknown option: --bogus/);
 });
 
@@ -992,10 +992,84 @@ test('runCli skills lists the built-in stratus skill first, enabled for every ag
   assert.match(output.stdout, /No skills installed in/);
 });
 
+test('runCli skills --format json reports each skill and who enables it as data', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skilljson-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-skilljson-cwd-'));
+  const skillDir = path.join(home, '.stratus', 'skills', 'site-audit');
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(
+    path.join(skillDir, 'SKILL.md'),
+    '---\ndescription: Use when auditing a live site.\n---\n\nOpen the page and walk the flows.\n',
+  );
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(
+    path.join(home, '.stratus', 'agents', 'ava.md'),
+    '---\nname: Ava Lin\nid: ava\nskills:\n  - site-audit\n---\n\nYou audit sites.\n',
+  );
+
+  const { streams, output } = createStreams();
+  const exitCode = await runCli({ argv: ['skills', '--format', 'json'], streams, env: { cwd, homeDir: home, processEnv: {} } });
+  assert.equal(exitCode, 0, output.stderr);
+
+  const report = JSON.parse(output.stdout) as {
+    skills: Array<{ id: string; description: string; builtIn: boolean; enabledBy: string | string[] | null }>;
+  };
+  const builtin = report.skills.find((entry) => entry.id === 'stratus');
+  assert.ok(builtin, 'the built-in stratus skill is listed');
+  assert.equal(builtin.builtIn, true);
+  assert.equal(builtin.enabledBy, 'every agent');
+  const installed = report.skills.find((entry) => entry.id === 'site-audit');
+  assert.ok(installed, 'the installed skill is listed');
+  assert.equal(installed.builtIn, false);
+  assert.equal(installed.description, 'Use when auditing a live site.');
+  assert.deepEqual(installed.enabledBy, ['ava']);
+});
+
+test('runCli skills --format json lists the built-in alone when nothing is installed', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skilljsonempty-'));
+  const { streams, output } = createStreams();
+  const exitCode = await runCli({ argv: ['skills', '--format', 'json'], streams, env: { cwd: home, homeDir: home, processEnv: {} } });
+  assert.equal(exitCode, 0, output.stderr);
+
+  const report = JSON.parse(output.stdout) as { skills: Array<{ id: string; builtIn: boolean }> };
+  assert.equal(report.skills.length, 1);
+  assert.equal(report.skills[0]?.id, 'stratus');
+  assert.equal(report.skills[0]?.builtIn, true);
+});
+
+test('runCli skills --format json sets enabledBy null for every skill when the roster cannot load', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skilljsonnull-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-skilljsonnull-cwd-'));
+  const dir = path.join(home, '.stratus', 'skills', 'code-review');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'SKILL.md'), '---\ndescription: Use when reviewing.\n---\n\nBody.\n');
+  // Two souls claiming one id: the roster refuses to load, deliberately.
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'a.md'), '---\nname: Ava\nid: ava\n---\n\nA.\n');
+  await writeFile(path.join(home, '.stratus', 'agents', 'b.md'), '---\nname: Beatrix\nid: ava\n---\n\nB.\n');
+
+  const { streams, output } = createStreams();
+  const exitCode = await runCli({ argv: ['skills', '--format', 'json'], streams, env: { cwd, homeDir: home, processEnv: {} } });
+  assert.equal(exitCode, 0, output.stderr);
+  assert.match(output.stderr, /cannot say who enables what/);
+
+  const report = JSON.parse(output.stdout) as {
+    skills: Array<{ id: string; builtIn: boolean; enabledBy: string | string[] | null }>;
+  };
+  // The built-in stays "every agent" — a roster failure withholds
+  // enablement for installed skills, not for the one every agent has regardless.
+  const builtin = report.skills.find((entry) => entry.builtIn);
+  assert.equal(builtin?.enabledBy, 'every agent');
+  for (const skill of report.skills) {
+    if (skill.builtIn) continue;
+    assert.equal(skill.enabledBy, null, `${skill.id} enabledBy is null when the roster cannot load`);
+  }
+});
+
 test('runSkills reports a built-in skill that will not load instead of listing it as enabled', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skillbroken-'));
   const { streams, output } = createStreams();
-  const exitCode = await runSkills(streams, { cwd: home, homeDir: home, processEnv: {} }, async () => {
+  const exitCode = await runSkills({ command: 'skills', format: 'text' }, streams, { cwd: home, homeDir: home, processEnv: {} }, async () => {
     throw new Error('ENOENT: no such file');
   });
   assert.equal(exitCode, 0);
@@ -1036,8 +1110,15 @@ test('parseCommand reads skill add and skills forms', () => {
     parseCommand(['skill', 'add', './local', '--skill', 'a', '--skill', 'b', '--force', '--agent', 'ava']),
     { command: 'skill-add', source: './local', skillIds: ['a', 'b'], force: true, agentId: 'ava' },
   );
-  assert.deepEqual(parseCommand(['skills']), { command: 'skills' });
-  assert.deepEqual(parseCommand(['skill', 'list']), { command: 'skills' });
+  assert.deepEqual(parseCommand(['skills']), { command: 'skills', format: 'text' });
+  assert.deepEqual(parseCommand(['skill', 'list']), { command: 'skills', format: 'text' });
+  assert.deepEqual(parseCommand(['skills', '--format', 'json']), { command: 'skills', format: 'json' });
+  assert.deepEqual(parseCommand(['skill', 'list', '--format', 'json']), { command: 'skills', format: 'json' });
+  assert.throws(
+    () => parseCommand(['skills', '--format', 'yaml']),
+    /Unsupported --format: yaml\. Use text or json\./,
+  );
+  assert.throws(() => parseCommand(['skills', '--wat']), /Unknown option: --wat/);
   assert.throws(() => parseCommand(['skill', 'add']), /needs a source/);
   assert.throws(() => parseCommand(['skill', 'frobnicate']), /Unknown skill subcommand/);
 });
@@ -12393,7 +12474,7 @@ test('parseCommand reads the schedules command and its cancel form', () => {
     format: 'text',
   });
   assert.throws(() => parseCommand(['schedules', 'cancel']), /needs the schedule id/);
-  assert.throws(() => parseCommand(['schedules', '--format', 'yaml']), /Unsupported format/);
+  assert.throws(() => parseCommand(['schedules', '--format', 'yaml']), /Unsupported --format: yaml\. Use text or json\./);
 });
 
 test('stratus schedules lists the daemon database and cancel revokes a row', async () => {
@@ -16121,7 +16202,7 @@ test('plugins ignores a plugins block a project-local config tried to set', asyn
 test('plugins rejects a format it cannot print', () => {
   assert.throws(
     () => parseCommand(['plugins', '--format', 'yaml']),
-    /Invalid value for --format: yaml\. Use text or json\./,
+    /Unsupported --format: yaml\. Use text or json\./,
   );
   assert.throws(() => parseCommand(['plugins', '--wat']), /Unknown option: --wat/);
   assert.deepEqual(parseCommand(['plugin', 'list']), { command: 'plugins', format: 'text' });
@@ -18429,7 +18510,7 @@ test('parseCommand reads serve --log-format and health, and refuses what neither
     gateway: 'http://10.0.0.5:4123',
     token: 't',
   });
-  assert.throws(() => parseCommand(['health', '--format', 'yaml']), /Unsupported format: yaml/);
+  assert.throws(() => parseCommand(['health', '--format', 'yaml']), /Unsupported --format: yaml\. Use text or json\./);
   assert.throws(() => parseCommand(['health', '--agent', 'ava']), /Unknown option: --agent/);
 });
 
@@ -18615,7 +18696,7 @@ test('parseCommand reads stratus sessions and its filters', () => {
   assert.deepEqual(parseCommand(['sessions', '--status', 'stopped-early']), { command: 'sessions', status: 'stopped-early', format: 'text' });
   assert.throws(() => parseCommand(['sessions', '--limit', '0']), /--limit takes a whole number of 1 or more/);
   assert.throws(() => parseCommand(['sessions', '--limit', 'ten']), /--limit takes a whole number of 1 or more/);
-  assert.throws(() => parseCommand(['sessions', '--format', 'yaml']), /Unsupported format: yaml/);
+  assert.throws(() => parseCommand(['sessions', '--format', 'yaml']), /Unsupported --format: yaml\. Use text or json\./);
   assert.throws(() => parseCommand(['sessions', 'extra']), /Unexpected argument: extra/);
   assert.deepEqual(parseCommand(['sessions', '--help']), { command: 'help' });
 });
@@ -18871,6 +18952,25 @@ test('stratus memory list and audit name every fact a merge replaced, and the ev
   assert.deepEqual(merged, { tool: 'memory.remember', ok: true, entry: 'ava:memory:3', supersedes: ['ava:memory:1', 'ava:memory:2'] });
 });
 
+for (const argv of [
+  ['agents'], ['agent', 'list'], ['doctor'], ['logs'], ['health'], ['events'], ['plugins'], ['skills'], ['skill', 'list'],
+  ['schedules'], ['grants'], ['tasks'], ['tasks', 'cancel', 't_1'], ['memory', 'search', 'query'], ['sessions'], ['run', '--prompt', 'hello'],
+]) {
+  test(`parseCommand lists accepted formats for ${argv.join(' ')}`, () => {
+    assert.throws(() => parseCommand([...argv, '--format', 'yaml']), {
+      message: 'Unsupported --format: yaml. Use text or json.',
+    });
+    assert.throws(() => parseCommand([...argv, '--format']), { message: 'Missing value for --format' });
+  });
+}
+
+test('parseCommand lists soul as an accepted agent new format', () => {
+  assert.throws(() => parseCommand(['agent', 'new', '--format', 'yaml']), {
+    message: 'Unsupported --format: yaml. Use text, json or soul.',
+  });
+  assert.equal(parseCommand(['agent', 'new', '--format', 'soul']).command, 'agent-new');
+});
+
 // `stratus tasks`, a thin client of the control API's task routes.
 
 test('parseCommand reads stratus tasks and stratus tasks cancel', () => {
@@ -18888,7 +18988,7 @@ test('parseCommand reads stratus tasks and stratus tasks cancel', () => {
   assert.throws(() => parseCommand(['tasks', 'cancel', 't_1', 't_2']), /Unexpected argument: t_2/);
   assert.throws(() => parseCommand(['tasks', 'cancel', 't_1', '--agent', 'ava']), /Unknown option: --agent/);
   assert.throws(() => parseCommand(['tasks', 'list']), /Unexpected argument: list/);
-  assert.throws(() => parseCommand(['tasks', '--format', 'yaml']), /Unsupported format: yaml/);
+  assert.throws(() => parseCommand(['tasks', '--format', 'yaml']), /Unsupported --format: yaml\. Use text or json\./);
   assert.deepEqual(parseCommand(['tasks', '--help']), { command: 'help' });
 });
 

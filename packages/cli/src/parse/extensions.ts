@@ -2,7 +2,7 @@
  * `stratus template`, `stratus skill`, `stratus skills` and `stratus plugins`:
  * what an agent is built from, added, checked and listed.
  */
-import { type ParsedHelpCommand, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readFormatValue, readOptionValue } from './shared.ts';
 
 export interface ParsedTemplateAddCommand {
   command: 'template-add';
@@ -43,6 +43,7 @@ export interface ParsedPluginsCommand {
 
 export interface ParsedSkillsCommand {
   command: 'skills';
+  format: 'text' | 'json';
 }
 
 export interface ParsedSkillReloadCommand {
@@ -62,11 +63,7 @@ export const parsePluginsCommand = (command: 'plugins' | 'plugin', rest: string[
       return { command: 'help' };
     }
     if (token === '--format') {
-      const value = readOptionValue(pluginsRest, index, '--format');
-      if (value !== 'text' && value !== 'json') {
-        throw new Error(`Invalid value for --format: ${value}. Use text or json.`);
-      }
-      format = value;
+      format = readFormatValue(pluginsRest, index, ['text', 'json']);
       index += 1;
       continue;
     }
@@ -82,13 +79,20 @@ export const parsePluginsCommand = (command: 'plugins' | 'plugin', rest: string[
 
 export const parseSkillsCommand = (command: 'skills' | 'skill', rest: string[]): ParsedSkillsCommand | ParsedHelpCommand => {
   const skillsRest = command === 'skills' ? rest : rest.slice(1);
-  for (const token of skillsRest) {
+  let format: 'text' | 'json' = 'text';
+  for (let index = 0; index < skillsRest.length; index += 1) {
+    const token = skillsRest[index] as string;
     if (token === '--help' || token === '-h') {
       return { command: 'help' };
     }
+    if (token === '--format') {
+      format = readFormatValue(skillsRest, index, ['text', 'json']);
+      index += 1;
+      continue;
+    }
     throw new Error(`Unknown option: ${token}`);
   }
-  return { command: 'skills' };
+  return { command: 'skills', format };
 };
 
 export const parseTemplateCommand = (rest: string[]): ParsedTemplateAddCommand | ParsedHelpCommand => {
