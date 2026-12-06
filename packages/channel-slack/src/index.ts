@@ -2107,6 +2107,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     withFilesJustAbove,
     roomFor,
     humanizeMentions,
+    mentions,
     onIntakeChain,
     overhearReply,
     isStopRequest,

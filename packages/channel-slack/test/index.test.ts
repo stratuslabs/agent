@@ -427,6 +427,13 @@ const mention = (text: string, overrides: Partial<import('../src/index.ts').Slac
   },
 });
 
+/**
+ * A tag of Ava in a thread that claims the thread and runs no turn: all it
+ * carries is a file the adapter cannot open. A bare tag would be answered.
+ * For tests that fill the in-memory records.
+ */
+const silentMention = (ts: string, thread_ts: string) => mention('<@B-AVA>', { ts, thread_ts, files: [{ name: 'filler.bin' }] });
+
 test('a channel mention dispatches with a thread-rooted session key and streams the reply', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
@@ -8833,6 +8840,39 @@ test('an image dropped in with nothing said is still a question', async () => {
   ]);
 });
 
+test('a bare tag is someone checking the agent is there, and gets an answer in a channel, a thread and a DM', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'here'));
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+
+  await socket.deliver('app_mention', mention('<@B-AVA>', { ts: '962.0' }));
+  await socket.deliver('app_mention', mention(' <@B-AVA> ', { ts: '963.1', thread_ts: '963.0' }));
+  await socket.deliver('message', mention('<@B-AVA>', { type: 'message', ts: '964.0', channel: 'D1', channel_type: 'im' }));
+  // Nothing said and nobody tagged is still nothing to answer.
+  await socket.deliver('message', mention('', { type: 'message', ts: '965.0', channel: 'D1', channel_type: 'im' }));
+  await socket.deliver('message', mention('  ', { type: 'message', ts: '965.1', channel: 'D1', channel_type: 'im' }));
+  await adapter.stop();
+
+  // A stand-in, not empty text: the turn is told a tag came with nothing
+  // else, so it can answer the check-in instead of an empty message.
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [dispatch.sessionId, dispatch.userMessage]), [
+    ['slack:ava:T1:C1:962.0', 'Dylan: (tagged you with no message)'],
+    ['slack:ava:T1:C1:963.0', 'Dylan: (tagged you with no message)'],
+    ['slack:ava:T1:D1', '(tagged you with no message)'],
+  ]);
+  const said = [...web.posts, ...web.updates].filter((message) => message.text === 'here').map((message) => message.channel);
+  assert.deepEqual([...new Set(said)].sort(), ['C1', 'D1']);
+  assert.equal(said.length >= 3, true, JSON.stringify(said));
+});
+
 test('an image the token may not read falls back to the note and names the scope', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
@@ -15254,11 +15294,12 @@ test('an untagged stop that only the sessions can place still cancels the turn o
   void socket.deliver('app_mention', mention('<@B-AVA> long job'));
   await until(() => signals.length === 1);
   // Enough other threads to evict this one from the in-memory holder
-  // record while the turn is still running. A bare mention claims its
-  // thread and says nothing, so none of these runs a turn.
+  // record while the turn is still running. A tag with only a file it
+  // cannot open claims its thread and says nothing, so none of these runs
+  // a turn.
   const fillers: Array<Promise<void>> = [];
   for (let index = 0; index < 2001; index += 1) {
-    fillers.push(socket.deliver('app_mention', mention('<@B-AVA>', { ts: `200.${index}`, thread_ts: `3${index}.0` })));
+    fillers.push(socket.deliver('app_mention', silentMention(`200.${index}`, `3${index}.0`)));
   }
   await Promise.all(fillers);
   await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.3', thread: '100.1' }));
@@ -15409,7 +15450,7 @@ for (const listens of ['mentions', 'judge'] as const) {
     // Evict this thread from the in-memory holder record while the turn runs.
     const fillers: Array<Promise<void>> = [];
     for (let index = 0; index < 2001; index += 1) {
-      fillers.push(socket.deliver('app_mention', mention('<@B-AVA>', { ts: `200.${index}`, thread_ts: `3${index}.0` })));
+      fillers.push(socket.deliver('app_mention', silentMention(`200.${index}`, `3${index}.0`)));
     }
     await Promise.all(fillers);
     await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.3', thread: '100.1' }));
@@ -15466,7 +15507,7 @@ for (const evicted of [false, true]) {
     if (evicted) {
       const fillers: Array<Promise<void>> = [];
       for (let index = 0; index < 2001; index += 1) {
-        const filler = mention('<@B-AVA>', { ts: `200.${index}`, thread_ts: `3${index}.0` });
+        const filler = silentMention(`200.${index}`, `3${index}.0`);
         fillers.push(socketAva.deliver('app_mention', filler));
       }
       await Promise.all(fillers);
@@ -15606,6 +15647,15 @@ test('with agent mentions on, a team agent tagging this one gets an answer in it
   ]);
   assert.deepEqual(trusts, ['unknown', 'unknown']);
   assert.equal(webAva.posts[0]?.thread_ts, '110.0');
+});
+
+test('a team agent tagging this one with nothing else is not a check-in, and gets no turn', async () => {
+  const { socketAva, gateway, adapter } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
+  await adapter.start(gateway);
+  await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA>', ts: '112.1' }));
+  await socketAva.deliver('app_mention', botMention({ user: 'B-BEA', text: ' <@B-AVA> ', ts: '112.2', thread: '112.0' }));
+  await adapter.stop();
+  assert.deepEqual(gateway.dispatches, []);
 });
 
 test('a team agent tagging this one in a file share or thread broadcast is answered; an edit is not', async () => {
@@ -16471,7 +16521,7 @@ test('an owner the thread read settled is forgotten with the thread\'s record, s
   );
   const fillers: Array<Promise<void>> = [];
   for (let index = 0; index < 2001; index += 1) {
-    fillers.push(socketAva.deliver('app_mention', mention('<@B-AVA>', { ts: `700.${index}`, thread_ts: `7${index}.0` })));
+    fillers.push(socketAva.deliver('app_mention', silentMention(`700.${index}`, `7${index}.0`)));
   }
   await Promise.all(fillers);
   const before = gateway.dispatches.filter((dispatch) => dispatch.agentId === 'ava').length;

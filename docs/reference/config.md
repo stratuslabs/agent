@@ -115,6 +115,35 @@ credential, so no soul lists it and no tool resolves it. Add one with
 [`stratus signin set anthropic --agent <id>`](./cli.md); see
 [Setup](../start/setup.md#one-agent-on-its-own-claude-subscription).
 
+## An OpenAI-compatible endpoint, such as Gemini
+
+The `openai` provider speaks the Chat Completions format, so an endpoint
+that speaks it too works through `baseUrl`. Google's Gemini models, for
+example, in `~/.stratus/config.json`:
+
+```json
+{
+  "provider": "openai",
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/",
+  "model": "gemini-4-neon",
+  "apiKeyEnv": "GEMINI_API_KEY"
+}
+```
+
+- Set it in `~/.stratus/config.json` or a file you pass with `--config`.
+  A project-local config may name the `baseUrl`, but no key is sent to it,
+  and `apiKeyEnv` is read only from a trusted config (see below).
+  `GEMINI_API_KEY` has to be set wherever Stratus runs, the daemon included.
+- `gemini-4-neon` is not on Google's free tier, so it needs a paid-tier key.
+- Stratus sends no output cap on this format, so the endpoint's default
+  applies: 65,536 tokens for `gemini-4-neon`.
+- Gemini attaches a signature to each tool call and refuses the next step
+  unless the call comes back with it. Stratus keeps it with the session and
+  sends it back to the endpoint that sent it, so tool use works across steps,
+  approval waits and restarts. Tool calls another model made earlier in the
+  same turn have none, so a fallback onto Gemini in the middle of a turn
+  that already used tools is refused.
+
 ## How long an answer may be
 
 Anthropic requires a per-turn output cap, and `maxTokens` sets it. The

@@ -57,6 +57,8 @@ The config decides which provider and model run, which plugins load, and how app
 
 Which provider and model a turn uses: for `stratus run` and `stratus chat`, command-line flags beat `STRATUS_*` environment variables, which beat the soul's `provider`/`model`, which beat the file. Under `stratus serve` a soul's `provider`/`model` beats all of those, because each agent in a roster runs on its own. A changed `provider` or `model` in the config reaches the next turn without a restart.
 
+Another vendor's model that speaks the OpenAI Chat Completions format, such as Google's Gemini, runs on `provider: openai` with that vendor's `baseUrl` and `model`, and its key named by `apiKeyEnv` (Gemini: `https://generativelanguage.googleapis.com/v1beta/openai/`, `gemini-4-neon`, `GEMINI_API_KEY`, a paid-tier key). Put it in the trusted config: no key is sent to a `baseUrl` a project config chose. docs/reference/config.md has the recipe.
+
 A project-local `stratus.config.json` ships inside repositories, so it is **untrusted**. It cannot set `plugins`, `approvals`, `principals`, `slack`, `api`, `maxTurns`, `agentMaxTurns`, `turnMinutes`, `agentTurnMinutes`, `autoContinue`, `concurrentScheduledTurns`, `tasks`, `apiKeyEnv`, `soul`, `systemPrompt`, `executor`, or `memoryStore`. Those are read only from `~/.stratus/config.json` or a file named by `--config` or `STRATUS_CONFIG`. A project-local file that sets one of them has it ignored, with a warning. For `principals`, `slack`, `approvals`, `maxTurns`, `executor`, and `memoryStore` the daemon uses `~/.stratus/config.json`'s instead; for `plugins` and `api` it uses none. A project-local file that says nothing about one of those eight leaves the global one in force.
 
 When a setting "isn't taking", these say why:
