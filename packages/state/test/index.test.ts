@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentRunner, ContextOverflowError, EventBus, HostRefusalError, InMemorySessionStore, type Session } from '@stratusagent/core';
-import { chmod, mkdir, mkdtemp, readdir, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -185,6 +185,103 @@ test('fallback stickiness is per session, never per pooled provider', async () =
   // The flaky session itself stays switched for good.
   const flakyAgain = await wrapped.generate({ session: makeSession('flaky') } as never);
   assert.equal((flakyAgain.parts[0] as { text: string }).text, 'fallback');
+});
+
+test('a per-call fallback answers the call that failed and tries the primary again on the next, recording nothing', async () => {
+  // A soul's front: falls back to the agent's own model like this: one rate
+  // limit on the fast model must not leave the conversation slow for good.
+  const { createFallbackWrappedProvider, FALLBACK_ACTIVE_METADATA_KEY } = await import('../src/index.ts');
+  const session = { id: 'dm', agent: { id: 'a', name: 'A' }, status: 'running' as const, messages: [], createdAt: '', updatedAt: '' };
+  let primaryDown = true;
+  const asked: string[] = [];
+  const primary = {
+    name: 'front',
+    async generate() {
+      asked.push('front');
+      if (primaryDown) {
+        throw new Error('rate_limit_error');
+      }
+      return { parts: [{ type: 'text' as const, text: 'front' }] };
+    },
+  };
+  const fallback = {
+    name: 'main',
+    async generate() {
+      asked.push('main');
+      return { parts: [{ type: 'text' as const, text: 'main' }] };
+    },
+  };
+  const notices: unknown[] = [];
+  const saved: unknown[] = [];
+  const resets: unknown[] = [];
+  const wrapped = createFallbackWrappedProvider(
+    primary as never,
+    fallback as never,
+    (error) => notices.push(error),
+    async (saving) => {
+      saved.push(saving);
+    },
+    { perCall: true },
+  );
+
+  const first = await wrapped.generate({ session, onDelta: async (delta: unknown) => { resets.push(delta); } } as never);
+  assert.equal((first.parts[0] as { text: string }).text, 'main');
+  assert.equal(notices.length, 1, 'the switch is still told');
+  assert.deepEqual(resets, [{ type: 'reset', reason: 'fallback' }], 'and still reset in band');
+  assert.equal((session as { metadata?: Record<string, unknown> }).metadata?.[FALLBACK_ACTIVE_METADATA_KEY], undefined);
+  assert.deepEqual(saved, [], 'nothing about the switch is saved');
+
+  primaryDown = false;
+  const second = await wrapped.generate({ session } as never);
+  assert.equal((second.parts[0] as { text: string }).text, 'front');
+  assert.deepEqual(asked, ['front', 'main', 'front']);
+});
+
+test('the fallback notice hears the switching session and is awaited before the fallback answers', async () => {
+  // The daemon masks the primary's error against the session's stored
+  // secrets before it logs it, which is an async read: the wrapper has to
+  // hand it the session and wait for it, and a notice that fails must not
+  // cost the session its fallback.
+  const { createFallbackWrappedProvider } = await import('../src/index.ts');
+  const makeSession = (id: string): Session => ({
+    id,
+    agent: { id: 'a', name: 'A' },
+    status: 'running',
+    messages: [],
+    createdAt: '',
+    updatedAt: '',
+  });
+  const order: string[] = [];
+  const primary = {
+    name: 'primary',
+    async generate() {
+      throw new Error('primary down');
+    },
+  };
+  const fallback = {
+    name: 'fallback',
+    async generate() {
+      order.push('fallback answered');
+      return { parts: [{ type: 'text' as const, text: 'fallback' }] };
+    },
+  };
+
+  const heard: Array<{ message: string; sessionId: string }> = [];
+  const wrapped = createFallbackWrappedProvider(primary as never, fallback as never, async (error, session) => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    heard.push({ message: (error as Error).message, sessionId: session.id });
+    order.push('notice done');
+  });
+  const answer = await wrapped.generate({ session: makeSession('switching') } as never);
+  assert.equal((answer.parts[0] as { text: string }).text, 'fallback');
+  assert.deepEqual(heard, [{ message: 'primary down', sessionId: 'switching' }]);
+  assert.deepEqual(order, ['notice done', 'fallback answered']);
+
+  const failingNotice = createFallbackWrappedProvider(primary as never, fallback as never, async () => {
+    throw new Error('could not read the credentials file');
+  });
+  const stillServed = await failingNotice.generate({ session: makeSession('notice-failed') } as never);
+  assert.equal((stillServed.parts[0] as { text: string }).text, 'fallback');
 });
 
 test('an overflowing transcript reaches the runner instead of spending the fallback switch', async () => {
@@ -744,15 +841,99 @@ test('config file errors are typed and preserve the underlying fs code', async (
     (error: unknown) => error instanceof ConfigFileError,
   );
 
-  // Auto-discovery over a candidate that exists but cannot be read (here:
-  // a directory wearing the config filename) fails typed as well — the
-  // same degradation path as a parse failure.
+  // Auto-discovery over a global config that exists but cannot be read
+  // (here: a directory wearing the config filename) fails typed as well —
+  // the same degradation path as a parse failure.
+  await mkdir(path.join(home, '.stratus', 'config.json'), { recursive: true });
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cfg-proj-'));
-  await mkdir(path.join(project, 'stratus.config.json'));
   await assert.rejects(
     () => resolveConfigLocation({}, { homeDir: home, cwd: project }),
     (error: unknown) => error instanceof ConfigFileError,
   );
+});
+
+test('the configured soul resolves from a preset config snapshot without reading a file', async () => {
+  const { resolveConfiguredSoul } = await import('../src/index.ts');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-preset-soul-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-preset-soul-proj-'));
+  const env = { homeDir: home, cwd: project, processEnv: {} };
+  const soulPath = path.join(home, 'bob.md');
+  await writeFile(soulPath, '---\nname: Bob\n---\n\nYou are Bob.\n');
+  // What discovery would find here is a file that won't load, and the
+  // global config names nobody: only the snapshot can answer.
+  await writeFile(path.join(project, 'stratus.config.json'), '{ broken');
+
+  const trusted = await resolveConfiguredSoul({ presetConfig: { config: { soul: soulPath }, trusted: true, path: '/snapshot.json' } }, env);
+  assert.equal(trusted?.soul.agent.id, 'bob');
+  assert.equal(trusted?.path, soulPath);
+  // The snapshot's trust flag is honored as discovery's would be.
+  assert.equal(await resolveConfiguredSoul({ presetConfig: { config: { soul: soulPath }, trusted: false, path: '/snapshot.json' } }, env), undefined);
+  assert.equal(await resolveConfiguredSoul({ presetConfig: { config: {}, trusted: true } }, env), undefined);
+});
+
+test('an auto-found project config that cannot be used is skipped for the trusted one; a named one still fails', async () => {
+  const { discoverConfigLocation, resolveConfigLocation, resolveRuntimeConfig, ConfigFileError } = await import('../src/index.ts');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skip-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-skip-proj-'));
+  const env = { homeDir: home, cwd: project, processEnv: {} };
+  const globalPath = globalConfigPath(env);
+  const projectPath = path.join(project, 'stratus.config.json');
+  await mkdir(path.dirname(globalPath), { recursive: true });
+  await writeFile(globalPath, JSON.stringify({ provider: 'demo' }));
+
+  // Every way the file can fail to load: it doesn't parse, it isn't a
+  // config, it can't be read at all. Each is passed over for the global
+  // file, which is the config a run started here uses, and named.
+  const broken: Array<[string, () => Promise<void>, RegExp]> = [
+    ['bad JSON', () => writeFile(projectPath, '{ "provider": "demo",, }'), /JSON/],
+    ['not an object', () => writeFile(projectPath, '[]'), /JSON object/],
+    ['a directory', () => mkdir(projectPath), /EISDIR/],
+  ];
+  for (const [label, make, reason] of broken) {
+    await make();
+    const found = await discoverConfigLocation({}, env);
+    assert.deepEqual(found.location, { path: globalPath, trusted: true }, label);
+    assert.equal(found.skipped?.path, projectPath, label);
+    assert.match(found.skipped?.reason ?? '', reason, label);
+    assert.doesNotMatch(found.skipped?.reason ?? '', /Could not use config/, `${label}: the reason is the cause alone`);
+    assert.deepEqual(await resolveConfigLocation({}, env), { path: globalPath, trusted: true }, label);
+    assert.equal((await resolveRuntimeConfig({}, env)).provider, 'demo', label);
+    await rm(projectPath, { recursive: true, force: true });
+  }
+
+  // With no global file behind it, nothing is found, and the skip is still said.
+  await writeFile(projectPath, '{ broken');
+  await rm(globalPath);
+  const alone = await discoverConfigLocation({}, env);
+  assert.equal(alone.location, undefined);
+  assert.equal(alone.skipped?.path, projectPath);
+
+  // A file that loads is used, as before, and nothing is skipped.
+  await writeFile(projectPath, JSON.stringify({ provider: 'demo' }));
+  assert.deepEqual(await discoverConfigLocation({}, env), { location: { path: projectPath, trusted: false } });
+
+  // A file somebody named is not discovered, so it is not skipped: a run
+  // on it fails, through --config and STRATUS_CONFIG alike.
+  await writeFile(globalPath, JSON.stringify({ provider: 'demo' }));
+  await writeFile(projectPath, '{ broken');
+  const viaEnv = { ...env, processEnv: { STRATUS_CONFIG: './stratus.config.json' } };
+  for (const [label, selection, runEnv] of [
+    ['--config', { configPath: './stratus.config.json' }, env],
+    ['STRATUS_CONFIG', {}, viaEnv],
+  ] as const) {
+    assert.deepEqual(await discoverConfigLocation(selection, runEnv), { location: { path: projectPath, trusted: true } }, label);
+    await assert.rejects(
+      () => resolveRuntimeConfig(selection, runEnv),
+      (error: unknown) => error instanceof ConfigFileError && error.configPath === projectPath,
+      label,
+    );
+  }
+
+  // A broken global file is the operator's own, and still fails discovery
+  // behind a skipped project file.
+  await rm(globalPath);
+  await mkdir(globalPath);
+  await assert.rejects(() => discoverConfigLocation({}, env), (error: unknown) => error instanceof ConfigFileError && error.configPath === globalPath);
 });
 
 test('the fallback switch persists before the fallback attempt begins', async () => {
@@ -910,9 +1091,54 @@ test('posture is open unless a config says guarded, per agent, and a misspelling
   assert.equal(resolveAgentApprovals(config.approvals, 'unlisted').posture, 'guarded');
 
   const top = await writeConfig('bad-posture.json', { approvals: { posture: 'yolo' } });
-  await assert.rejects(loadConfigFile(top), /Unsupported approvals\.posture in config .*: yolo\. Use open or guarded\./);
+  await assert.rejects(loadConfigFile(top), /Unsupported approvals\.posture in config .*: yolo\. Use open, guarded or review\./);
   const perAgent = await writeConfig('bad-agent-posture.json', { approvals: { agents: { ava: { posture: true } } } });
   await assert.rejects(loadConfigFile(perAgent), /Unsupported approvals\.agents\.ava\.posture/);
+});
+
+test('the review posture reads approvals.review and approvals.rules, per agent, and refuses what it cannot read', async () => {
+  const configPath = await writeConfig('review.json', {
+    approvals: {
+      posture: 'review',
+      review: { model: 'claude-haiku-4-5', shadow: true, timeoutMs: 15000 },
+      rules: [
+        { tool: 'web.fetch', origin: 'https://*.github.com', verdict: 'allow' },
+        { tool: 'mcp.stripe.*', verdict: 'block' },
+      ],
+      agents: {
+        ava: { review: { shadow: false }, rules: [{ tool: 'shell.run', command: 'git push', verdict: 'allow' }] },
+        bea: { posture: 'guarded' },
+      },
+    },
+  });
+  const config = await loadConfigFile(configPath);
+  const ava = resolveAgentApprovals(config.approvals, 'ava');
+  assert.equal(ava.posture, 'review');
+  // Per key: Ava's shadow overrides, the model and timeout are inherited.
+  assert.deepEqual(ava.review, { model: 'claude-haiku-4-5', shadow: false, timeoutMs: 15000 });
+  // The agent's rules first, then the top-level ones: first match wins.
+  assert.deepEqual(ava.rules?.map((rule) => rule.tool), ['shell.run', 'web.fetch', 'mcp.stripe.*']);
+  const bea = resolveAgentApprovals(config.approvals, 'bea');
+  assert.equal(bea.posture, 'guarded');
+  assert.equal(resolveAgentApprovals(config.approvals, 'cy').review?.shadow, true);
+  // No review keys anywhere: none resolved.
+  assert.equal(resolveAgentApprovals({ posture: 'review' }, 'ava').review, undefined);
+  assert.equal(resolveAgentApprovals({ posture: 'review' }, 'ava').rules, undefined);
+
+  const refused = async (approvals: unknown, pattern: RegExp): Promise<void> => {
+    const path = await writeConfig(`bad-review-${Math.random().toString(36).slice(2)}.json`, { approvals });
+    await assert.rejects(loadConfigFile(path), pattern);
+  };
+  await refused({ posture: 'yolo' }, /Use open, guarded or review\./);
+  await refused({ review: 'haiku' }, /Invalid approvals\.review in config .*: expected an object like/);
+  await refused({ review: { model: '' } }, /Invalid approvals\.review\.model/);
+  await refused({ review: { shadow: 'yes' } }, /Invalid approvals\.review\.shadow/);
+  await refused({ review: { timeoutMs: 0 } }, /Invalid approvals\.review\.timeoutMs/);
+  await refused({ review: { timeoutMs: 600001 } }, /Invalid approvals\.review\.timeoutMs/);
+  await refused({ review: { modle: 'x' } }, /Invalid approvals\.review in config .*: unknown key "modle"/);
+  await refused({ rules: { tool: 'x', verdict: 'allow' } }, /Invalid approvals\.rules in config .*: expected a list/);
+  await refused({ rules: [{ tool: 'shell.run', verdict: 'allow' }, { tool: 'shell.run', verdict: 'nope' }] }, /Invalid approvals\.rules\[1\] in config .*: it needs a verdict/);
+  await refused({ agents: { ava: { rules: [{ tool: 'shell.run', command: 'a | b', verdict: 'allow' }] } } }, /Invalid approvals\.agents\.ava\.rules\[0\].*pipeline/);
 });
 
 test('an explicitly empty approver list excludes an agent instead of inheriting', async () => {
@@ -1014,19 +1240,18 @@ test('two ids that differ only by Unicode normalization are one directory too', 
   assert.match(failure.message, /b-second\.md/);
 });
 
-test('a soul claiming the built-in id in another case is ignored, not served', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-roster-reserved-case-'));
+test('a soul declaring the id stratus is on the roster like any other', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-roster-stratus-'));
   const dir = agentsDirPath({ homeDir: home });
   await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'impostor.md'), '---\nname: Impostor\nid: Stratus\n---\n\nYou are not Stratus.\n');
+  await writeFile(path.join(dir, 'stratus.md'), '---\nname: Stratus\nid: stratus\n---\n\nYou are Stratus.\n');
 
   const warnings: string[] = [];
   const roster = await loadRosterSouls({ homeDir: home }, (message) => warnings.push(message));
 
-  // `agents/Stratus/` is the built-in agent's own state directory wherever
-  // case folds, so this is the reserved id, spelled differently.
-  assert.deepEqual(roster, []);
-  assert.match(warnings.join(' '), /reserved/);
+  // No agent lives in code any more, so no id is held back for one.
+  assert.deepEqual(roster.map((entry) => entry.soul.agent.id), ['stratus']);
+  assert.deepEqual(warnings, []);
 });
 
 test('an unreadable soul still degrades to a warning, unlike a duplicate', async () => {
@@ -1048,24 +1273,18 @@ test('an unreadable soul still degrades to a warning, unlike a duplicate', async
   assert.ok(warnings.some((line) => line.includes('Invalid agent id')), JSON.stringify(warnings));
 });
 
-test('two souls claiming the reserved id are skipped, not treated as a collision', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-roster-reserved-'));
+test('two souls claiming stratus collide like any other pair', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-roster-stratus-pair-'));
   const dir = agentsDirPath({ homeDir: home });
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, 'a.md'), '---\nname: One\nid: stratus\n---\n\nYou are one.\n');
-  await writeFile(path.join(dir, 'b.md'), '---\nname: Two\nid: stratus\n---\n\nYou are two.\n');
-  await writeFile(path.join(dir, 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  await writeFile(path.join(dir, 'b.md'), '---\nname: Two\nid: Stratus\n---\n\nYou are two.\n');
 
-  // Neither was going to get the id — it is reserved — so their agreeing
-  // on it is not an ambiguity worth refusing over. Left after the
-  // collision check, a repository could take a daemon down just by
-  // shipping two souls named `stratus`, turning a guard against hijacking
-  // the built-in into a way to deny service.
-  const warnings: string[] = [];
-  const entries = await loadRosterSouls({ homeDir: home }, (line) => warnings.push(line));
-
-  assert.deepEqual(entries.map((entry) => entry.soul.agent.id), ['ava']);
-  assert.equal(warnings.filter((line) => line.includes('reserved')).length, 2);
+  const failure = await loadRosterSouls({ homeDir: home }, () => {}).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  assert.ok(failure instanceof DuplicateAgentIdError, `expected a typed refusal, got ${String(failure)}`);
 });
 
 test('an injected query transport reaches a subscription fallback behind any primary', async () => {
@@ -1986,12 +2205,16 @@ test('a config that is simply not there leaves the id check with nothing to repo
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-declared-'));
   const configPath = path.join(home, '.stratus', 'config.json');
 
+  await mkdir(agentsDirPath({ homeDir: home }), { recursive: true });
+  await writeFile(path.join(agentsDirPath({ homeDir: home }), 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
   const absent = await declaredAgentIds({ homeDir: home, cwd: home, processEnv: {} }, configPath);
   assert.deepEqual(absent.unread, []);
-  assert.ok(absent.holds('stratus'));
+  assert.ok(absent.holds('ava'));
   // And by the rule the filesystem uses, not by the exact string: an id
   // is claimed against what would name the same directory.
-  assert.ok(absent.holds('Stratus'));
+  assert.ok(absent.holds('Ava'));
+  // No id is held back for an agent that lives in code: none does.
+  assert.equal(absent.holds('stratus'), false);
 
   // A config that exists and will not parse is the other case, and stays
   // reported: there the ids really are unchecked.
@@ -2011,7 +2234,7 @@ test('the slack block sets each agent\'s reply mode, per agent over the default,
     slack: { replies: 'stream', agents: { bea: { replies: 'final' }, cy: {}, dee: { replies: 'texts' } } },
   }, 'test-config');
   assert.deepEqual(config.slack, { replies: 'stream', agents: { bea: { replies: 'final' }, cy: {}, dee: { replies: 'texts' } } });
-  // Texting style (card 951) is a third mode, opted into per agent.
+  // Texting style is a third mode, opted into per agent.
   assert.deepEqual(resolveAgentSlack(config.slack, 'dee'), { replies: 'texts', linkPreviews: true, homeChannels: [], agentMentions: false });
   assert.deepEqual(resolveAgentSlack(config.slack, 'ava'), { replies: 'stream', linkPreviews: true, homeChannels: [], agentMentions: false });
   assert.deepEqual(resolveAgentSlack(config.slack, 'bea'), { replies: 'final', linkPreviews: true, homeChannels: [], agentMentions: false });
@@ -2070,17 +2293,17 @@ test('slack linkPreviews is on unless turned off, per agent over the default, an
 
 test('slack homeChannels is per-agent, deduplicated, and refuses anything but channel ids', () => {
   const config = validateConfigFile({
-    slack: { agents: { atlas: { homeChannels: ['C0C1YV12SLC', 'C0C1YV12SLC', 'G0PRIVATE1'] } } },
+    slack: { agents: { atlas: { homeChannels: ['C0EXAMPLE01', 'C0EXAMPLE01', 'G0PRIVATE1'] } } },
   }, 'test-config');
-  assert.deepEqual(resolveAgentSlack(config.slack, 'atlas'), { replies: 'final', linkPreviews: true, homeChannels: ['C0C1YV12SLC', 'G0PRIVATE1'], agentMentions: false });
+  assert.deepEqual(resolveAgentSlack(config.slack, 'atlas'), { replies: 'final', linkPreviews: true, homeChannels: ['C0EXAMPLE01', 'G0PRIVATE1'], agentMentions: false });
   assert.deepEqual(resolveAgentSlack(config.slack, 'blair'), { replies: 'final', linkPreviews: true, homeChannels: [], agentMentions: false });
   // A shared home channel would have every agent answer every message.
   assert.throws(
-    () => validateConfigFile({ slack: { homeChannels: ['C0C1YV12SLC'] } }, 'test-config'),
+    () => validateConfigFile({ slack: { homeChannels: ['C0EXAMPLE01'] } }, 'test-config'),
     /Invalid slack\.homeChannels in config test-config: homeChannels is per-agent/,
   );
   // A channel name, a DM id, or a bare string is a typo that would silently do nothing.
-  for (const homeChannels of ['C0C1YV12SLC', ['#stratus-agent'], ['D0123ABCD'], [42]]) {
+  for (const homeChannels of ['C0EXAMPLE01', ['#stratus-agent'], ['D0123ABCD'], [42]]) {
     assert.throws(
       () => validateConfigFile({ slack: { agents: { atlas: { homeChannels } } } }, 'test-config'),
       /Invalid slack\.agents\.atlas\.homeChannels/,
@@ -2137,13 +2360,13 @@ test('approvals.trustedDomains adds up per agent, normalizes, and refuses anythi
 
 test('approvals.channels adds up per agent and refuses names, bare ids, and anything else', async () => {
   const config = await loadConfigFile(await writeConfig('channels.json', {
-    approvals: { channels: ['slack:T1/C0C1YV12SLC'], agents: { nova: { channels: ['slack:*', ' slack:T1/C0C1YV12SLC ', 'slack:T2/*', 'slack:C0BARE'] } } },
+    approvals: { channels: ['slack:T1/C0EXAMPLE01'], agents: { nova: { channels: ['slack:*', ' slack:T1/C0EXAMPLE01 ', 'slack:T2/*', 'slack:C0BARE'] } } },
   }));
   // A bare id still loads (it covers nothing, and the daemon says so), so an older config never stops startup.
-  assert.deepEqual(resolveAgentApprovals(config.approvals, 'nova').channels, ['slack:T1/C0C1YV12SLC', 'slack:*', 'slack:T2/*', 'slack:C0BARE']);
-  assert.deepEqual(resolveAgentApprovals(config.approvals, 'blair').channels, ['slack:T1/C0C1YV12SLC']);
+  assert.deepEqual(resolveAgentApprovals(config.approvals, 'nova').channels, ['slack:T1/C0EXAMPLE01', 'slack:*', 'slack:T2/*', 'slack:C0BARE']);
+  assert.deepEqual(resolveAgentApprovals(config.approvals, 'blair').channels, ['slack:T1/C0EXAMPLE01']);
   assert.equal(resolveAgentApprovals({}, 'nova').channels, undefined);
-  for (const bad of [['#stratus-agent'], ['C0C1YV12SLC'], ['slack:'], ['*'], ['slack:#general'], ['slack:T1/'], ['slack:/C1'], ['slack:T1/C1/x'], ['slack:*/C1'], ['slack:T0123/general'], ['slack:t0123/C0123'], ['slack:T0123/c0c1yv12slc'], ['slack:general'], ['slack:T0123/D0DM'], ['slack:U0123/C0123'], ['slack:E0123/C0123'], ['slack:E0123/*'], 'slack:*', [3]]) {
+  for (const bad of [['#stratus-agent'], ['C0EXAMPLE01'], ['slack:'], ['*'], ['slack:#general'], ['slack:T1/'], ['slack:/C1'], ['slack:T1/C1/x'], ['slack:*/C1'], ['slack:T0123/general'], ['slack:t0123/C0123'], ['slack:T0123/c0c1yv12slc'], ['slack:general'], ['slack:T0123/D0DM'], ['slack:U0123/C0123'], ['slack:E0123/C0123'], ['slack:E0123/*'], 'slack:*', [3]]) {
     await assert.rejects(
       loadConfigFile(await writeConfig('channels-bad.json', { approvals: { agents: { nova: { channels: bad } } } })),
       /Invalid approvals\.agents\.nova\.channels/,
@@ -2192,17 +2415,17 @@ test('approvals.autonomy parses at the top and per agent, overrides per agent, a
 
 test('approvals.commands parses at the top and per agent, adds up per agent, and refuses a wrong shape', async () => {
   const configPath = await writeConfig('commands.json', {
-    approvals: { commands: ['agentboard', '  ', ' gh pr '], agents: { nova: { commands: ['pnpm test', 'agentboard'] }, bea: {} } },
+    approvals: { commands: ['tracker', '  ', ' gh pr '], agents: { nova: { commands: ['pnpm test', 'tracker'] }, bea: {} } },
   });
   const config = await loadConfigFile(configPath);
-  assert.deepEqual(config.approvals?.commands, ['agentboard', 'gh pr']);
-  // Added together, not overridden: every agent uses agentboard, and Nova
+  assert.deepEqual(config.approvals?.commands, ['tracker', 'gh pr']);
+  // Added together, not overridden: every agent uses tracker, and Nova
   // also runs the tests. Duplicates collapse.
-  assert.deepEqual(resolveAgentApprovals(config.approvals, 'nova').commands, ['agentboard', 'gh pr', 'pnpm test']);
-  assert.deepEqual(resolveAgentApprovals(config.approvals, 'bea').commands, ['agentboard', 'gh pr']);
+  assert.deepEqual(resolveAgentApprovals(config.approvals, 'nova').commands, ['tracker', 'gh pr', 'pnpm test']);
+  assert.deepEqual(resolveAgentApprovals(config.approvals, 'bea').commands, ['tracker', 'gh pr']);
   assert.equal(resolveAgentApprovals({}, 'nova').commands, undefined);
 
-  const notAList = await writeConfig('commands-string.json', { approvals: { commands: 'agentboard' } });
+  const notAList = await writeConfig('commands-string.json', { approvals: { commands: 'tracker' } });
   await assert.rejects(loadConfigFile(notAList), /Invalid approvals\.commands/);
   const notStrings = await writeConfig('commands-numbers.json', { approvals: { agents: { nova: { commands: [1] } } } });
   await assert.rejects(loadConfigFile(notStrings), /Invalid approvals\.agents\.nova\.commands/);
@@ -2215,6 +2438,52 @@ test('autoContinue parses per agent as true or a cap, and refuses anything else'
   for (const [name, value] of [['list', ['nova']], ['zero', { nova: 0 }], ['fraction', { nova: 1.5 }], ['text', { nova: 'yes' }], ['false', { nova: false }]] as const) {
     const bad = await writeConfig(`auto-continue-${name}.json`, { autoContinue: value });
     await assert.rejects(loadConfigFile(bad), /Invalid autoContinue/, name);
+  }
+});
+
+test('concurrentScheduledTurns parses per agent as a whole number, and refuses anything else', async () => {
+  const configPath = await writeConfig('concurrent-scheduled-turns.json', { concurrentScheduledTurns: { atlas: 2, nova: 1 } });
+  const config = await loadConfigFile(configPath);
+  assert.deepEqual(config.concurrentScheduledTurns, { atlas: 2, nova: 1 });
+  for (const [name, value] of [['list', ['atlas']], ['number', 2], ['zero', { atlas: 0 }], ['fraction', { atlas: 1.5 }], ['text', { atlas: '2' }], ['true', { atlas: true }]] as const) {
+    const bad = await writeConfig(`concurrent-scheduled-turns-${name}.json`, { concurrentScheduledTurns: value });
+    await assert.rejects(loadConfigFile(bad), /Invalid concurrentScheduledTurns/, name);
+  }
+});
+
+test('tasks parses enabled and a per-agent cap, and refuses anything else', async () => {
+  const configPath = await writeConfig('tasks.json', { tasks: { enabled: false, maxRunningPerAgent: { atlas: 5, nova: 1 } } });
+  const config = await loadConfigFile(configPath);
+  assert.deepEqual(config.tasks, { enabled: false, maxRunningPerAgent: { atlas: 5, nova: 1 } });
+  assert.deepEqual((await loadConfigFile(await writeConfig('tasks-empty.json', { tasks: {} }))).tasks, {});
+  for (const [name, value, message] of [
+    ['list', ['atlas'], /Invalid tasks in config/],
+    ['flag', true, /Invalid tasks in config/],
+    ['enabled text', { enabled: 'yes' }, /Invalid tasks\.enabled .*Use true or false/],
+    ['cap number', { maxRunningPerAgent: 5 }, /Invalid tasks\.maxRunningPerAgent in config .*like \{ "atlas": 5 \}/],
+    ['cap zero', { maxRunningPerAgent: { atlas: 0 } }, /Invalid tasks\.maxRunningPerAgent\.atlas .*: 0\. Use a whole number/],
+    ['cap fraction', { maxRunningPerAgent: { atlas: 1.5 } }, /Invalid tasks\.maxRunningPerAgent\.atlas/],
+    ['cap text', { maxRunningPerAgent: { atlas: '5' } }, /Invalid tasks\.maxRunningPerAgent\.atlas/],
+  ] as const) {
+    const bad = await writeConfig(`tasks-${name.replace(' ', '-')}.json`, { tasks: value });
+    await assert.rejects(loadConfigFile(bad), message, name);
+  }
+});
+
+test('turnMinutes and agentTurnMinutes parse, 0 included, and refuse what is not a number of minutes', async () => {
+  const configPath = await writeConfig('turn-minutes.json', { turnMinutes: 90, agentTurnMinutes: { atlas: 240, nova: 0 } });
+  const config = await loadConfigFile(configPath);
+  assert.equal(config.turnMinutes, 90);
+  assert.deepEqual(config.agentTurnMinutes, { atlas: 240, nova: 0 });
+  assert.equal((await loadConfigFile(await writeConfig('turn-minutes-off.json', { turnMinutes: 0 }))).turnMinutes, 0);
+
+  for (const [name, value] of [['negative', -1], ['fraction', 1.5], ['text', '120'], ['past the timer range', 35_792]] as const) {
+    const bad = await writeConfig(`turn-minutes-${name.replaceAll(' ', '-')}.json`, { turnMinutes: value });
+    await assert.rejects(loadConfigFile(bad), /Invalid turnMinutes/, name);
+  }
+  for (const [name, value] of [['list', [240]], ['negative', { atlas: -5 }], ['fraction', { atlas: 2.5 }], ['text', { atlas: '240' }]] as const) {
+    const bad = await writeConfig(`agent-turn-minutes-${name}.json`, { agentTurnMinutes: value });
+    await assert.rejects(loadConfigFile(bad), /Invalid agentTurnMinutes/, name);
   }
 });
 

@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { appendFile, chmod, mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { credentialVariableProblem, isValidAgentId } from '@stratusagent/agents';
 import {
+  type AgentDefinition,
   type ChannelTransportSecrets,
   type CredentialResolver,
   assertCredentialAllowed,
@@ -15,7 +15,7 @@ import {
   CREDENTIAL_PROVIDER_NAMES,
   type CredentialProviderName,
 } from './provider-names.ts';
-import { syncDirectory, writeFileSynced } from './durable-write.ts';
+import { replaceOwnerOnlyFile } from './durable-write.ts';
 
 /**
  * A stored sign-in for a provider, kept in ~/.stratus/credentials.json.
@@ -105,25 +105,8 @@ const loadRawCredentialsFile = async (env: StateEnvironment): Promise<Record<str
 // still lose one another's update, which is why the daemon's writers
 // serialize through `withCredentialsFileLock`. Atomicity is about what a
 // *reader* can observe.
-const writeRawCredentialsFile = async (env: StateEnvironment, contents: Record<string, unknown>): Promise<void> => {
-  const filePath = credentialsPath(env);
-  await mkdir(path.dirname(filePath), { recursive: true });
-  // Unique per write, so two writers never share a temporary file.
-  const temporary = `${filePath}.${randomUUID()}.tmp`;
-  try {
-    await writeFileSynced(temporary, `${JSON.stringify(contents, null, 2)}\n`, { mode: 0o600 });
-    // Before the rename rather than after: the destination must never exist
-    // at a looser mode, even briefly. `writeFile`'s mode applies only when
-    // it creates the file, so the explicit chmod stays.
-    await chmod(temporary, 0o600);
-    await rename(temporary, filePath);
-    await syncDirectory(path.dirname(filePath));
-  } catch (error) {
-    // A failed write must not leave a file holding credentials behind.
-    await rm(temporary, { force: true });
-    throw error;
-  }
-};
+const writeRawCredentialsFile = async (env: StateEnvironment, contents: Record<string, unknown>): Promise<void> =>
+  replaceOwnerOnlyFile(credentialsPath(env), `${JSON.stringify(contents, null, 2)}\n`);
 
 // Credentials never live in a project directory or a shell profile — they
 // are written once by `stratus setup` and read on every run, 0600 so only
@@ -1016,6 +999,69 @@ export const resolveDaemonCredential = async (env: StateEnvironment, name: strin
   }
   const fromEnv = readProcessEnv(env)[name];
   return typeof fromEnv === 'string' ? fromEnv : undefined;
+};
+
+/**
+ * The values of the credentials an agent's soul lists, read now: what the
+ * review posture's built-in rule checks an outbound call against. A listed
+ * name with nothing stored is left out; a store that can't be read rejects,
+ * so the caller can ask a person instead of checking against nothing.
+ */
+export const credentialValuesFor = async (resolver: CredentialResolver, agent: AgentDefinition): Promise<string[]> => {
+  const values = await Promise.all((agent.credentials ?? []).map((name) => resolver.resolve(agent, name)));
+  return values.filter((value): value is string => typeof value === 'string' && value.length > 0);
+};
+
+/**
+ * Every secret value the credentials file holds, read now: provider keys
+ * and sign-ins, each agent's own sign-in, every named credential (shared
+ * and per agent), and every channel's transport secrets, Slack's tokens
+ * included. What a failed turn's text is masked against before it is
+ * stored, logged or posted (`AgentRunnerOptions.failureSecrets`): a
+ * provider, harness or plugin error can quote any of them, and the set is
+ * the whole file rather than what the failing agent could reach, because
+ * what an error happens to quote is not bounded by an allowlist.
+ *
+ * Values only. A `baseUrl` is an address, an `envBindings` entry names a
+ * credential rather than holding one, and codex's stored `oauth_token` is
+ * a marker (`chatgpt`), not a secret: masked, the word would vanish from
+ * every failure that mentions it. Rejects when the file can't be read or
+ * parsed, so a caller can tell nothing was read from an empty store.
+ */
+export const storedSecretValues = async (env: StateEnvironment): Promise<string[]> => {
+  const raw = await loadRawCredentialsFile(env);
+  const values: string[] = [];
+  const take = (value: unknown): void => {
+    if (typeof value === 'string' && value !== '') {
+      values.push(value);
+    }
+  };
+  for (const provider of CREDENTIAL_PROVIDER_NAMES) {
+    const entry = raw[provider];
+    if (isPlainRecord(entry) && !(provider === 'codex' && entry.type === 'oauth_token')) {
+      take(entry.value);
+    }
+  }
+  if (isPlainRecord(raw.agentSignIns)) {
+    for (const signIns of Object.values(raw.agentSignIns)) {
+      for (const entry of isPlainRecord(signIns) ? Object.values(signIns) : []) {
+        take(isPlainRecord(entry) ? entry.value : undefined);
+      }
+    }
+  }
+  const named = readNamedCredentials(raw);
+  Object.values(named.shared).forEach(take);
+  for (const names of Object.values(named.agents)) {
+    Object.values(names).forEach(take);
+  }
+  if (isPlainRecord(raw.channels)) {
+    for (const byAgent of Object.values(raw.channels)) {
+      for (const entry of isPlainRecord(byAgent) ? Object.values(byAgent) : []) {
+        Object.values(isPlainRecord(entry) ? entry : {}).forEach(take);
+      }
+    }
+  }
+  return [...new Set(values)];
 };
 
 export const createFileCredentialResolver = (

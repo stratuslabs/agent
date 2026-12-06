@@ -438,7 +438,7 @@ export const NOT_GRANTABLE_BY_NAME: ReadonlySet<string> = new Set([
  * its destructive-flag limits (`git push` but not `git push --force`).
  */
 export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
-  'git', 'gh', 'glab', 'npm', 'pnpm', 'yarn', 'cargo', 'go', 'brew', 'fly', 'flyctl', 'agentboard', 'gcloud',
+  'git', 'gh', 'glab', 'npm', 'pnpm', 'yarn', 'cargo', 'go', 'brew', 'fly', 'flyctl', 'gcloud',
   'aws', 'az', 'terraform', 'kubectl', 'helm', 'pip', 'pip3', 'uv', 'poetry', 'rustup', 'swift', 'xcodebuild',
   'gem', 'bundle', 'make', 'apt', 'apt-get', 'dnf', 'yum', 'corepack', 'nvm', 'mise', 'asdf', 'tmux',
 ]);
@@ -886,7 +886,7 @@ export interface CompoundJudgeOptions {
   names: readonly string[];
   /**
    * Workspace autonomy for one command in one directory, when it is on:
-   * the reads, local git, and downloads `index.ts` already judges.
+   * the reads, local git, and downloads `policy.ts` already judges.
    */
   autonomous?: (stage: CommandAnalysis, cwd: string) => Promise<boolean>;
   /** The plain workspace readers' check, `readsInsideWorkspace`. */

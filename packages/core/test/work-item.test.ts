@@ -68,8 +68,8 @@ test('a keyed message\'s files are its own turn\'s, not the newest one\'s', () =
     assistant('answer two'),
   ];
   const at = '2026-10-06T00:00:00.000Z';
-  assert.deepEqual(turnFilesFor({ messages }, 'k1'), [{ path: '/tmp/one.png', producedAt: at }]);
-  assert.deepEqual(turnFilesFor({ messages }, 'k2'), [{ path: '/tmp/two.png', producedAt: at }]);
+  assert.deepEqual(turnFilesFor({ messages }, 'k1'), [{ path: '/tmp/one.png', producedAt: at, position: 1 }]);
+  assert.deepEqual(turnFilesFor({ messages }, 'k2'), [{ path: '/tmp/two.png', producedAt: at, position: 4 }]);
   assert.deepEqual(turnFilesFor({ messages }, 'k9'), []);
 });
 
@@ -131,7 +131,7 @@ test('an unkeyed turn nobody asked for is a turn: it is the latest, and its fail
 });
 
 test('a message absorbed into a merged turn is found by its own key, as that turn', () => {
-  // Card 423: messages queued behind a running turn are answered by one
+  // Messages queued behind a running turn are answered by one
   // turn. The merged message carries every absorbed dispatch's key, so a
   // crash repeat of any of them resolves to that turn instead of running again.
   const merged: Message = { ...user('first\n\nsecond', 'k1'), absorbedKeys: ['k2'] };

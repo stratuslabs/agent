@@ -1,3 +1,4 @@
+import './home-guard.ts';
 import { writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -32,14 +33,21 @@ import {
   warnOnUntrustedConfig,
   describePrincipals,
   describePosture,
+  describeReviewPosture,
+  describeUnmatchableRules,
   describeRemoteMode,
   describeUnreachable,
   loadServeApprovals,
   defaultPosture,
   unflaggedApprovals,
   externalContentGated,
+  reviewSettingsIn,
   loadServePrincipals,
+  loadSlackPeople,
   loadServeSlack,
+  loadServeConcurrentScheduledTurns,
+  loadServeTasks,
+  loadServeTurnMinutes,
   currentLogPosition,
   describeApprovalCall,
   eventDetail,
@@ -71,6 +79,7 @@ import {
   tailLog,
   npmNeedsShell,
 } from '../src/index.ts';
+import { stableNodePath } from '../src/service.ts';
 import {
   agentMemoryFilePath,
   agentMemoryPassesFileIn,
@@ -85,20 +94,30 @@ import {
   validateSkillDirectory,
 } from '@stratusagent/state';
 import { loadStratusSkill, STRATUS_SKILL_PATH } from '@stratusagent/agents';
-import { SESSION_TRUST_METADATA_KEY } from '@stratusagent/core';
+import { SESSION_TAINTED_BY_METADATA_KEY, SESSION_TRUST_METADATA_KEY } from '@stratusagent/core';
 import type { Session, Tool } from '@stratusagent/core';
 import { BUNDLED_PLUGIN_INDEX } from '../src/plugin-index.ts';
 import { memoryCommandWritesState } from '../src/parse.ts';
+import { reloadRunningDaemonChannels } from '../src/daemon.ts';
+import { addDefaultAgent, agentHome, STRATUS_SOUL } from './default-agent.ts';
 
 const packageDir = path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)));
 // Isolated HOME so tests never read or write the real ~/.stratus.
 const tempHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+// The agent a `run` on the shared home talks as: a soul outside the agents
+// folder, so the roster other tests read from this home stays empty. Named
+// by STRATUS_SOUL in the tests that run a turn.
+const tempSoul = path.join(tempHome, 'stratus-soul.md');
+await writeFile(tempSoul, STRATUS_SOUL);
 
 // `stratus setup` installs the always-on service when it saves. Tests get a
 // stub: the real launchctl/systemctl would touch the developer's machine,
 // and `systemctl --user` blocks without a session bus.
 // It answers like a healthy manager: install and start ask afterwards
-// whether the daemon is running, and only say so when it is.
+// whether the daemon is running, and only say so when it is. It answers
+// launchctl and systemctl alike, so a test can run on the host's own manager;
+// one that does sets serviceSystemdBooted: true, or a Linux host without
+// systemd, like a container, has none.
 const stubServiceRunner = async (command: string, args: string[]) => ({
   code: 0,
   stdout: command === 'launchctl' && args[0] === 'print'
@@ -106,6 +125,14 @@ const stubServiceRunner = async (command: string, args: string[]) => ({
     : command === 'systemctl' && args.includes('is-active') ? 'active\n' : '',
   stderr: '',
 });
+
+// The pause between a manager's answers, skipped: after the manager says
+// running, install and start keep asking for about five seconds.
+const noServiceWait = async (): Promise<void> => {};
+
+// The status asks after a start: the one that said running, then ten more
+// over the startup watch.
+const afterStart = (ask: string): string[] => Array.from({ length: 11 }, () => ask);
 
 const createStreams = () => {
   let stdout = '';
@@ -384,8 +411,8 @@ test('parseCommand accepts the agents command and the agent list alias', () => {
   assert.throws(() => parseCommand(['agents', '--bogus']), /Unknown option: --bogus/);
 });
 
-test('runCli agents lists souls, the built-in default, and memory counts', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+test('runCli agents lists souls, the stratus soul among them, and memory counts', async () => {
+  const home = await agentHome('stratus-home-');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   const agentsDir = path.join(home, '.stratus', 'agents');
   await mkdir(agentsDir, { recursive: true });
@@ -423,7 +450,9 @@ test('runCli agents lists souls, the built-in default, and memory counts', async
   assert.equal(textExit, 0);
   assert.match(text.output.stdout, /Ava {2}\(default\)/);
   assert.match(text.output.stdout, /runs on {3}anthropic · claude-opus-5/);
-  assert.match(text.output.stdout, /Stratus {2}\(built-in\)/);
+  // The stratus agent is a soul like the others, with no label of its own.
+  assert.match(text.output.stdout, /\n {2}Stratus\n/);
+  assert.doesNotMatch(text.output.stdout, /built-in/);
   assert.match(text.output.stdout, /1 remembered fact\b/);
   // Rex has no soul-pinned provider and follows the active setup.
   assert.match(text.output.stdout, /follows your setup — currently anthropic · claude-opus-5/);
@@ -439,17 +468,30 @@ test('runCli agents lists souls, the built-in default, and memory counts', async
   assert.equal(ava.provider, 'anthropic');
   assert.equal(ava.memories, 1);
   const stratus = agents[2];
-  assert.equal(stratus.builtIn, true);
+  assert.equal(stratus.builtIn, false);
   assert.equal(stratus.default, false);
-  // The legacy anthropic-agent fact is inherited by the built-in Stratus.
+  // The legacy anthropic-agent fact is still inherited by the stratus agent.
   assert.equal(stratus.memories, 1);
   // Every entry carries its resolved backend, pinned or not.
   assert.deepEqual(ava.runsOn, { provider: 'anthropic', model: 'claude-opus-5' });
   assert.deepEqual(stratus.runsOn, { provider: 'anthropic', model: 'claude-opus-5' });
 });
 
+test('stratus agents shows the model a soul\'s front: answers conversation turns on', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-agents-front-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\nid: ava\nprovider: anthropic\nmodel: claude-opus-5\nfront:\n  model: claude-haiku-5-5\n---\n\nYou are Ava.\n');
+  await writeFile(path.join(agentsDir, 'rex.md'), '---\nname: Rex\nid: rex\nprovider: anthropic\nmodel: claude-opus-5\n---\n\nYou are Rex.\n');
+  const out = createStreams();
+  assert.equal(await runCli({ argv: ['agents'], streams: out.streams, env: { cwd: home, homeDir: home, processEnv: {} } }), 0);
+  assert.match(out.output.stdout, /Ava\n[\s\S]*?runs on {3}anthropic · claude-opus-5\n {4}front {5}claude-haiku-5-5, for conversation turns\n/);
+  // Only the soul with a front gets the line.
+  assert.equal(out.output.stdout.match(/front {5}/g)?.length, 1);
+});
+
 test('runCli agents resolves model-only soul pins and survives a bad config dir', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   const agentsDir = path.join(home, '.stratus', 'agents');
   await mkdir(agentsDir, { recursive: true });
@@ -471,30 +513,51 @@ test('runCli agents resolves model-only soul pins and survives a bad config dir'
   assert.equal(exitCode, 0);
   // The soul's own model wins over the config's, exactly as a run would resolve it.
   assert.match(output.stdout, /follows your setup — currently anthropic · claude-haiku-4-5/);
-  // The built-in default still shows the config's model.
+  // A soul that pins nothing still shows the config's model.
   assert.match(output.stdout, /currently anthropic · claude-opus-5/);
 
   // A config that exists but cannot be read (here: a directory) degrades to
   // a warning instead of failing the listing.
   const badHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(badHome, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(badHome, '.stratus', 'agents', 'nova.md'), '---\nname: Nova\nid: nova\n---\n\nFast and cheap.\n');
   await mkdir(path.join(badHome, '.stratus', 'config.json'), { recursive: true });
   const bad = createStreams();
   const badExit = await runCli({ argv: ['agents'], streams: bad.streams, env: { cwd, homeDir: badHome, processEnv: {} } });
   assert.equal(badExit, 0);
   assert.match(bad.output.stderr, /Warning: ignoring unreadable config/);
-  assert.match(bad.output.stdout, /Stratus {2}\(default, built-in\)/);
+  assert.match(bad.output.stdout, /\n {2}Nova\n/);
 });
 
-test('runCli agents on a fresh machine shows only the built-in default', async () => {
+test('runCli agents on a fresh machine says there are none yet, and how to make one', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   const { streams, output } = createStreams();
   const exitCode = await runCli({ argv: ['agents'], streams, env: { cwd, homeDir: home, processEnv: {} } });
   assert.equal(exitCode, 0);
-  assert.match(output.stdout, /Stratus {2}\(default, built-in\)/);
-  // Nothing is signed in, so there is nothing to run on yet, and it says so.
-  assert.match(output.stdout, /currently no provider — run `stratus setup`/);
-  assert.match(output.stdout, /create your own with: stratus agent new/);
+  // No agent lives in code, so a fresh machine lists none.
+  assert.doesNotMatch(output.stdout, /Stratus/);
+  assert.match(output.stdout, /No agents yet\. Create your first with stratus setup, or stratus agent new\./);
+});
+
+test('runCli agents points at stratus run only when a default exists', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  // Agents on disk, none the default: `stratus run` would refuse, so the
+  // footer must not suggest it.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'blair.md'), '---\nname: Blair\nid: blair\n---\n\nYou help.\n');
+  const none = createStreams();
+  assert.equal(await runCli({ argv: ['agents'], streams: none.streams, env: { cwd, homeDir: home, processEnv: {} } }), 0);
+  assert.doesNotMatch(none.output.stdout, /Talk to the default/);
+  assert.match(none.output.stdout, /No default agent is set\. Talk to one with stratus run --soul <file>, or pick a default with `stratus setup` → Agent\./);
+
+  // With a default, the footer names it.
+  await addDefaultAgent(home);
+  const withDefault = createStreams();
+  assert.equal(await runCli({ argv: ['agents'], streams: withDefault.streams, env: { cwd, homeDir: home, processEnv: {} } }), 0);
+  assert.match(withDefault.output.stdout, /Talk to the default with stratus run, or to anyone with stratus run --soul <file>\./);
+  assert.doesNotMatch(withDefault.output.stdout, /No default agent is set/);
 });
 
 test('runCli agent new generates a full identity with name and avatar theme', async () => {
@@ -534,9 +597,54 @@ test('runCli prints help text', async () => {
   assert.equal(output.stderr, '');
 });
 
+test('run and chat with no agent exit 1 and say how to make one, before any provider call', async () => {
+  // No agent lives in code to answer a run with no soul.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-run-nobody-'));
+  let called = false;
+  const fetchSpy = (async () => { called = true; return new Response('{}'); }) as typeof fetch;
+  for (const argv of [['run', '--provider', 'demo', 'hello'], ['chat', '--provider', 'demo']]) {
+    const { streams, output } = createStreams();
+    const exitCode = await runCli({
+      argv,
+      streams,
+      env: { homeDir: home, cwd: home, processEnv: { ANTHROPIC_API_KEY: 'sk-test' }, fetch: fetchSpy, stdinStream: Readable.from(['hi\n']) },
+    });
+    assert.equal(exitCode, 1, argv.join(' '));
+    assert.match(output.stderr, /^No agent to run: no soul is set\. Create your first agent with `stratus setup` or `stratus agent new`, or pass --soul <path>\.$/m);
+    assert.doesNotMatch(output.stdout, /Demo provider ready/);
+  }
+  assert.equal(called, false);
+});
+
+test('run and chat with agents but no default name them and how to pick one', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-run-nodefault-'));
+  const agents = path.join(home, '.stratus', 'agents');
+  await mkdir(agents, { recursive: true });
+  await writeFile(path.join(agents, 'blair.md'), '---\nid: blair\nname: Blair\ntools: ["*"]\n---\n\nYou help.\n');
+  for (const argv of [['run', '--provider', 'demo', 'hello'], ['chat', '--provider', 'demo']]) {
+    const { streams, output } = createStreams();
+    const exitCode = await runCli({
+      argv,
+      streams,
+      env: { homeDir: home, cwd: home, processEnv: {}, stdinStream: Readable.from(['hi\n']) },
+    });
+    assert.equal(exitCode, 1, argv.join(' '));
+    assert.ok(
+      output.stderr.includes(`No default agent is set. Pass --soul with one of yours (blair: ${path.join(agents, 'blair.md')}), or pick a default with \`stratus setup\` → Agent.`),
+      output.stderr,
+    );
+    assert.doesNotMatch(output.stdout, /Demo provider ready/);
+  }
+});
+
 test('runCli executes the demo tool loop', async () => {
   const { streams, output } = createStreams();
-  const exitCode = await runCli({ argv: ['run', '--provider', 'demo', '--prompt', 'please use the echo tool'], streams });
+  const home = await agentHome('stratus-run-home-');
+  const exitCode = await runCli({
+    argv: ['run', '--provider', 'demo', '--prompt', 'please use the echo tool'],
+    streams,
+    env: { homeDir: home, processEnv: {} },
+  });
 
   assert.equal(exitCode, 0);
   assert.match(output.stdout, /Starting Stratus Agent local loop with provider=demo/);
@@ -545,6 +653,35 @@ test('runCli executes the demo tool loop', async () => {
   assert.match(output.stdout, /\[tool:demo\.echo\]/);
   assert.match(output.stdout, /"uppercase": "PLEASE USE THE ECHO TOOL"/);
   assert.match(output.stdout, /The demo\.echo tool finished with/);
+  // The tool path's transcript lines, pinned as they read today.
+  assert.ok(
+    output.stdout.includes(
+      '[assistant] Demo provider ready. Prompt received: please use the echo tool\n' +
+        '[assistant] → tool call demo.echo({"text":"please use the echo tool"})\n',
+    ),
+    output.stdout,
+  );
+  assert.equal(output.stderr, '');
+});
+
+test('runCli demo text-only reply keeps its two sentences apart', async () => {
+  const { streams, output } = createStreams();
+  const home = await agentHome('stratus-run-home-');
+  // The Quickstart's first command: the first reply a new user reads.
+  const exitCode = await runCli({
+    argv: ['run', '--provider', 'demo', 'say hello'],
+    streams,
+    env: { homeDir: home, processEnv: {} },
+  });
+
+  assert.equal(exitCode, 0);
+  assert.ok(
+    output.stdout.endsWith(
+      '[assistant] Demo provider ready. Prompt received: say hello\n\n' +
+        'No tool call was needed, so this run stays text-only. Mention “tool” or “echo” to trigger the demo tool.\n',
+    ),
+    output.stdout,
+  );
   assert.equal(output.stderr, '');
 });
 
@@ -1181,9 +1318,11 @@ test('a daemon soul run locally is told the names are right and the process is n
 
 test('runCli denies tool calls when approvals are set to never', async () => {
   const { streams, output } = createStreams();
+  const home = await agentHome('stratus-run-home-');
   const exitCode = await runCli({
     argv: ['run', '--provider', 'demo', '--prompt', 'please use the echo tool', '--approvals', 'never'],
     streams,
+    env: { homeDir: home, processEnv: {} },
   });
 
   assert.equal(exitCode, 0);
@@ -1194,11 +1333,12 @@ test('runCli denies tool calls when approvals are set to never', async () => {
 });
 
 test('runCli prompts for approval in ask mode and honors the answer', async () => {
+  const home = await agentHome('stratus-run-home-');
   const approved = createStreams();
   const approvedExit = await runCli({
     argv: ['run', '--provider', 'demo', '--prompt', 'please use the echo tool', '--approvals', 'ask'],
     streams: approved.streams,
-    env: { approvalInput: Readable.from(['y\n']) },
+    env: { approvalInput: Readable.from(['y\n']), homeDir: home, processEnv: {} },
   });
 
   assert.equal(approvedExit, 0);
@@ -1211,7 +1351,7 @@ test('runCli prompts for approval in ask mode and honors the answer', async () =
   const deniedExit = await runCli({
     argv: ['run', '--provider', 'demo', '--prompt', 'please use the echo tool', '--approvals', 'ask'],
     streams: denied.streams,
-    env: { approvalInput: Readable.from(['n\n']) },
+    env: { approvalInput: Readable.from(['n\n']), homeDir: home, processEnv: {} },
   });
 
   assert.equal(deniedExit, 0);
@@ -1221,10 +1361,11 @@ test('runCli prompts for approval in ask mode and honors the answer', async () =
 
 test('runCli keeps stdout parseable when combining json format with ask approvals', async () => {
   const { streams, output } = createStreams();
+  const home = await agentHome('stratus-run-home-');
   const exitCode = await runCli({
     argv: ['run', '--provider', 'demo', '--prompt', 'please use the echo tool', '--format', 'json', '--approvals', 'ask'],
     streams,
-    env: { approvalInput: Readable.from(['y\n']) },
+    env: { approvalInput: Readable.from(['y\n']), homeDir: home, processEnv: {} },
   });
 
   assert.equal(exitCode, 0);
@@ -1242,9 +1383,11 @@ test('runCli keeps stdout parseable when combining json format with ask approval
 
 test('runCli can render machine-readable json output', async () => {
   const { streams, output } = createStreams();
+  const home = await agentHome('stratus-run-home-');
   const exitCode = await runCli({
     argv: ['run', '--provider', 'demo', '--prompt', 'please use the echo tool', '--format', 'json'],
     streams,
+    env: { homeDir: home, processEnv: {} },
   });
 
   assert.equal(exitCode, 0);
@@ -1266,6 +1409,7 @@ test('resolveRuntimeConfig loads openai settings from renamed env vars', async (
     format: 'text',
     events: true,
   }, {
+    homeDir: tempHome,
     processEnv: {
       OPENAI_API_KEY: 'env-key',
       STRATUS_MODEL: 'gpt-4.1-mini',
@@ -1300,6 +1444,7 @@ test('resolveRuntimeConfig loads openai settings from config file', async () => 
     events: true,
     configPath,
   }, {
+    homeDir: tempHome,
     processEnv: {
       CUSTOM_OPENAI_KEY: 'config-key',
     },
@@ -1324,7 +1469,7 @@ test('runCli executes the real provider path with env config', async () => {
     streams,
     env: {
       homeDir: tempHome,
-      processEnv: {
+      processEnv: { STRATUS_SOUL: tempSoul,
         OPENAI_API_KEY: 'test-key',
       },
       fetch: async (url, init) => {
@@ -1361,11 +1506,11 @@ test('runCli completes a real-provider tool round trip across two turns', async 
   const requestBodies: Array<{ messages: Array<Record<string, unknown>>; tools?: unknown[] }> = [];
 
   const exitCode = await runCli({
-    argv: ['run', '--prompt', 'shout hello', '--provider', 'openai'],
+    argv: ['run', '--prompt', 'what do you remember about hello?', '--provider', 'openai'],
     streams,
     env: {
       homeDir: tempHome,
-      processEnv: {
+      processEnv: { STRATUS_SOUL: tempSoul,
         OPENAI_API_KEY: 'test-key',
       },
       fetch: async (_url, init) => {
@@ -1386,8 +1531,8 @@ test('runCli completes a real-provider tool round trip across two turns', async 
                         id: 'call-1',
                         type: 'function',
                         function: {
-                          name: 'demo_echo',
-                          arguments: JSON.stringify({ text: 'hello' }),
+                          name: 'memory_recall',
+                          arguments: JSON.stringify({ query: 'hello' }),
                         },
                       },
                     ],
@@ -1402,7 +1547,7 @@ test('runCli completes a real-provider tool round trip across two turns', async 
           ok: true,
           status: 200,
           text: async () => JSON.stringify({
-            choices: [{ message: { content: 'The echo tool shouted: HELLO' } }],
+            choices: [{ message: { content: 'Nothing about hello yet.' } }],
           }),
         } as Response;
       },
@@ -1412,21 +1557,21 @@ test('runCli completes a real-provider tool round trip across two turns', async 
   assert.equal(exitCode, 0);
   assert.equal(requestBodies.length, 2);
 
-  const firstTools = requestBodies[0]?.tools as Array<{ function?: { name?: string } }>;
-  assert.equal(firstTools?.[0]?.function?.name, 'demo_echo');
+  const firstTools = (requestBodies[0]?.tools as Array<{ function?: { name?: string } }>).map((tool) => tool.function?.name);
+  assert.ok(firstTools.includes('memory_recall'), firstTools.join(', '));
+  assert.ok(!firstTools.includes('demo_echo'), firstTools.join(', '));
 
   const secondMessages = requestBodies[1]?.messages ?? [];
   const assistantToolCall = secondMessages.find((message) => Array.isArray(message.tool_calls));
   const toolResult = secondMessages.find((message) => message.role === 'tool');
   assert.ok(assistantToolCall, 'second request should replay the assistant tool call');
   const replayedCalls = assistantToolCall?.tool_calls as Array<{ function?: { name?: string } }>;
-  assert.equal(replayedCalls?.[0]?.function?.name, 'demo_echo');
+  assert.equal(replayedCalls?.[0]?.function?.name, 'memory_recall');
   assert.equal(toolResult?.tool_call_id, 'call-1');
-  assert.match(String(toolResult?.content), /HELLO/);
 
-  assert.match(output.stdout, /tool.called demo\.echo/);
-  assert.match(output.stdout, /tool.completed demo\.echo ok=true/);
-  assert.match(output.stdout, /\[assistant\] The echo tool shouted: HELLO/);
+  assert.match(output.stdout, /tool.called memory\.recall/);
+  assert.match(output.stdout, /tool.completed memory\.recall ok=true/);
+  assert.match(output.stdout, /\[assistant\] Nothing about hello yet\./);
   assert.equal(output.stderr, '');
 });
 
@@ -1523,7 +1668,7 @@ test('runCli reports missing prompt errors', async () => {
 
   assert.equal(exitCode, 1);
   assert.match(output.stderr, /A prompt is required/);
-  assert.match(output.stderr, /Usage:/);
+  assert.match(output.stderr, /^Run `stratus run --help` for its usage\.$/m);
 });
 
 test('runCli reports missing api key errors for real providers', async () => {
@@ -1541,7 +1686,12 @@ test('runCli reports missing api key errors for real providers', async () => {
 test('runCli reads stdin from an injected stdin stream', async () => {
   const { streams, output } = createStreams();
   const stdinStream = Readable.from(['inspect this tool\n']);
-  const exitCode = await runCli({ argv: ['run', '--provider', 'demo', '--stdin'], streams, env: { stdinStream } });
+  const home = await agentHome('stratus-run-home-');
+  const exitCode = await runCli({
+    argv: ['run', '--provider', 'demo', '--stdin'],
+    streams,
+    env: { stdinStream, homeDir: home, processEnv: {} },
+  });
 
   assert.equal(exitCode, 0);
   assert.match(output.stdout, /inspect this tool/);
@@ -1549,8 +1699,10 @@ test('runCli reads stdin from an injected stdin stream', async () => {
 });
 
 test('source bin script works with piped stdin', async () => {
+  const home = await agentHome('stratus-run-home-');
   const child = spawn(process.execPath, ['--experimental-strip-types', './src/bin.ts', 'run', '--provider', 'demo', '--stdin'], {
     cwd: packageDir,
+    env: { ...process.env, HOME: home },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
@@ -1683,7 +1835,7 @@ Be warm and concise.
       format: 'text',
       events: true,
       soul: path.join(tempDir, 'missing.md'),
-    }, { cwd: tempDir, processEnv: {} }),
+    }, { cwd: tempDir, homeDir: tempHome, processEnv: {} }),
     /Soul file not found/,
   );
 });
@@ -1769,7 +1921,7 @@ test('runCli executes the anthropic provider path with env config', async () => 
     streams,
     env: {
       homeDir: tempHome,
-      processEnv: {
+      processEnv: { STRATUS_SOUL: tempSoul,
         ANTHROPIC_API_KEY: 'test-key',
       },
       fetch: (async (_url: unknown, init?: { body?: unknown }) => {
@@ -1790,8 +1942,11 @@ test('runCli executes the anthropic provider path with env config', async () => 
 
   assert.equal(exitCode, 0);
   assert.equal(requestBodies[0]?.model, 'claude-opus-5-5');
-  const tools = requestBodies[0]?.tools as Array<{ name?: string }>;
-  assert.equal(tools?.[0]?.name, 'demo_echo');
+  // Tools are offered, and demo.echo is not among them: it is there for
+  // the demo provider, which is the only thing that calls it.
+  const toolNames = (requestBodies[0]?.tools as Array<{ name?: string }>).map((tool) => tool.name);
+  assert.ok(toolNames.includes('memory_recall'), toolNames.join(', '));
+  assert.ok(!toolNames.includes('demo_echo'), toolNames.join(', '));
   assert.match(output.stdout, /Starting Stratus Agent local loop with provider=anthropic model=claude-opus-5-5/);
   assert.match(output.stdout, /\[assistant\] Hello from Claude\./);
   assert.equal(output.stderr, '');
@@ -1831,6 +1986,7 @@ test("resolveRuntimeConfig ignores another provider's config file settings", asy
     events: true,
   }, {
     cwd: tempDir,
+    homeDir: tempHome,
     processEnv: {
       ANTHROPIC_API_KEY: 'anthropic-key',
       CUSTOM_OPENAI_KEY: 'openai-key',
@@ -1862,7 +2018,7 @@ test('parseCommand accepts the chat command with run-style flags', () => {
 });
 
 test('runCli chat holds one session across piped turns', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   const { streams, output } = createStreams();
 
@@ -1887,8 +2043,56 @@ test('runCli chat holds one session across piped turns', async () => {
   assert.doesNotMatch(output.stdout, /\[/);
 });
 
-test('runCli chat routes approval answers through the chat readline', async () => {
+test('run and chat skip a broken project config with one warning and use the trusted one', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  const globalPath = path.join(home, '.stratus', 'config.json');
+  const projectPath = path.join(project, 'stratus.config.json');
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(globalPath, JSON.stringify({ provider: 'demo' }));
+  await addDefaultAgent(home);
+  await writeFile(projectPath, '{ "provider": "demo",, }');
+  const skipLine = /Warning: skipping .*stratus\.config\.json, which can't be used \(.*JSON.*\)\. This run uses .*config\.json instead\./;
+
+  const run = createStreams();
+  assert.equal(await runCli({ argv: ['run', 'hello'], streams: run.streams, env: { cwd: project, homeDir: home, processEnv: {} } }), 0, run.output.stderr);
+  assert.match(run.output.stdout, /Prompt received: hello/);
+  assert.match(run.output.stderr, skipLine);
+  assert.equal(run.output.stderr.match(/Warning: skipping/g)?.length, 1);
+
+  const chat = createStreams();
+  assert.equal(await runCli({
+    argv: ['chat'],
+    streams: chat.streams,
+    env: { cwd: project, homeDir: home, processEnv: {}, stdinStream: Readable.from(['hello\n/exit\n']) },
+  }), 0, chat.output.stderr);
+  assert.match(chat.output.stdout, /Prompt received: hello/);
+  assert.equal(chat.output.stderr.match(/Warning: skipping/g)?.length, 1);
+  assert.match(chat.output.stderr, skipLine);
+
+  // Named by --config or STRATUS_CONFIG, the file is what was asked for,
+  // so the run fails on it instead.
+  for (const [label, argv, processEnv] of [
+    ['--config', ['run', '--config', './stratus.config.json', 'hello'], {}],
+    ['STRATUS_CONFIG', ['run', 'hello'], { STRATUS_CONFIG: './stratus.config.json' }],
+  ] as const) {
+    const named = createStreams();
+    assert.equal(await runCli({ argv: [...argv], streams: named.streams, env: { cwd: project, homeDir: home, processEnv: { ...processEnv } } }), 1, label);
+    assert.match(named.output.stderr, /Could not use config .*stratus\.config\.json/, label);
+    assert.doesNotMatch(named.output.stderr, /Warning: skipping/, label);
+  }
+
+  // With nothing behind it, the run fails for its own reason, and the
+  // skipped file is still named, so nobody goes to setup for the wrong one.
+  await rm(globalPath);
+  const alone = createStreams();
+  assert.equal(await runCli({ argv: ['run', 'hello'], streams: alone.streams, env: { cwd: project, homeDir: home, processEnv: {} } }), 1);
+  assert.match(alone.output.stderr, /Warning: skipping .*This run uses the built-in defaults instead\./);
+  assert.match(alone.output.stderr, /No provider is configured/);
+});
+
+test('runCli chat routes approval answers through the chat readline', async () => {
+  const home = await agentHome('stratus-home-');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   const { streams, output } = createStreams();
 
@@ -1927,7 +2131,7 @@ test('runCli chat routes approval answers through the chat readline', async () =
 });
 
 test('runCli chat resumes the same session so the transcript grows across turns', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   const { streams, output } = createStreams();
   const requestMessages: Array<Array<{ role: string; content: unknown }>> = [];
@@ -1972,7 +2176,7 @@ test('runCli chat resumes the same session so the transcript grows across turns'
 });
 
 test('runCli chat survives a failed turn and keeps the conversation going', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   const { streams, output } = createStreams();
   let calls = 0;
@@ -2025,7 +2229,7 @@ test('runCli persists agent memory across runs through memory.remember', async (
     env: {
       cwd: tempDir,
       homeDir: tempHome,
-      processEnv: { ANTHROPIC_API_KEY: 'test-key' },
+      processEnv: { STRATUS_SOUL: tempSoul, ANTHROPIC_API_KEY: 'test-key' },
       fetch: (async (_url: unknown, init?: { body?: unknown }) => {
         const body = JSON.parse(String(init?.body ?? '{}'));
         sentRequests.push(JSON.stringify(body));
@@ -2068,7 +2272,7 @@ test('runCli persists agent memory across runs through memory.remember', async (
     env: {
       cwd: tempDir,
       homeDir: tempHome,
-      processEnv: { ANTHROPIC_API_KEY: 'test-key' },
+      processEnv: { STRATUS_SOUL: tempSoul, ANTHROPIC_API_KEY: 'test-key' },
       fetch: (async (_url: unknown, init?: { body?: unknown }) => {
         const body = JSON.parse(String(init?.body ?? '{}'));
         sentRequests.push(JSON.stringify(body));
@@ -2090,9 +2294,9 @@ test('runCli persists agent memory across runs through memory.remember', async (
   assert.match(sentRequests.at(-1) ?? '', /The user prefers short answers\./);
 });
 
-test('the built-in Stratus agent recalls memories saved under legacy default agent ids', async () => {
+test('the stratus agent recalls memories saved under legacy default agent ids', async () => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   // Facts remembered before the default agent was renamed to 'stratus'.
   await writeFile(
@@ -2280,7 +2484,7 @@ test('runCli json output never exposes Claude replay state or thinking text', as
     env: {
       cwd: tempDir,
       homeDir: tempHome,
-      processEnv: { ANTHROPIC_API_KEY: 'test-key' },
+      processEnv: { STRATUS_SOUL: tempSoul, ANTHROPIC_API_KEY: 'test-key' },
       fetch: (async () => {
         calls += 1;
         const content = calls === 1
@@ -2326,7 +2530,7 @@ test('setup signs into Claude with a pasted API key, verifies it, and saves cred
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '1\n', '2\n', 'sk-ant-test-key\n', '9\n']),
       fetch: (async (url: any, init?: any) => {
         const headers: Record<string, string> = {};
@@ -2346,7 +2550,8 @@ test('setup signs into Claude with a pasted API key, verifies it, and saves cred
   assert.equal(requests[0]?.headers['x-api-key'], 'sk-ant-test-key');
 
   const config = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8'));
-  assert.deepEqual(config, { provider: 'anthropic', model: 'claude-opus-5-5' });
+  // Setup made the first agent, since there was none, and the default.
+  assert.deepEqual(config, { provider: 'anthropic', model: 'claude-opus-5-5', soul: path.join(home, '.stratus', 'agents', 'stratus.md') });
 
   const credentialsFile = path.join(home, '.stratus', 'credentials.json');
   const credentials = JSON.parse(await readFile(credentialsFile, 'utf8'));
@@ -2370,7 +2575,7 @@ test('setup reads the saved settings back and does not call a run that cannot st
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: { STRATUS_SOUL: missingSoul },
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '1\n', '2\n', 'sk-ant-test-key\n', '9\n']),
       fetch: (async () => new Response('{}', { status: 200 })) as typeof fetch,
     },
@@ -2396,7 +2601,7 @@ test('setup reads the settings back before calling an environment key ready', as
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: { ANTHROPIC_API_KEY: 'env-key', STRATUS_SOUL: missingSoul },
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: () => true,
       setupInput: Readable.from(['9\n']),
     },
@@ -2419,7 +2624,7 @@ test('setup stores a Claude subscription setup token', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '1\n', '1\n', 'sk-ant-oat-123\n', '9\n']),
     },
   });
@@ -2444,7 +2649,7 @@ test('setup refuses a rejected API key and saves nothing', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '1\n', '2\n', 'bad-key\n', '9\n']),
       fetch: (async () => new Response('{}', { status: 401 })) as typeof fetch,
     },
@@ -2467,7 +2672,7 @@ test('setup creates an agent whose soul lives in ~/.stratus/agents', async () =>
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['3\n', '1\n', 'Ava\n', 'Be kind and brief.\n', '9\n']),
     },
   });
@@ -2510,8 +2715,8 @@ test('setup demo path can test run inline before saving', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['1\n', '4\n', '8\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['1\n', '5\n', '8\n', '9\n']),
     },
   });
 
@@ -2521,7 +2726,11 @@ test('setup demo path can test run inline before saving', async () => {
   assert.match(output.stdout, /\[assistant\] Demo provider ready/);
 
   const config = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8'));
-  assert.deepEqual(config, { provider: 'demo' });
+  assert.deepEqual(config, { provider: 'demo', soul: path.join(home, '.stratus', 'agents', 'stratus.md') });
+  // Piped, so the first agent is named Stratus without a question that
+  // would shift a script's answers.
+  assert.match(output.stdout, /Created Stratus, your first agent and the default\./);
+  assert.doesNotMatch(output.stdout, /Name your first agent/);
 });
 
 test('setup test run writes in the language the saved config would run in', async () => {
@@ -2553,7 +2762,7 @@ test('setup test run writes in the language the saved config would run in', asyn
       homeDir: home,
       processEnv: { OPENAI_API_KEY: 'sk-test' },
       fetch: fetchImpl,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['8\n', '9\n']),
     },
   });
@@ -2599,7 +2808,7 @@ test('setup test run carries the soul effort the saved config would run at (Code
       homeDir: home,
       processEnv: { ANTHROPIC_API_KEY: 'test-key' },
       fetch: fetchImpl,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['8\n', '9\n']),
     },
   });
@@ -2619,8 +2828,8 @@ test('setup warns when exported env vars override the saved config', async () =>
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: { STRATUS_PROVIDER: 'openai' },
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['1\n', '4\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['1\n', '5\n', '9\n']),
     },
   });
 
@@ -2642,8 +2851,8 @@ test('setup still reads the settings back when an exported variable is overridde
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: { STRATUS_PROVIDER: 'openai', STRATUS_SOUL: missingSoul },
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['1\n', '4\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['1\n', '5\n', '9\n']),
     },
   });
 
@@ -2684,7 +2893,7 @@ test('setup offers the Slack package its own choices imply, and nothing for the 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Nothing optional is installed on this machine.
       packageResolver: () => false,
       packageInstaller: async (packages: string[]) => {
@@ -2698,10 +2907,14 @@ test('setup offers the Slack package its own choices imply, and nothing for the 
 
   assert.match(output.stdout, /One optional package is not installed/);
   assert.match(output.stdout, /Slack tokens are stored for 1 agent\(s\)/);
-  // The dashboard is offered by `stratus dashboard` when someone runs it
-  // (card 308), never by setup.
+  // The dashboard is offered by `stratus dashboard` when someone runs it,
+  // never by setup.
   assert.doesNotMatch(output.stdout, /control-api|@stratusagent\/dashboard/);
-  assert.deepEqual(installed, [['@stratusagent/channel-slack']]);
+  // At this CLI's own version, as the providers are: the packages ship in
+  // lockstep, so an unpinned install on an older CLI pulls a newer adapter
+  // than the core it loads into.
+  assert.deepEqual(installed, [[`@stratusagent/channel-slack@${CLI_VERSION}`]]);
+  assert.match(output.stdout, new RegExp(`Running: npm install -g @stratusagent/channel-slack@${CLI_VERSION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
 });
 
 test('setup never offers the dashboard, and still points at the command that does', async () => {
@@ -2715,7 +2928,7 @@ test('setup never offers the dashboard, and still points at the command that doe
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Nothing optional is installed on this machine, and no Slack tokens
       // are stored: setup has nothing of its own to offer.
       packageResolver: () => false,
@@ -2752,7 +2965,7 @@ test('a Slack package setup could not install is reported, and setup still saves
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: () => false,
       packageInstaller: async () => ({ ok: false, message: 'npm exited with code 243' }),
       // Save & finish, then accept the one offer.
@@ -2782,7 +2995,9 @@ test('setup exits non-zero when the always-on install it ran failed', async () =
         cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
         homeDir: await mkdtemp(path.join(os.tmpdir(), 'stratus-home-')),
         processEnv: {},
+        serviceSystemdBooted: true,
         serviceRunner,
+        serviceSleep: noServiceWait,
         packageResolver: () => true,
         // Save & finish.
         setupInput: Readable.from(['9\n']),
@@ -2817,7 +3032,7 @@ test('setup skips the offer for packages that are already installed', async () =
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: () => true,
       packageInstaller: async () => {
         throw new Error('nothing was missing, so nothing should have been installed');
@@ -2847,7 +3062,7 @@ test('declining the offer prints the command instead of running it', async () =>
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: () => false,
       packageInstaller: async () => {
         throw new Error('the offer was declined, so npm should not have run');
@@ -2859,7 +3074,38 @@ test('declining the offer prints the command instead of running it', async () =>
 
   assert.match(
     output.stdout,
-    /Skipped\. Install it yourself with: npm install -g @stratusagent\/channel-slack$/m,
+    new RegExp(`Skipped\\. Install it yourself with: npm install -g @stratusagent/channel-slack@${CLI_VERSION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'),
+  );
+});
+
+test('a failed Slack package install names the same pinned command to run by hand', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(
+    path.join(home, '.stratus', 'credentials.json'),
+    JSON.stringify({ channels: { slack: { blair: { appToken: 'xapp-1', botToken: 'xoxb-1' } } } }),
+  );
+
+  const { streams, output } = createStreams();
+  await runCli({
+    argv: ['setup'],
+    streams,
+    env: {
+      cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
+      homeDir: home,
+      processEnv: {},
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      packageResolver: () => false,
+      packageInstaller: async () => ({ ok: false, message: 'EACCES' }),
+      // Save & finish, then "Install it now".
+      setupInput: Readable.from(['9\n', '1\n']),
+    },
+  });
+
+  assert.match(output.stderr, /Could not install: EACCES/);
+  assert.match(
+    output.stderr,
+    new RegExp(`run \`npm install -g @stratusagent/channel-slack@${CLI_VERSION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\` yourself`),
   );
 });
 
@@ -2876,13 +3122,13 @@ test('setup honors STRATUS_CONFIG and --config for the write target', async () =
       cwd: tempDir,
       homeDir: home,
       processEnv: { STRATUS_CONFIG: envConfigPath },
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['9\n']),
     },
   });
   assert.match(viaEnv.output.stdout, /STRATUS_CONFIG is set, so the config will be written to/);
   const envWritten = JSON.parse(await readFile(envConfigPath, 'utf8'));
-  assert.deepEqual(envWritten, { provider: 'anthropic', model: 'claude-opus-5-5' });
+  assert.deepEqual(envWritten, { provider: 'anthropic', model: 'claude-opus-5-5', soul: path.join(home, '.stratus', 'agents', 'stratus.md') });
 
   const viaFlag = createStreams();
   await runCli({
@@ -2892,8 +3138,8 @@ test('setup honors STRATUS_CONFIG and --config for the write target', async () =
       cwd: tempDir,
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['1\n', '4\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['1\n', '5\n', '9\n']),
     },
   });
   assert.match(viaFlag.output.stdout, /stratus run --config \.\/custom\.json "say hello"/);
@@ -2934,7 +3180,7 @@ test('setup carries the blocks it has no menu for through a save', async () => {
       cwd: tempDir,
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['9\n']),
     },
   });
@@ -3020,7 +3266,7 @@ test('setup Models menu picks default and fallback from live available models', 
       homeDir: home,
       processEnv: {},
       fetch: routedFetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from([
         '1\n', '1\n', '2\n', 'sk-ant-key\n',      // Providers → Claude → API key
         '1\n', '2\n', 'https://local.test/v1\n', 'sk-openai-key\n', // Providers → OpenAI → custom base URL → key
@@ -3042,6 +3288,7 @@ test('setup Models menu picks default and fallback from live available models', 
   assert.deepEqual(config, {
     provider: 'anthropic',
     model: 'claude-sonnet-5',
+    soul: path.join(home, '.stratus', 'agents', 'stratus.md'),
     fallbackModel: 'gpt-4.1-mini',
     fallbackProvider: 'openai',
     fallbackBaseUrl: 'https://local.test/v1',
@@ -3118,7 +3365,7 @@ test('runCli fails over to the fallback model when the default model errors', as
     env: {
       cwd: tempDir,
       homeDir: tempHome,
-      processEnv: { ANTHROPIC_API_KEY: 'sk-ant', OPENAI_API_KEY: 'sk-openai' },
+      processEnv: { STRATUS_SOUL: tempSoul, ANTHROPIC_API_KEY: 'sk-ant', OPENAI_API_KEY: 'sk-openai' },
       fetch: (async (url: any) => {
         if (String(url).includes('api.anthropic.com')) {
           return new Response(JSON.stringify({ error: { type: 'authentication_error', message: 'bad key' } }), { status: 401 });
@@ -3154,7 +3401,7 @@ test('switching the default provider clears settings chosen for the old one', as
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '1\n', '2\n', 'sk-ant-key\n', '9\n']),
       fetch: (async () => new Response('{}', { status: 200 })) as typeof fetch,
     },
@@ -3190,7 +3437,7 @@ test('creating an agent never claims an id another soul already declares', async
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['3\n', '1\n', 'Ava\n', 'Be kind and brief.\n', '9\n']),
     },
   });
@@ -3233,7 +3480,7 @@ test('creating an agent never claims the configured soul\'s id', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['3\n', '1\n', 'Ava\n', 'Be kind and brief.\n', '9\n']),
     },
   });
@@ -3272,7 +3519,7 @@ test('a broken configured soul does not discard the roster\'s claims', async () 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['3\n', '1\n', 'Ava\n', 'Be kind and brief.\n', '9\n']),
     },
   });
@@ -3285,7 +3532,7 @@ test('a broken configured soul does not discard the roster\'s claims', async () 
   await loadRosterSouls({ homeDir: home });
 });
 
-test('creating an agent never claims the reserved built-in id', async () => {
+test('creating an agent named Stratus gets the id stratus, now that none is held back', async () => {
   const { loadRosterSouls } = await import('@stratusagent/state');
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
 
@@ -3297,18 +3544,15 @@ test('creating an agent never claims the reserved built-in id', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['3\n', '1\n', 'Stratus\n', 'Be kind and brief.\n', '9\n']),
     },
   });
 
   assert.equal(exitCode, 0);
-  // A soul claiming `stratus` is skipped at load, so writing one would
-  // create an agent that silently never appears on the roster.
-  const written = await readdir(path.join(home, '.stratus', 'agents'));
-  assert.deepEqual(written.map((file) => file.replace(/\.md$/, '')).filter((id) => id === 'stratus'), []);
   const roster = await loadRosterSouls({ homeDir: home });
-  assert.equal(roster.length, 1, `roster was ${JSON.stringify(roster.map((entry) => entry.soul.agent.id))}`);
+  assert.deepEqual(roster.map((entry) => entry.soul.agent.id), ['stratus']);
+  assert.equal(roster[0]?.soul.agent.instructions, 'Be kind and brief.');
 });
 
 test('switching provider warns when the default soul pins another provider', async () => {
@@ -3335,8 +3579,8 @@ Be warm.
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['1\n', '4\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['1\n', '5\n', '9\n']),
     },
   });
 
@@ -3354,7 +3598,7 @@ test('setup saves a key when the endpoint has no /models to verify against', asy
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '2\n', 'https://local.test/v1\n', 'sk-local\n', '9\n']),
       fetch: (async () => new Response('not found', { status: 404 })) as typeof fetch,
     },
@@ -3388,7 +3632,7 @@ test('the inline test run uses the same env-over-stored key precedence as real r
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: { ANTHROPIC_API_KEY: 'env-key' },
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['8\n', '9\n']),
       fetch: (async (_url: any, init?: any) => {
         const headers: Record<string, string> = {};
@@ -3431,7 +3675,7 @@ test('a typed model id resolves to the provider that lists it', async () => {
         }
         return new Response(JSON.stringify({ data: [{ id: 'gpt-4.1-mini' }] }), { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from([
         '1\n', '1\n', '2\n', 'sk-ant-key\n',
         '1\n', '2\n', '\n', 'sk-openai-key\n',
@@ -3535,7 +3779,7 @@ Be warm.
       fetch: (async () => new Response(JSON.stringify({
         data: [{ id: 'claude-opus-5' }, { id: 'claude-sonnet-5' }],
       }), { status: 200 })) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['2\n', '1\n', '2\n', '9\n']),
     },
   });
@@ -3574,7 +3818,7 @@ test('model discovery uses the same credential a real run would use', async () =
         }
         return new Response(JSON.stringify({ data: [{ id: 'claude-opus-5' }] }), { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['2\n', '1\n', '1\n', '9\n']),
     },
   });
@@ -3653,7 +3897,7 @@ test('a secondary openai sign-in keeps its endpoint with the credential', async 
         }
         return new Response(JSON.stringify({ data: [{ id: 'local-llama' }] }), { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from([
         '1\n', '1\n', '2\n', 'sk-ant-key\n',
         '1\n', '2\n', 'https://local.test/v1\n', 'sk-local\n',
@@ -3753,13 +3997,51 @@ test('signing into a second provider keeps a STRATUS_API_KEY-powered default', a
       // into openai must not steal the default.
       processEnv: { STRATUS_API_KEY: 'generic-key' },
       fetch: (async () => new Response('{}', { status: 200 })) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '2\n', '\n', 'sk-openai\n', '9\n']),
     },
   });
 
   const config = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8'));
   assert.equal(config.provider, 'anthropic');
+});
+
+test('signing into a second provider keeps a chatgpt default that has a sign-in, and replaces one that has none', async () => {
+  const run = async (signedIn: boolean): Promise<string> => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+    await mkdir(path.join(home, '.stratus'), { recursive: true });
+    await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'chatgpt' }));
+    if (signedIn) {
+      await writeFile(path.join(home, '.stratus', 'chatgpt-sign-in.json'), JSON.stringify({
+        hostId: 'urn:uuid:host-1',
+        session: {
+          clientId: 'oaiapp_issued123',
+          subject: 'user-sub-1',
+          accessToken: 'access-1',
+          refreshToken: 'refresh-1',
+          expiresAt: Date.now() + 3_600_000,
+          scopes: ['openid', 'chatgpt.tokens.use.direct'],
+          savedAt: Date.now(),
+        },
+      }));
+    }
+    const { streams } = createStreams();
+    await runCli({
+      argv: ['setup'],
+      streams,
+      env: {
+        cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
+        homeDir: home,
+        processEnv: {},
+        fetch: (async () => new Response('{}', { status: 200 })) as typeof fetch,
+        serviceRunner: stubServiceRunner,
+        setupInput: Readable.from(['1\n', '2\n', '\n', 'sk-openai\n', '9\n']),
+      },
+    });
+    return JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8')).provider;
+  };
+  assert.equal(await run(true), 'chatgpt');
+  assert.equal(await run(false), 'openai');
 });
 
 test('the inline test run fails over on the configured fallback', async () => {
@@ -3792,7 +4074,7 @@ test('the inline test run fails over on the configured fallback', async () => {
           choices: [{ message: { content: 'Fallback says hello.' } }],
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['8\n', '9\n']),
     },
   });
@@ -3802,6 +4084,62 @@ test('the inline test run fails over on the configured fallback', async () => {
   assert.match(output.stderr, /falling back to gpt-4\.1-mini/);
   assert.match(output.stdout, /\[assistant\] Fallback says hello\./);
   assert.doesNotMatch(output.stdout, /Test run failed/);
+});
+
+test('the inline test run runs a chatgpt config on its sign-in, and refuses one with a base URL as a run would', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'chatgpt', model: 'gpt-5.4' }));
+  await writeFile(path.join(home, '.stratus', 'chatgpt-sign-in.json'), JSON.stringify({
+    hostId: 'urn:uuid:host-1',
+    session: {
+      clientId: 'oaiapp_issued123',
+      subject: 'user-sub-1',
+      accessToken: 'access-1',
+      refreshToken: 'refresh-1',
+      expiresAt: Date.now() + 3_600_000,
+      scopes: ['openid', 'chatgpt.tokens.use.direct'],
+      savedAt: Date.now(),
+    },
+  }));
+  const testRun = async (processEnv: NodeJS.ProcessEnv) => {
+    const sent: Array<{ url: string; authorization: string | null }> = [];
+    const { streams, output } = createStreams();
+    await runCli({
+      argv: ['setup'],
+      streams,
+      env: {
+        cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
+        homeDir: home,
+        processEnv,
+        fetch: (async (url: any, init?: RequestInit) => {
+          sent.push({ url: String(url), authorization: new Headers(init?.headers).get('authorization') });
+          const event = {
+            type: 'response.completed',
+            response: {
+              id: 'resp_1',
+              status: 'completed',
+              model: 'gpt-5.4',
+              output: [{ id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'ChatGPT says hello.' }] }],
+              usage: { input_tokens: 1, output_tokens: 1 },
+            },
+          };
+          return new Response(`event: response.completed\ndata: ${JSON.stringify(event)}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }) as typeof fetch,
+        serviceRunner: stubServiceRunner,
+        setupInput: Readable.from(['8\n', '9\n']),
+      },
+    });
+    return { sent, output };
+  };
+
+  const signedIn = await testRun({});
+  assert.match(signedIn.output.stdout, /\[assistant\] ChatGPT says hello\./);
+  assert.deepEqual(signedIn.sent, [{ url: 'https://api.openai.com/v1/responses', authorization: 'Bearer access-1' }]);
+
+  const redirected = await testRun({ STRATUS_BASE_URL: 'https://proxy.local/v1' });
+  assert.match(redirected.output.stdout, /provider=chatgpt does not use a custom base URL, so a run with https:\/\/proxy\.local\/v1 is refused/);
+  assert.deepEqual(redirected.sent, []);
 });
 
 test('setup warns when a project config shadows the global file it wrote', async () => {
@@ -3817,8 +4155,8 @@ test('setup warns when a project config shadows the global file it wrote', async
       cwd: project,
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['1\n', '4\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['1\n', '5\n', '9\n']),
     },
   });
 
@@ -3864,7 +4202,7 @@ test('model discovery keeps a bound stored key on its own endpoint', async () =>
         });
         return new Response(JSON.stringify({ data: [{ id: 'local-llama' }] }), { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['2\n', '1\n', '1\n', '9\n']),
     },
   });
@@ -3904,7 +4242,7 @@ test('discovery never sends the generic STRATUS_API_KEY to a secondary provider'
         byHost.openai = headers.authorization;
         return new Response(JSON.stringify({ data: [{ id: 'gpt-4.1-mini' }] }), { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['2\n', '1\n', '1\n', '9\n']),
     },
   });
@@ -3989,7 +4327,7 @@ test('anthropic discovery, fallback, and save all honor a configured endpoint', 
         listUrls.push(String(url));
         return new Response(JSON.stringify({ data: [{ id: 'claude-opus-5' }] }), { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['2\n', '1\n', '1\n', '9\n']),
     },
   });
@@ -4036,7 +4374,7 @@ test('the model picker hides non-chat models and leads with chat ones', async ()
         ],
       }), { status: 200 })) as typeof fetch,
       // Accept the advertised default (empty answer picks entry #1).
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['2\n', '1\n', '\n', '9\n']),
     },
   });
@@ -4081,7 +4419,7 @@ test('the inline test run keeps a bound stored key on its own endpoint', async (
         }
         return new Response(JSON.stringify({ data: [] }), { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['8\n', '9\n']),
     },
   });
@@ -4112,7 +4450,7 @@ test('anthropic keys bind to the endpoint they were verified against', async () 
         verifyUrls.push(String(url));
         return new Response('{}', { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '1\n', '2\n', 'sk-proxy\n', '9\n']),
     },
   });
@@ -4142,6 +4480,35 @@ test('anthropic keys bind to the endpoint they were verified against', async () 
   assert.equal(runtime.provider === 'openai' && runtime.fallback?.baseUrl, 'https://ant-proxy.test');
 });
 
+test('an anthropic key verified against the official endpoint with trailing slashes stays unbound', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
+    provider: 'anthropic',
+    model: 'claude-opus-5',
+    baseUrl: 'https://api.anthropic.com///',
+  }));
+
+  const { streams } = createStreams();
+  await runCli({
+    argv: ['setup'],
+    streams,
+    env: {
+      cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
+      homeDir: home,
+      processEnv: {},
+      fetch: (async () => new Response('{}', { status: 200 })) as typeof fetch,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['1\n', '1\n', '2\n', 'sk-official\n', '9\n']),
+    },
+  });
+
+  // Trailing slashes still name the official endpoint, so the key is
+  // stored unbound, the same as one set up with no baseUrl.
+  const credentials = JSON.parse(await readFile(path.join(home, '.stratus', 'credentials.json'), 'utf8'));
+  assert.deepEqual(credentials.anthropic, { type: 'api_key', value: 'sk-official' });
+});
+
 test('the inline test run honors the STRATUS_API_KEY_ENV selector', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });
@@ -4162,7 +4529,7 @@ test('the inline test run honors the STRATUS_API_KEY_ENV selector', async () => 
       // The selector redirects the effective key to MY_KEY, exactly as a
       // real run would resolve it.
       processEnv: { STRATUS_API_KEY_ENV: 'MY_KEY', MY_KEY: 'selector-key' },
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['8\n', '9\n']),
       fetch: (async (_url: any, init?: any) => {
         const headers: Record<string, string> = {};
@@ -4211,7 +4578,7 @@ test('a rejected replacement sign-in leaves the previous endpoint untouched', as
       processEnv: {},
       // The replacement key for the new endpoint is rejected.
       fetch: (async () => new Response('{}', { status: 401 })) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['1\n', '2\n', 'https://new.test/v1\n', 'bad-key\n', '9\n']),
     },
   });
@@ -4252,7 +4619,7 @@ test('discovery honors a secondary anthropic credential bound endpoint', async (
         }
         return new Response(JSON.stringify({ data: [{ id: 'gpt-4.1-mini' }] }), { status: 200 });
       }) as typeof fetch,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['2\n', '1\n', '1\n', '9\n']),
     },
   });
@@ -4261,7 +4628,7 @@ test('discovery honors a secondary anthropic credential bound endpoint', async (
 });
 
 test('legacy per-directory memories migrate into the agent\'s own store on first run', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   const projectDir = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   // Memories written by a pre-0.2.1 install, in the old per-directory spot.
   await mkdir(path.join(projectDir, '.stratus'), { recursive: true });
@@ -4310,7 +4677,7 @@ test('legacy per-directory memories migrate into the agent\'s own store on first
 });
 
 test('an interrupted memory migration finishes without duplicating facts', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   const projectDir = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
   const entry = {
     id: 'demo-agent:memory:crash-1',
@@ -4373,7 +4740,7 @@ test('serve moves a soul left in ~/.stratus/agents into the visible agents folde
   assert.equal(code, 0, output.stderr);
   assert.match(output.stdout, /agents folder: moved 1 soul\(s\) and 0 workspace\(s\) into .*Agents/);
   assert.equal(await readlink(hidden), path.join(serveHome, 'Agents', 'ava', 'soul.md'));
-  assert.match(output.stdout, /stratusd ready — 2 agent\(s\)/);
+  assert.match(output.stdout, /stratusd ready — 1 agent\(s\)/);
 });
 
 test('runCli serve starts the gateway, prints a ready line, and drains on shutdown', async () => {
@@ -4394,7 +4761,9 @@ test('runCli serve starts the gateway, prints a ready line, and drains on shutdo
   });
 
   assert.equal(code, 0);
-  assert.match(output.stdout, /stratusd ready — \d+ agent\(s\)/);
+  // A fresh home has no agents, and the ready line says so rather than
+  // listing nobody.
+  assert.match(output.stdout, /stratusd ready — no agents yet/);
   assert.match(output.stdout, /draining in-flight turns/);
   assert.match(output.stdout, /stratusd stopped/);
 });
@@ -4451,6 +4820,7 @@ test('serve names the agents no channel can ask for', async () => {
     path.join(serveHome, '.stratus', 'config.json'),
     JSON.stringify({ approvals: { mode: 'remote' } }),
   );
+  await addDefaultAgent(serveHome);
   const { streams, output } = createStreams();
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 150);
@@ -4591,9 +4961,9 @@ test('setup re-asks for a malformed member ID and warns when nobody is listed', 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Channels → Ava → tokens → a display name (refused) → Enter (skip) → Back → Save & finish
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', 'dylan\n', '\n', '3\n', '9\n']),
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', 'dylan\n', '\n', '2\n', '9\n']),
       fetch: slackOkFetch,
     },
   });
@@ -4621,8 +4991,8 @@ test('setup treats a separators-only answer as no answer, and names the agent\'s
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', ', ,\n', '3\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', ', ,\n', '2\n', '9\n']),
       fetch: slackOkFetch,
     },
   });
@@ -4649,10 +5019,10 @@ test('setup leaves an existing principals list alone when connecting another age
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // No agent on Slack confirms which workspace U0OPS is in, so Ava is
       // asked (Codex P2 4310305742); Enter keeps the inherited list.
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', '\n', '3\n', '9\n']),
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', '\n', '2\n', '9\n']),
       fetch: slackOkFetch,
     },
   });
@@ -4689,8 +5059,8 @@ const connectAvaBesideBea = async (beaTeam: string, answers: string[]) => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', ...answers, '3\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', ...answers, '2\n', '9\n']),
       fetch: slackTeamsFetch(beaTeam),
     },
   });
@@ -4726,8 +5096,8 @@ test('setup keeps a first list to the agent when another Slack agent is in a dif
         cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
         homeDir: home,
         processEnv: {},
-        serviceRunner: stubServiceRunner,
-        setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', 'U0AVA\n', '3\n', '9\n']),
+        serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+        setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', 'U0AVA\n', '2\n', '9\n']),
         fetch: slackTeamsFetch(beaTeam),
       },
     }), 0);
@@ -4761,9 +5131,9 @@ const reconnectAva = async (oldTeam: string, answers: string[]) => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Channels → Ava → Replace the tokens → new tokens → answers → Back → Save & finish
-      setupInput: Readable.from(['5\n', '2\n', '1\n', 'xapp-t\n', 'xoxb-t\n', ...answers, '3\n', '9\n']),
+      setupInput: Readable.from(['5\n', '1\n', '1\n', 'xapp-t\n', 'xoxb-t\n', ...answers, '2\n', '9\n']),
       fetch: fetchImpl,
     },
   }), 0);
@@ -4905,7 +5275,7 @@ test('setup asks for nobody when the agent already admits anyone', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', '3\n', '9\n']),
       fetch: slackOkFetch,
     },
@@ -4934,10 +5304,10 @@ test('setup connects an agent to Slack without touching any file by hand', async
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      // Channels → Ava (2; the built-in Stratus agent is 1) → paste both
-      // tokens → Back → Save & finish
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-tok\n', 'xoxb-tok\n', 'U0DYLAN\n', '3\n', '9\n']),
+      // Channels → Ava (1, the only agent) → paste both tokens → Back →
+      // Save & finish
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-tok\n', 'xoxb-tok\n', 'U0DYLAN\n', '2\n', '9\n']),
       fetch: (async (url: any, init?: any) => {
         slackCalls.push({
           url: String(url),
@@ -4998,9 +5368,9 @@ test('setup keeps a later agent\'s Slack list to that agent when another agent h
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      // Channels → Bea (3) → paste both tokens → member ID → Back → Save & finish
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '3\n', 'xapp-tok\n', 'xoxb-tok\n', 'U0BEA\n', '4\n', '9\n']),
+      // Channels → Bea (2) → paste both tokens → member ID → Back → Save & finish
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '2\n', 'xapp-tok\n', 'xoxb-tok\n', 'U0BEA\n', '3\n', '9\n']),
       fetch: (async (url: any) => {
         if (String(url).endsWith('/auth.test')) {
           return new Response(JSON.stringify({ ok: true, user_id: 'B456', team: 'Acme', team_id: 'T1' }), { status: 200 });
@@ -5030,8 +5400,8 @@ test('setup refuses to store Slack tokens the API rejects', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-tok\n', 'xoxb-bad\n', '3\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-tok\n', 'xoxb-bad\n', '2\n', '9\n']),
       // Slack answers 200 with ok:false for a bad token.
       fetch: (async () => new Response(JSON.stringify({ ok: false, error: 'invalid_auth' }), { status: 200 })) as typeof fetch,
     },
@@ -5058,8 +5428,8 @@ test('setup rejects malformed Slack tokens before calling the API', async () => 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '2\n', 'xoxb-wrong-kind\n', '3\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '1\n', 'xoxb-wrong-kind\n', '2\n', '9\n']),
       fetch: (async () => { called += 1; return new Response('{}', { status: 200 }); }) as typeof fetch,
     },
   });
@@ -5091,8 +5461,8 @@ test('setup disconnects an agent from Slack', async () => {
       homeDir: home,
       processEnv: {},
       // Channels → Ava (connected) → Disconnect → Back → Save & finish
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '2\n', '2\n', '3\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '1\n', '2\n', '2\n', '9\n']),
     },
   });
 
@@ -5109,8 +5479,9 @@ test('setup shows a plugin channel bound by config or by secrets, and stores its
   const agentsDir = path.join(home, '.stratus', 'agents');
   await mkdir(agentsDir, { recursive: true });
   await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
+  await writeFile(path.join(agentsDir, 'bea.md'), '---\nname: Bea\n---\n\nYou are Bea.\n');
   // Ava is bound by the plugin's own config, with no secret — the shape a
-  // channel that needs none takes. The built-in agent is not bound at all.
+  // channel that needs none takes. Bea is not bound at all.
   await writeFile(
     path.join(home, '.stratus', 'config.json'),
     `${JSON.stringify({ plugins: { 'stratus-plugin-fixture-channel': { agents: { ava: {} } } } })}\n`,
@@ -5128,10 +5499,10 @@ test('setup shows a plugin channel bound by config or by secrets, and stores its
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      // Channels → fixture → Stratus → Store secrets → "token" → value →
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      // Channels → fixture → Bea → Store secrets → "token" → value →
       // Back → Back → Save & finish
-      setupInput: Readable.from(['5\n', '2\n', '1\n', '1\n', 'token\n', 'fixture-token-1\n', '3\n', '3\n', '9\n']),
+      setupInput: Readable.from(['5\n', '2\n', '2\n', '1\n', 'token\n', 'fixture-token-1\n', '3\n', '3\n', '9\n']),
     },
   });
 
@@ -5139,14 +5510,14 @@ test('setup shows a plugin channel bound by config or by secrets, and stores its
   assert.match(output.stdout, /Channels\s+Slack: 1 agent connected; also fixture/);
   assert.match(output.stdout, /fixture\s+from stratus-plugin-fixture-channel/);
   assert.match(output.stdout, /Ava \(ava\)\s+✓ in its plugin config/);
-  assert.match(output.stdout, /Stratus \(stratus\)\s+— not connected/);
-  assert.match(output.stdout, /Stratus \(stratus\)\s+✓ secrets: token/);
+  assert.match(output.stdout, /Bea \(bea\)\s+— not connected/);
+  assert.match(output.stdout, /Bea \(bea\)\s+✓ secrets: token/);
   assert.ok(!output.stdout.includes('fixture-token-1'), 'setup printed a secret');
 
   const credentials = JSON.parse(await readFile(path.join(home, '.stratus', 'credentials.json'), 'utf8'));
   assert.deepEqual(credentials.channels, {
     slack: { ava: { appToken: 'xapp-keep', botToken: 'xoxb-keep' } },
-    fixture: { stratus: { token: 'fixture-token-1' } },
+    fixture: { bea: { token: 'fixture-token-1' } },
   });
 });
 
@@ -5173,7 +5544,7 @@ test('setup ends with the serve line for plugin channel secrets it leaves stored
         processEnv: {},
         servicePlatform: 'linux',
         serviceSystemdBooted: false,
-        serviceRunner: stubServiceRunner,
+        serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
         setupInput: Readable.from(input.map((line) => `${line}\n`)),
       },
     });
@@ -5220,7 +5591,7 @@ test('setup counts an agent bound by any plugin carrying the channel kind, not o
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Channels → fixture → Back → Back → Save & finish
       setupInput: Readable.from(['5\n', '2\n', '3\n', '3\n', '9\n']),
     },
@@ -5242,7 +5613,7 @@ test('setup with no channel plugin opens Slack\'s channel menu directly, as it a
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Channels → Back → Save & finish
       setupInput: Readable.from(['5\n', '2\n', '9\n']),
     },
@@ -5283,7 +5654,7 @@ test('the Channels menu offers a default soul that lives outside the roster', as
       homeDir: home,
       processEnv: {},
       // Channels → Nova → tokens → Back → Save & finish
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', '\n', '3\n', '9\n']),
       fetch: (async (url: any) => new Response(JSON.stringify(
         String(url).endsWith('/auth.test')
@@ -5321,7 +5692,7 @@ test('a configured soul outranks a same-id roster file in the Channels menu', as
       cwd: project,
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '3\n', '9\n']),
     },
   });
@@ -5346,8 +5717,9 @@ test('setup suggests serve with the same --config it was run with', async () => 
       cwd: project,
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', '\n', '3\n', '9\n']),
+      serviceSystemdBooted: true,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', '\n', '2\n', '9\n']),
       fetch: (async (url: any) => new Response(JSON.stringify(
         String(url).endsWith('/auth.test')
           ? { ok: true, user_id: 'B1', team: 'Acme', team_id: 'T1' }
@@ -5380,9 +5752,9 @@ test('setup ends by saying how to bring Slack online when nothing will run strat
       cwd: project,
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Channels → Ava → tokens → no member ID → Back → Always on → "Do not run it for me" → Save.
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', '\n', '3\n', '7\n', '3\n', '9\n']),
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', '\n', '2\n', '7\n', '3\n', '9\n']),
       fetch: (async (url: any) => new Response(JSON.stringify(
         String(url).endsWith('/auth.test')
           ? { ok: true, user_id: 'B1', team: 'Acme', team_id: 'T1' }
@@ -5419,9 +5791,9 @@ test('setup on Linux without systemd ends by saying how to bring Slack online', 
       processEnv: {},
       servicePlatform: 'linux',
       serviceSystemdBooted: false,
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Channels → Ava → tokens → no member ID → Back → Save.
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', '\n', '3\n', '9\n']),
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', '\n', '2\n', '9\n']),
       fetch: (async (url: any) => new Response(JSON.stringify(
         String(url).endsWith('/auth.test')
           ? { ok: true, user_id: 'B1', team: 'Acme', team_id: 'T1' }
@@ -5451,8 +5823,8 @@ test('setup reloads a running daemon once the channel secrets are written, and s
       cwd: project,
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
-      setupInput: Readable.from(['5\n', '2\n', 'xapp-t\n', 'xoxb-t\n', '\n', '3\n', '9\n']),
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', '\n', '2\n', '9\n']),
       fetch: (async (url: any) => {
         if (String(url).endsWith('/api/v1/roster/reload')) {
           // Asked only once the tokens are on disk, so the reload can read them.
@@ -5492,7 +5864,7 @@ test('the Channels menu refuses a roster with a duplicate id instead of picking 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '3\n', '9\n']),
     },
   });
@@ -5527,7 +5899,7 @@ test('the Channels menu follows STRATUS_SOUL over the configured soul', async ()
       homeDir: home,
       // `stratus serve` would resolve this soul, not the configured one.
       processEnv: { STRATUS_SOUL: overridden },
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '3\n', '9\n']),
     },
   });
@@ -5655,7 +6027,7 @@ test('doctor reports the resolved provider and where it came from', async () => 
 // part a reading of the files cannot see.
 const doctorAgainstDaemon = async (
   daemon: 'none' | 'unreachable' | ((configPath: string, configSha: string) => Record<string, unknown>),
-  options: { gatewayInfo?: string; processEnv?: Record<string, string> } = {},
+  options: { gatewayInfo?: string; processEnv?: Record<string, string>; argv?: string[] } = {},
 ) => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
@@ -5683,7 +6055,7 @@ const doctorAgainstDaemon = async (
   }) as typeof fetch;
   const { streams, output } = createStreams();
   const exitCode = await runCli({
-    argv: ['doctor'],
+    argv: options.argv ?? ['doctor'],
     streams,
     env: { cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')), homeDir: home, processEnv: options.processEnv ?? {}, fetch: fetchImpl },
   });
@@ -5723,11 +6095,59 @@ test('doctor with a daemon that started clean on the config on disk finds no pro
   assert.match(output.stdout, /No problems found\./);
 });
 
-test('doctor with no daemon found says so without claiming it is stopped, and does not call it a problem', async () => {
+test('doctor lists each agent the running daemon serves, with the provider and model it reports', async () => {
+  // Under serve a soul's provider pin outranks STRATUS_PROVIDER, so the top
+  // section (what `stratus run` here would use) can differ from what the
+  // daemon's agents run on. Only the daemon can say.
+  const agents = [
+    { id: 'ava', name: 'Ava', default: true, builtIn: false, runsOn: { provider: 'anthropic', model: 'claude-opus-5' } },
+    { id: 'bo', name: 'Bo', default: false, builtIn: false, runsOn: { provider: 'openai', model: 'gpt-5' } },
+    { id: 'dee', name: 'Dee', default: false, builtIn: false, runsOn: { provider: 'demo' } },
+    { id: 'cy', name: 'Cy', default: false, builtIn: false },
+  ];
+  const { exitCode, output } = await doctorAgainstDaemon((configPath, sha256) => ({
+    agents,
+    startup: { warnings: [], configs: [{ path: configPath, sha256 }] },
+  }));
+  assert.equal(exitCode, 0, output.stdout);
+  const daemonSection = output.stdout.slice(output.stdout.indexOf('\nDaemon\n'));
+  assert.match(daemonSection, /^ {2}agents {4}Ava \(ava, default\) on anthropic · claude-opus-5$/m);
+  assert.match(daemonSection, /^ {12}Bo \(bo\) on openai · gpt-5$/m);
+  assert.match(daemonSection, /^ {12}Dee \(dee\) on demo \(offline\)$/m);
+  assert.match(daemonSection, /^ {12}Cy \(cy\): the daemon did not say which provider$/m);
+
+  const json = await doctorAgainstDaemon((configPath, sha256) => ({
+    agents,
+    startup: { warnings: [], configs: [{ path: configPath, sha256 }] },
+  }), { argv: ['doctor', '--format', 'json'] });
+  const report = JSON.parse(json.output.stdout) as { daemon: { agents?: unknown } };
+  assert.deepEqual(report.daemon.agents, [
+    { id: 'ava', name: 'Ava', default: true, provider: 'anthropic', model: 'claude-opus-5' },
+    { id: 'bo', name: 'Bo', default: false, provider: 'openai', model: 'gpt-5' },
+    { id: 'dee', name: 'Dee', default: false, provider: 'demo' },
+    { id: 'cy', name: 'Cy', default: false },
+  ]);
+});
+
+test('doctor says a running daemon serves no agents, and prints no agents line for one that does not report them', async () => {
+  const none = await doctorAgainstDaemon((configPath, sha256) => ({
+    agents: [],
+    startup: { warnings: [], configs: [{ path: configPath, sha256 }] },
+  }));
+  assert.match(none.output.stdout.slice(none.output.stdout.indexOf('\nDaemon\n')), /^ {2}agents {4}none$/m);
+  // A daemon from before /health listed its agents.
+  const old = await doctorAgainstDaemon((configPath, sha256) => ({
+    startup: { warnings: [], configs: [{ path: configPath, sha256 }] },
+  }));
+  assert.doesNotMatch(old.output.stdout.slice(old.output.stdout.indexOf('\nDaemon\n')), /^ {2}agents /m);
+});
+
+test('doctor with no daemon running says so, and does not call it a problem', async () => {
   const { exitCode, output, calls } = await doctorAgainstDaemon('none');
   assert.equal(exitCode, 0, output.stdout);
   assert.deepEqual(calls, []);
-  assert.match(output.stdout, /daemon {4}none found \(no control API published\)/);
+  // Nothing holds the home lock, so none is running (see daemon-without-api.test.ts for one that is).
+  assert.match(output.stdout, /daemon {4}none running/);
   assert.match(output.stdout, /No problems found\./);
 });
 
@@ -5831,11 +6251,120 @@ test('doctor against a real daemon: what it warned at start stays a problem afte
   }
 });
 
+/**
+ * A daemon started before anyone made an agent: what `doctor` says while
+ * there is still none, what it says once one exists on disk but the daemon
+ * has not loaded it (making an agent does not reload a running daemon), and
+ * that the line goes once the daemon serves one.
+ */
+test('doctor against a daemon that started with no agents names the fix, and drops it once the daemon serves one', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-doctor-noagents-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({}), { mode: 0o600 });
+  const controller = new AbortController();
+  const served = createStreams();
+  const serving = runCli({
+    argv: ['serve', '--no-events', '--api-port', '0'],
+    streams: served.streams,
+    env: { homeDir: home, cwd: home, processEnv: {}, shutdownSignal: controller.signal },
+  });
+  try {
+    for (let tries = 0; ; tries += 1) {
+      try {
+        await readFile(path.join(home, '.stratus', 'gateway.json'), 'utf8');
+        break;
+      } catch {
+        if (tries > 100) throw new Error(`daemon never published gateway.json: ${served.output.stdout}${served.output.stderr}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    assert.match(served.output.stderr, /no agents yet/);
+    const before = createStreams();
+    const beforeCode = await runCli({ argv: ['doctor'], streams: before.streams, env: { homeDir: home, cwd: home, processEnv: {} } });
+    assert.equal(beforeCode, 1, before.output.stdout);
+    assert.match(before.output.stdout, /No agents yet, so the running daemon fails every turn it is handed\. Create one with `stratus setup` or `stratus agent new`\./);
+    assert.doesNotMatch(before.output.stdout, /warned at start: no agents yet/);
+
+    await addDefaultAgent(home);
+    const unloaded = createStreams();
+    const unloadedCode = await runCli({ argv: ['doctor'], streams: unloaded.streams, env: { homeDir: home, cwd: home, processEnv: {} } });
+    assert.equal(unloadedCode, 1, unloaded.output.stdout);
+    assert.match(unloaded.output.stdout, /The running daemon started with no agents and has not loaded any since\. Run `stratus restart` so it serves the ones you made\./);
+    assert.doesNotMatch(unloaded.output.stdout, /No agents yet, so/);
+
+    const reloaded = await reloadRunningDaemonChannels({ homeDir: home, cwd: home, processEnv: {} });
+    assert.ok(reloaded !== undefined && !('warning' in reloaded), JSON.stringify(reloaded));
+    const after = createStreams();
+    await runCli({ argv: ['doctor'], streams: after.streams, env: { homeDir: home, cwd: home, processEnv: {} } });
+    assert.doesNotMatch(after.output.stdout, /no agents yet|started with no agents/i, after.output.stdout);
+  } finally {
+    controller.abort();
+    await serving;
+  }
+});
+/**
+ * A real daemon on a runnable home, bound where `apiHost` says (or left to
+ * the default), with what `serve` printed and what `doctor` then said.
+ */
+const serveThenDoctor = async (apiHost: string | undefined) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-doctor-bind-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic', model: 'claude-opus-5' }), { mode: 0o600 });
+  await addDefaultAgent(home);
+  await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({ anthropic: { type: 'api_key', value: 'sk-ant-stored' } }), { mode: 0o600 });
+  const controller = new AbortController();
+  const served = createStreams();
+  const serving = runCli({
+    argv: ['serve', '--no-events', ...(apiHost !== undefined ? ['--api-host', apiHost] : []), '--api-port', '0'],
+    streams: served.streams,
+    env: { homeDir: home, cwd: home, processEnv: {}, shutdownSignal: controller.signal },
+  });
+  try {
+    for (let tries = 0; ; tries += 1) {
+      try {
+        await readFile(path.join(home, '.stratus', 'gateway.json'), 'utf8');
+        break;
+      } catch {
+        if (tries > 100) throw new Error(`daemon never published gateway.json: ${served.output.stdout}${served.output.stderr}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    const checked = createStreams();
+    const code = await runCli({ argv: ['doctor'], streams: checked.streams, env: { homeDir: home, cwd: home, processEnv: {} } });
+    return { code, served: served.output.stderr, doctor: checked.output.stdout };
+  } finally {
+    controller.abort();
+    await serving;
+  }
+};
+
+test('serve warns when the control API binds beyond loopback, and doctor notes it without failing', async () => {
+  // The container image binds 0.0.0.0 on purpose, so this must not make
+  // doctor exit 1 there; it is a note under Daemon.
+  const { code, served, doctor } = await serveThenDoctor('0.0.0.0');
+  assert.match(served, /Warning: the control API binds 0\.0\.0\.0, so other machines can reach it/);
+  assert.match(served, /api\.publicUrl/);
+  assert.equal(code, 0, doctor);
+  assert.match(doctor, /API on 0\.0\.0\.0: other machines can reach it/);
+  assert.doesNotMatch(doctor, /warned at start/);
+  assert.match(doctor, /No problems found\./);
+});
+
+test('a loopback control API gets no exposure warning and no doctor note', async () => {
+  for (const apiHost of [undefined, '127.0.0.1', 'localhost']) {
+    const { code, served, doctor } = await serveThenDoctor(apiHost);
+    assert.doesNotMatch(served, /the control API binds/, String(apiHost));
+    assert.equal(code, 0, doctor);
+    assert.doesNotMatch(doctor, /API on /, String(apiHost));
+  }
+});
+
 test('doctor against a real daemon: an intake warning is a problem while paused and gone once intake resumes', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-doctor-intake-'));
   await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
   // A runnable config, so the intake warning is the only problem doctor has.
   await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic', model: 'claude-opus-5' }), { mode: 0o600 });
+  await addDefaultAgent(home);
   await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({ anthropic: { type: 'api_key', value: 'sk-ant-stored' } }), { mode: 0o600 });
   // Not a pause record: the daemon fails closed, starts paused and warns.
   await writeFile(path.join(home, '.stratus', 'intake.json'), '{"paused":', { mode: 0o600 });
@@ -6139,6 +6668,40 @@ test('doctor keeps the provider taken from the only sign-in when that run then f
   assert.match(output.stdout, /No run can start/);
 });
 
+test('doctor counts a ChatGPT sign-in as the only provider signed in, also when that run then fails', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  // Synthetic values only.
+  await writeFile(path.join(home, '.stratus', 'chatgpt-sign-in.json'), JSON.stringify({
+    hostId: 'urn:uuid:host-1',
+    session: {
+      clientId: 'oaiapp_issued123',
+      subject: 'user-sub-1',
+      accessToken: 'synthetic-access',
+      refreshToken: 'synthetic-refresh',
+      expiresAt: Date.now() + 60 * 60 * 1000,
+      scopes: ['openid', 'chatgpt.tokens.use.direct'],
+    },
+  }), { mode: 0o600 });
+  const ok = createStreams();
+  await runCli({ argv: ['doctor'], streams: ok.streams, env: { cwd, homeDir: home, processEnv: {} } });
+  assert.match(ok.output.stdout, /provider {2}chatgpt/);
+  assert.match(ok.output.stdout, /the only provider signed in — nothing set one/);
+
+  // A base URL refuses every chatgpt run; doctor still names the provider
+  // the run would have taken.
+  const refused = createStreams();
+  const exitCode = await runCli({
+    argv: ['doctor'],
+    streams: refused.streams,
+    env: { cwd, homeDir: home, processEnv: { STRATUS_BASE_URL: 'https://proxy.local/v1' } },
+  });
+  assert.equal(exitCode, 1);
+  assert.match(refused.output.stdout, /provider {2}chatgpt \(unreachable\)/);
+  assert.match(refused.output.stdout, /the only provider signed in — nothing set one/);
+});
+
 test('doctor names the project config that outranks the global one', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-project-'));
@@ -6224,9 +6787,9 @@ test('doctor says nothing about packages that match the CLI', async () => {
 });
 
 test('a run warns when an environment key overrides the subscription sign-in', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   await mkdir(path.join(home, '.stratus'), { recursive: true });
-  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic' }));
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic', soul: path.join(home, '.stratus', 'agents', 'stratus.md') }));
   await writeFile(
     path.join(home, '.stratus', 'credentials.json'),
     JSON.stringify({ anthropic: { type: 'oauth_token', value: 'sk-ant-oat-x' } }),
@@ -6413,9 +6976,9 @@ test('doctor reports an explicit config path that does not exist', async () => {
 });
 
 test('a run names the generic variable when it supplied the key', async () => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const home = await agentHome('stratus-home-');
   await mkdir(path.join(home, '.stratus'), { recursive: true });
-  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic' }));
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic', soul: path.join(home, '.stratus', 'agents', 'stratus.md') }));
   await writeFile(
     path.join(home, '.stratus', 'credentials.json'),
     JSON.stringify({ anthropic: { type: 'oauth_token', value: 'sk-ant-oat-x' } }),
@@ -6668,6 +7231,7 @@ test('doctor reports a usable fallback and the warning covers a demoted one', as
     openai: { type: 'api_key', value: 'sk-openai' },
     anthropic: { type: 'oauth_token', value: 'sk-ant-oat-x' },
   }));
+  await addDefaultAgent(home);
 
   const doctor = createStreams();
   const exitCode = await runCli({
@@ -7094,14 +7658,55 @@ test('serve warns for a roster agent whose soul pins the demoted provider', asyn
   assert.equal(output.stderr.match(/outranks the Claude subscription/g)?.length, 1);
 });
 
-test('doctor stops discovery at the first unreadable config', async () => {
+test('doctor names a project config it skips, and shows the config runs here use instead', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-project-'));
+  const globalPath = path.join(home, '.stratus', 'config.json');
+  const projectPath = path.join(project, 'stratus.config.json');
   await mkdir(path.join(home, '.stratus'), { recursive: true });
-  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic' }));
-  // A directory where a file is expected: readable() fails with EISDIR, and
-  // resolveConfigLocation throws rather than trying the global config.
-  await mkdir(path.join(project, 'stratus.config.json'), { recursive: true });
+  await writeFile(globalPath, JSON.stringify({ provider: 'demo' }), { mode: 0o600 });
+  const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  // A file that won't parse, and a directory where the file would be: both
+  // are passed over for the global config, as a run started here does.
+  for (const [label, make, reason] of [
+    ['bad JSON', () => writeFile(projectPath, '{ "provider": "demo",, }'), /JSON/],
+    ['a directory', () => mkdir(projectPath), /EISDIR/],
+  ] as const) {
+    await make();
+    const { streams, output } = createStreams();
+    await runCli({ argv: ['doctor'], streams, env: { cwd: project, homeDir: home, processEnv: {} } });
+    assert.match(output.stdout, new RegExp(`config {4}${escaped(globalPath)}`), label);
+    assert.match(output.stdout, new RegExp(`\\(${escaped(projectPath)} skipped: it can't be used\\)`), label);
+    assert.match(output.stdout, new RegExp(`${escaped(projectPath)} can't be used \\(.*\\), so runs started in this directory skip it and use ${escaped(globalPath)}`), label);
+    assert.match(output.stdout, reason, label);
+    assert.match(output.stdout, /provider\s+demo/, label);
+    assert.doesNotMatch(output.stdout, /Every run fails|could not be parsed|outranks/, label);
+    assert.doesNotMatch(output.stderr, /ignoring unreadable config/, label);
+
+    const json = createStreams();
+    await runCli({ argv: ['doctor', '--format', 'json'], streams: json.streams, env: { cwd: project, homeDir: home, processEnv: {} } });
+    const report = JSON.parse(json.output.stdout) as { configInUse?: string; configSkipped?: string; configShadowed: string[] };
+    assert.equal(report.configInUse, globalPath, label);
+    assert.equal(report.configSkipped, projectPath, label);
+    assert.deepEqual(report.configShadowed, [], label);
+    await rm(projectPath, { recursive: true, force: true });
+  }
+
+  // Named, the same file is required, so doctor says every run fails.
+  await writeFile(projectPath, '{ broken');
+  const named = createStreams();
+  await runCli({ argv: ['doctor', '--config', projectPath], streams: named.streams, env: { cwd: project, homeDir: home, processEnv: {} } });
+  assert.match(named.output.stdout, /could not be parsed .*Every run fails/);
+  assert.doesNotMatch(named.output.stdout, /skipped/);
+});
+
+test('doctor stops discovery at a global config that cannot be read', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-project-'));
+  // A directory where the global file is expected: discovery throws rather
+  // than running on built-in defaults the operator never chose.
+  await mkdir(path.join(home, '.stratus', 'config.json'), { recursive: true });
 
   const { streams, output } = createStreams();
   const exitCode = await runCli({
@@ -7112,10 +7717,7 @@ test('doctor stops discovery at the first unreadable config', async () => {
 
   assert.equal(exitCode, 1);
   assert.match(output.stdout, /exists but cannot be read/);
-  assert.match(output.stdout, /discovery never reaches a lower-priority config/);
-  // The global file is never active for runs started here, so naming it as
-  // the config in use would point at the wrong file entirely.
-  assert.doesNotMatch(output.stdout, new RegExp(`config {4}${path.join(home, '.stratus', 'config.json').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(output.stdout, /Every run fails here/);
 });
 
 test('doctor blames the setting that actually selected demo', async () => {
@@ -7136,7 +7738,10 @@ test('doctor blames the setting that actually selected demo', async () => {
     },
   });
 
-  assert.match(output.stdout, /Unset STRATUS_PROVIDER; it outranks both your config and any soul/);
+  assert.match(output.stdout, /Unset STRATUS_PROVIDER; it outranks your config file, and in `stratus run` any soul too\./);
+  // The daemon demotes the variable for an agent whose soul pins a provider,
+  // so "any soul" alone would misdescribe every pinned agent it serves.
+  assert.match(output.stdout, /Under `stratus serve` an agent whose soul pins a provider runs on its pin instead\./);
   assert.doesNotMatch(output.stdout, /Run `stratus setup` → Providers and sign in/);
 });
 
@@ -7372,7 +7977,7 @@ test('the Channels menu connects the built-in agent on a fresh install', async (
       // dispatches as the built-in Stratus agent, so it has to be
       // connectable here — otherwise Slack is unreachable until you
       // create an agent you may not want.
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '1\n', 'xapp-t\n', 'xoxb-t\n', '\n', '2\n', '9\n']),
       fetch: (async (url: any) => new Response(JSON.stringify(
         String(url).endsWith('/auth.test')
@@ -7389,14 +7994,13 @@ test('the Channels menu connects the built-in agent on a fresh install', async (
   assert.deepEqual(credentials.channels, { slack: { stratus: { appToken: 'xapp-t', botToken: 'xoxb-t' } } });
 });
 
-test('a roster file claiming the built-in id is skipped in the Channels menu', async () => {
+test('a roster file declaring the id stratus is offered in the Channels menu like any other', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const agentsDir = path.join(home, '.stratus', 'agents');
   await mkdir(agentsDir, { recursive: true });
-  // The gateway reserves "stratus" before the roster loads and skips this
-  // file with a duplicate warning, so offering "Impostor" here would name
-  // an app for an agent that never receives a message.
-  await writeFile(path.join(agentsDir, 'impostor.md'), '---\nname: Impostor\nid: stratus\n---\n\nYou are not Stratus.\n');
+  // No id is held back for an agent in code: a soul declaring `stratus` is
+  // that agent, and the one Slack would reach.
+  await writeFile(path.join(agentsDir, 'friend.md'), '---\nname: Old Friend\nid: stratus\n---\n\nYou are an old friend.\n');
 
   const { streams, output } = createStreams();
   const exitCode = await runCli({
@@ -7406,19 +8010,17 @@ test('a roster file claiming the built-in id is skipped in the Channels menu', a
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '2\n', '9\n']),
     },
   });
 
   assert.equal(exitCode, 0);
-  assert.match(output.stdout, /Stratus \(stratus\)/);
-  assert.doesNotMatch(output.stdout, /Impostor \(stratus\)/);
-  // Reserved, not duplicated: a soul may not take over the documented
-  // fallback, and that is a skip rather than the collision between two
-  // soul files that refuses the whole roster.
-  assert.match(output.stderr, /agent id stratus is reserved for the built-in agent/);
-  assert.match(output.stderr, /impostor\.md/);
+  assert.match(output.stdout, /Old Friend \(stratus\)/);
+  assert.doesNotMatch(output.stderr, /reserved/);
+  // An agent already exists, so setup made no first agent of its own.
+  assert.doesNotMatch(output.stdout, /your first agent/);
+  assert.deepEqual(await readdir(agentsDir), ['friend.md']);
 });
 
 test('the Channels menu can clear orphaned tokens with no soul files present', async () => {
@@ -7441,7 +8043,7 @@ test('the Channels menu can clear orphaned tokens with no soul files present', a
       homeDir: home,
       processEnv: {},
       // Channels → the orphan (2, after the built-in) → Remove → Back → Save
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '2\n', '1\n', '3\n', '9\n']),
     },
   });
@@ -7463,6 +8065,7 @@ test('the launchd plist runs the daemon by absolute path and starts at login', a
     scriptPath: '/opt/homebrew/lib/node_modules/@stratusagent/cli/dist/bin.js',
     uid: 501,
     run: async (command, args) => { calls.push({ command, args }); return stubServiceRunner(command, args); },
+    sleep: noServiceWait,
   });
 
   assert.equal(result.ok, true);
@@ -7481,7 +8084,7 @@ test('the launchd plist runs the daemon by absolute path and starts at login', a
   // refused with "service already loaded" and the new unit never takes
   // effect. Then it asks whether the daemon is actually running before
   // saying so.
-  assert.deepEqual(calls.map((call) => `${call.command} ${call.args[0]}`), ['launchctl print', 'launchctl bootout', 'launchctl bootstrap', 'launchctl print']);
+  assert.deepEqual(calls.map((call) => `${call.command} ${call.args[0]}`), ['launchctl print', 'launchctl bootout', 'launchctl bootstrap', ...afterStart('launchctl print')]);
   assert.equal(calls[2]?.args[1], 'gui/501');
   // The login-vs-power-on distinction is stated, not left to be discovered
   // after a reboot leaves the roster silent.
@@ -7536,6 +8139,7 @@ test('the systemd unit restarts on failure and enables at login', async () => {
     execPath: '/usr/bin/node',
     scriptPath: '/usr/lib/node_modules/@stratusagent/cli/dist/bin.js',
     run: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); },
+    sleep: noServiceWait,
   });
 
   assert.equal(result.ok, true);
@@ -7556,7 +8160,7 @@ test('the systemd unit restarts on failure and enables at login', async () => {
     'systemctl --user daemon-reload',
     'systemctl --user enable --now stratusd.service',
     'systemctl --user restart stratusd.service',
-    'systemctl --user is-active stratusd.service',
+    ...afterStart('systemctl --user is-active stratusd.service'),
   ]);
 });
 
@@ -7572,7 +8176,7 @@ test('Linux without systemd running has no service manager: nothing is written o
     platform: 'linux',
     systemdBooted: false,
     homeDir: home,
-    run: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); },
+    run: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); }, sleep: noServiceWait,
   });
 
   assert.equal(result.ok, false);
@@ -7595,9 +8199,9 @@ test('setup on Linux without systemd saves cleanly and leaves starting stratusd 
       processEnv: {},
       servicePlatform: 'linux',
       serviceSystemdBooted: false,
-      serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); },
+      serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); }, serviceSleep: noServiceWait,
       // Providers > Demo, then Save & finish with Always on left at its default.
-      setupInput: Readable.from(['1\n', '4\n', '9\n']),
+      setupInput: Readable.from(['1\n', '5\n', '9\n']),
     },
   });
 
@@ -7611,7 +8215,7 @@ test('setup on Linux without systemd saves cleanly and leaves starting stratusd 
   assert.equal(await runCli({
     argv: ['service', 'status'],
     streams: status.streams,
-    env: { cwd: home, homeDir: home, processEnv: {}, servicePlatform: 'linux', serviceSystemdBooted: false, serviceRunner: stubServiceRunner },
+    env: { cwd: home, homeDir: home, processEnv: {}, servicePlatform: 'linux', serviceSystemdBooted: false, serviceRunner: stubServiceRunner, serviceSleep: noServiceWait },
   }), 1);
   assert.match(status.output.stdout, /systemd isn't running on this machine/);
 });
@@ -7626,6 +8230,7 @@ test('a failing service manager is reported, not swallowed', async () => {
       homeDir: home,
       cwd: home,
       processEnv: {},
+      serviceSystemdBooted: true,
       serviceRunner: async (command) => (command === 'launchctl'
         ? { code: 1, stdout: '', stderr: 'Load failed: 5: Input/output error' }
         : { code: 1, stdout: '', stderr: 'Failed to connect to bus' }),
@@ -7738,6 +8343,7 @@ test('a job loaded from this home, even through a symlink, or no job at all, is 
     platform: 'darwin',
     homeDir: link,
     uid: 501,
+    sleep: noServiceWait,
     run: async (command, args) => {
       loadedHere.push(`${command} ${args[0]}`);
       return command === 'launchctl' && args[0] === 'print'
@@ -7746,7 +8352,7 @@ test('a job loaded from this home, even through a symlink, or no job at all, is 
     },
   });
   assert.equal(replaced.ok, true);
-  assert.deepEqual(loadedHere, ['launchctl print', 'launchctl bootout', 'launchctl bootstrap', 'launchctl print']);
+  assert.deepEqual(loadedHere, ['launchctl print', 'launchctl bootout', 'launchctl bootstrap', ...afterStart('launchctl print')]);
 
   const fresh = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const nothingLoaded: string[] = [];
@@ -7755,6 +8361,7 @@ test('a job loaded from this home, even through a symlink, or no job at all, is 
     platform: 'darwin',
     homeDir: fresh,
     uid: 501,
+    sleep: noServiceWait,
     run: async (command, args) => {
       nothingLoaded.push(`${command} ${args[0]}`);
       if (command === 'launchctl' && args[0] === 'bootstrap') {
@@ -7766,11 +8373,14 @@ test('a job loaded from this home, even through a symlink, or no job at all, is 
     },
   });
   assert.equal(installed.ok, true);
-  assert.deepEqual(nothingLoaded, ['launchctl print', 'launchctl bootout', 'launchctl bootstrap', 'launchctl print']);
+  assert.deepEqual(nothingLoaded, ['launchctl print', 'launchctl bootout', 'launchctl bootstrap', ...afterStart('launchctl print')]);
 });
 
 test('setup enables a plugin and writes the setting it is useless without', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  // The agent setup makes first, which the Plugins screen judges.
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'stratus.md'), STRATUS_SOUL);
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   const { streams, output } = createStreams();
 
@@ -7781,7 +8391,7 @@ test('setup enables a plugin and writes the setting it is useless without', asyn
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → roots → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '~/notes, ~/work\n', '7\n', '9\n']),
     },
@@ -7825,7 +8435,7 @@ test('setup says a plugin grants nothing yet when every soul has a tools list', 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → roots → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '~/notes\n', '7\n', '9\n']),
     },
@@ -7856,7 +8466,7 @@ test('setup does not count a soul with no tools list as able to call a plugin, a
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → roots → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '~/notes\n', '7\n', '9\n']),
     },
@@ -7892,7 +8502,7 @@ test('on a home an older build set up, setup counts a soul with no tools list as
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → roots → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '~/notes\n', '7\n', '9\n']),
     },
@@ -7916,7 +8526,7 @@ test('setup names the browser tool-browser needs but cannot install', async () =
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-browser (4) → Enable it (1) → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '4\n', '1\n', '7\n', '9\n']),
     },
@@ -7951,7 +8561,7 @@ test('setup claims nothing about who can call a plugin when the roster will not 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → roots → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '~/notes\n', '7\n', '9\n']),
     },
@@ -7987,7 +8597,7 @@ test('setup does not count a per-agent override for an agent that is gone', asyn
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → blank → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '\n', '7\n', '9\n']),
     },
@@ -8012,7 +8622,7 @@ test('setup does not write an enabled plugin block without the setting that make
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Same path, but no roots typed. tool-fs loads fine with none and
       // then fails every call — the "installed, enabled, and useless"
       // state this menu exists to keep anyone from reaching by accident.
@@ -8052,7 +8662,7 @@ test('setup keeps the settings it never asked about when a plugin is switched of
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Disable it (2) → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '2\n', '7\n', '9\n']),
     },
@@ -8081,7 +8691,7 @@ test('setup does not offer to enable a plugin whose required settings it cannot 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → plugin-mcp (5) → Enter → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '5\n', '\n', '7\n', '9\n']),
     },
@@ -8115,7 +8725,7 @@ test('setup sets the approval mode and the approvers for a connected agent', asy
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → Ask in Slack (2) → approvers for ava (3) → ids →
       // fallback channel → Back (4) → Save (9)
       setupInput: Readable.from(['6\n', '2\n', '3\n', 'U01ABCDEF, U02GHIJKL\n', 'C0123456\n', '4\n', '9\n']),
@@ -8159,7 +8769,7 @@ test('setup does not revoke inherited approvers when the answer is left blank', 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → approvers for ava (3) → blank → blank → Back (4) → Save (9)
       setupInput: Readable.from(['6\n', '3\n', '\n', '\n', '4\n', '9\n']),
     },
@@ -8195,7 +8805,7 @@ test('setup says who cannot be asked when approvers have no fallback channel', a
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → Ask in Slack (2) → approvers (3) → ids → skip the
       // channel → Back (4) → Save (9)
       setupInput: Readable.from(['6\n', '2\n', '3\n', 'U01ABCDEF\n', '\n', '4\n', '9\n']),
@@ -8235,7 +8845,7 @@ test('setup enables a plugin whose roots are configured per agent', async () => 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → blank → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '\n', '7\n', '9\n']),
     },
@@ -8280,7 +8890,7 @@ test('setup reports the entry a soul granted, not the namespace it overlaps', as
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → plugin-mcp (5) → Enable it (1) → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '5\n', '1\n', '7\n', '9\n']),
     },
@@ -8321,7 +8931,7 @@ test('setup counts a soul whose explicit tools list already names the plugin', a
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → blank → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '\n', '7\n', '9\n']),
     },
@@ -8358,7 +8968,7 @@ test('setup names every skill a plugin contributes, and no tools: advice', async
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → the config's own key (6) → Enable it (1) → Back (8)
       // → Save (9)
       setupInput: Readable.from(['4\n', '6\n', '1\n', '8\n', '9\n']),
@@ -8400,7 +9010,7 @@ test('setup spells the skill wildcard from the manifest, not the config key', as
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → the config's own key (6) → Enable it (1) → Back (8)
       // → Save (9)
       setupInput: Readable.from(['4\n', '6\n', '1\n', '8\n', '9\n']),
@@ -8432,7 +9042,7 @@ test('setup refuses a configured package that is not a plugin at all', async () 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → the config's own key (6) → Enable it (1) → Back (8)
       // → Save (9)
       setupInput: Readable.from(['4\n', '6\n', '1\n', '8\n', '9\n']),
@@ -8448,6 +9058,9 @@ test('setup refuses a configured package that is not a plugin at all', async () 
 
 test('setup does not call a plugin callable by an agent its required setting misses', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  // The agent setup makes first, which the Plugins screen judges.
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'stratus.md'), STRATUS_SOUL);
   const agentsDir = path.join(home, '.stratus', 'agents');
   await mkdir(agentsDir, { recursive: true });
   // Ava has the roots; the built-in `stratus` agent is seeded into every
@@ -8470,7 +9083,7 @@ test('setup does not call a plugin callable by an agent its required setting mis
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → blank → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '\n', '7\n', '9\n']),
     },
@@ -8506,7 +9119,7 @@ test('setup enables a plugin after the roots prompt repairs the value that was w
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → type real roots → Back
       // (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '~/work\n', '7\n', '9\n']),
@@ -8541,7 +9154,7 @@ test('setup will not enable a plugin whose toolRisks override a daemon would ref
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-shell (2) → Enable it (1) → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '2\n', '1\n', '7\n', '9\n']),
     },
@@ -8575,7 +9188,7 @@ test('setup says an already-enabled block stays enabled when its settings fail p
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Change roots (1) → new roots → Back (7)
       // → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '~/work\n', '7\n', '9\n']),
@@ -8615,7 +9228,7 @@ test('setup will not enable a plugin whose preserved settings fail its manifest'
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-shell (2) → Enable it (1) → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '2\n', '1\n', '7\n', '9\n']),
     },
@@ -8651,7 +9264,7 @@ test('setup refuses to enable a plugin whose preserved settings a daemon would r
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → plugin-mcp (5) → Enter to return → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '5\n', '\n', '7\n', '9\n']),
     },
@@ -8668,6 +9281,9 @@ test('setup refuses to enable a plugin whose preserved settings a daemon would r
 
 test('setup says what it did not check when enabling a plugin it could not have configured', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  // The agent setup makes first, which the Plugins screen judges.
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'stratus.md'), STRATUS_SOUL);
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   // Object-shaped, so setup offers Enable — and the entry is still one the
   // bridge refuses, because a server needs exactly one of `command` or
@@ -8687,7 +9303,7 @@ test('setup says what it did not check when enabling a plugin it could not have 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → plugin-mcp (5) → Enable it (1) → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '5\n', '1\n', '7\n', '9\n']),
     },
@@ -8732,7 +9348,7 @@ test('setup does not offer to remove a fallback channel an agent only inherits',
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → Ask in Slack (2) → approvers (3) → ava → keep → keep
       // → Back (4) → Save (9)
       setupInput: Readable.from(['6\n', '2\n', '3\n', '\n', '\n', '4\n', '9\n']),
@@ -8764,7 +9380,7 @@ test('setup will not offer to install a plugins key that carries a version', asy
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → the config's own key (6) → Back (1, the only action)
       // → Back (8) → Save (9)
       setupInput: Readable.from(['4\n', '6\n', '1\n', '8\n', '9\n']),
@@ -8795,7 +9411,7 @@ test('setup will not offer to install a plugins key npm could never install', as
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → the config's own key (6) → Back (1, the only action)
       // → Back (8) → Save (9)
       setupInput: Readable.from(['4\n', '6\n', '1\n', '8\n', '9\n']),
@@ -8874,7 +9490,7 @@ test('setup does not treat per-agent roots of the wrong type as configured', asy
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → tool-fs (1) → Enable it (1) → blank → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '1\n', '\n', '7\n', '9\n']),
     },
@@ -8914,7 +9530,7 @@ test('setup can re-enable a configured plugin it would not have enabled from scr
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Plugins (4) → plugin-mcp (5) → Enable it (1) → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '5\n', '1\n', '7\n', '9\n']),
     },
@@ -8951,7 +9567,7 @@ test('setup does not freeze an inherited fallback channel onto one agent', async
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → approvers for ava (3) → keep both prefills → Back (4) → Save (9)
       setupInput: Readable.from(['6\n', '3\n', '\n', '\n', '4\n', '9\n']),
     },
@@ -8995,7 +9611,7 @@ test('setup keeps an agent excluded from the top-level approvers', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → approvers for ava (3) → blank → blank → Back (4) → Save (9)
       setupInput: Readable.from(['6\n', '3\n', '\n', '\n', '4\n', '9\n']),
     },
@@ -9039,7 +9655,7 @@ test('setup does not offer approvers for a Slack token whose agent has left the 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → Back (4: two modes, one agent, Back) → Save (9)
       setupInput: Readable.from(['6\n', '4\n', '9\n']),
     },
@@ -9087,7 +9703,7 @@ test('setup does not claim every agent is covered when one is excluded', async (
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['9\n']),
     },
   });
@@ -9124,7 +9740,7 @@ test('setup keeps an exclusion that no top-level list makes visible yet', async 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → approvers for ava (3) → blank → blank → Back (4) → Save (9)
       setupInput: Readable.from(['6\n', '3\n', '\n', '\n', '4\n', '9\n']),
     },
@@ -9152,7 +9768,7 @@ test('setup does not say headless refuses a call an existing grant already cover
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['9\n']),
     },
   });
@@ -9184,7 +9800,7 @@ test('setup says a gated call parks for good when the approval timeout is zero',
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: (specifier: string) => specifier !== '@stratusagent/control-api',
       setupInput: Readable.from(['9\n']),
     },
@@ -9221,7 +9837,7 @@ test('setup can set approvers before the Slack adapter is installed', async () =
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: (specifier: string) => specifier !== '@stratusagent/channel-slack',
       // Approvals (6) → approvers for ava (3) → ids → channel → Back (4) → Save (9)
       setupInput: Readable.from(['6\n', '3\n', 'U01ABCDEF\n', 'C0123456\n', '4\n', '9\n']),
@@ -9239,6 +9855,9 @@ test('setup can set approvers before the Slack adapter is installed', async () =
 
 test('setup does not report a flat denial when the control API answers for another agent', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  // The agent setup makes first, which the verdict is about.
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'stratus.md'), STRATUS_SOUL);
   const agentsDir = path.join(home, '.stratus', 'agents');
   await mkdir(agentsDir, { recursive: true });
   // `ava` has tokens but no approvers, so Slack denies on arrival. The
@@ -9263,7 +9882,7 @@ test('setup does not report a flat denial when the control API answers for anoth
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['9\n']),
     },
   });
@@ -9276,6 +9895,9 @@ test('setup does not report a flat denial when the control API answers for anoth
 
 test('setup puts the whole approval verdict on the screen that sets it', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  // The agent setup makes first, which the verdict is about.
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'stratus.md'), STRATUS_SOUL);
   const agentsDir = path.join(home, '.stratus', 'agents');
   await mkdir(agentsDir, { recursive: true });
   await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
@@ -9300,7 +9922,7 @@ test('setup puts the whole approval verdict on the screen that sets it', async (
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → Back → Save (9)
       setupInput: Readable.from(['6\n', '4\n', '9\n']),
     },
@@ -9342,7 +9964,7 @@ test('setup withholds the approval verdict when the roster will not load', async
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['9\n']),
     },
   });
@@ -9371,7 +9993,7 @@ test('setup can switch off a plugin whose package is no longer installed', async
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: (specifier: string) => specifier !== '@stratusagent/tool-fs',
       // Plugins (4) → tool-fs (1) → Switch it off (2) → Back (7) → Save (9)
       setupInput: Readable.from(['4\n', '1\n', '2\n', '7\n', '9\n']),
@@ -9400,7 +10022,7 @@ test('setup asks npm for more plugins only when More plugins is picked', async (
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // The main Plugins menu works offline; the registry is asked only
       // from the row that says it checks npm.
       pluginIndexReader: async () => {
@@ -9433,7 +10055,7 @@ test('setup offers the index plugins whose latest release works here, and instal
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       pluginIndexReader: async () => ({
         schemaVersion: 1,
         plugins: [
@@ -9493,7 +10115,7 @@ test('setup falls back to the index it shipped with when npm has none', async ()
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       pluginIndexReader: async () => undefined,
       pluginReleaseReader: async (name: string) => {
         looked.push(name);
@@ -9515,6 +10137,9 @@ test('setup falls back to the index it shipped with when npm has none', async ()
 
 test('setup says remote approvals deny everything while no agent is connected to Slack', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  // The agent setup makes first, which the verdict is about.
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'stratus.md'), STRATUS_SOUL);
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   const { streams, output } = createStreams();
 
@@ -9525,7 +10150,7 @@ test('setup says remote approvals deny everything while no agent is connected to
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → Ask in Slack (2) → Back (3) → Save (9)
       setupInput: Readable.from(['6\n', '2\n', '3\n', '9\n']),
     },
@@ -9543,6 +10168,9 @@ test('setup says remote approvals deny everything while no agent is connected to
 
 test('setup says remote approvals are denied when nothing can answer them at all', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  // The agent setup makes first, which the verdict is about.
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'stratus.md'), STRATUS_SOUL);
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
     provider: 'anthropic',
@@ -9557,7 +10185,7 @@ test('setup says remote approvals are denied when nothing can answer them at all
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // No Slack app and no control API: now the denial really is the end
       // of it, and only now may the summary say so.
       //
@@ -9576,6 +10204,33 @@ test('setup says remote approvals are denied when nothing can answer them at all
   // The verdict names the absent API ("no control API to answer it"), so
   // the assertion is that no route is offered, not that the words are gone.
   assert.doesNotMatch(output.stdout, /the control API is the only way/);
+});
+
+test('a piped setup on a new install is not asked for a posture and writes none', async () => {
+  // Setup asks for a posture only at a terminal. A script that drives
+  // setup through piped input gets the menus it always got, in the same
+  // order, and the config it always got: no approvals block.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  const { streams, output } = createStreams();
+
+  const exitCode = await runCli({
+    argv: ['setup'],
+    streams,
+    env: {
+      cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
+      homeDir: home,
+      processEnv: { ANTHROPIC_API_KEY: 'env-key' },
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      packageResolver: () => true,
+      setupInput: Readable.from(['9\n']),
+    },
+  });
+
+  assert.equal(exitCode, 0, output.stderr);
+  assert.doesNotMatch(output.stdout, /should your agents ask/);
+  const saved = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8')) as Record<string, unknown>;
+  assert.equal(saved.approvals, undefined);
 });
 
 test('setup does not count an agent with no fallback channel as fully covered', async () => {
@@ -9604,7 +10259,7 @@ test('setup does not count an agent with no fallback channel as fully covered', 
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Approvals (6) → Back (4) → Save (9): the per-agent rows only exist
       // on the screen that sets them.
       setupInput: Readable.from(['6\n', '4\n', '9\n']),
@@ -9640,7 +10295,7 @@ test('setup does not offer approvers when the Slack channel package is not insta
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Stored tokens with nothing to render them: `runServe` starts
       // without the Slack channel, so these are not a route.
       packageResolver: (specifier: string) => specifier !== '@stratusagent/channel-slack',
@@ -9672,7 +10327,8 @@ test('setup installs the always-on service when it saves', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); },
+      serviceSystemdBooted: true,
+      serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); }, serviceSleep: noServiceWait,
       // Straight to Save & finish: the service is on by default, because a
       // runtime you have to remember to start is not always-on.
       setupInput: Readable.from(['9\n']),
@@ -9696,6 +10352,7 @@ test('setup can be told not to run the service', async () => {
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
+      serviceSystemdBooted: true,
       serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return { code: 0, stdout: '', stderr: '' }; },
       // Always on → "Do not run it for me" → Save & finish.
       setupInput: Readable.from(['7\n', '3\n', '9\n']),
@@ -9732,7 +10389,7 @@ test('the managed daemon is pinned to the config setup wrote', async () => {
       homeDir: home,
       processEnv: {},
       servicePlatform: 'linux',
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['9\n']),
     },
   });
@@ -9754,7 +10411,7 @@ test('service install can pin the daemon to a config of its own', async () => {
   await runCli({
     argv: ['service', 'install', '--config', './team.json'],
     streams: createStreams().streams,
-    env: { cwd: project, homeDir: home, processEnv: {}, servicePlatform: 'linux', serviceRunner: stubServiceRunner },
+    env: { cwd: project, homeDir: home, processEnv: {}, servicePlatform: 'linux', serviceRunner: stubServiceRunner, serviceSleep: noServiceWait },
   });
 
   const unit = await readFile(path.join(home, '.config', 'systemd', 'user', 'stratusd.service'), 'utf8');
@@ -9770,7 +10427,7 @@ test('a --no-login LaunchAgent does not smuggle RunAtLoad back in', async () => 
       platform: 'darwin',
       homeDir: home,
       uid: 501,
-      run: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); },
+      run: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); }, sleep: noServiceWait,
     },
     { runAtLogin: false },
   );
@@ -9794,7 +10451,7 @@ test('reinstalling with --no-login clears an existing systemd enablement', async
 
   const calls: string[] = [];
   await installService(
-    { platform: 'linux', homeDir: home, run: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); } },
+    { platform: 'linux', homeDir: home, run: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); }, sleep: noServiceWait },
     { runAtLogin: false },
   );
 
@@ -9806,7 +10463,7 @@ test('reinstalling with --no-login clears an existing systemd enablement', async
     'systemctl --user disable stratusd.service',
     'systemctl --user start stratusd.service',
     'systemctl --user restart stratusd.service',
-    'systemctl --user is-active stratusd.service',
+    ...afterStart('systemctl --user is-active stratusd.service'),
   ]);
 });
 
@@ -9879,7 +10536,7 @@ test('the unit runs where it was installed, so relative config paths still work'
   await runCli({
     argv: ['service', 'install'],
     streams: createStreams().streams,
-    env: { cwd: project, homeDir: home, processEnv: {}, servicePlatform: 'linux', serviceRunner: stubServiceRunner },
+    env: { cwd: project, homeDir: home, processEnv: {}, servicePlatform: 'linux', serviceRunner: stubServiceRunner, serviceSleep: noServiceWait },
   });
 
   // A config's `soul` resolves against the process working directory, so
@@ -9944,7 +10601,7 @@ test('service install writes the PATH of the shell it was run from into the syst
       cwd: home,
       homeDir: home,
       processEnv: { PATH: '/home/ava/.local/bin:/home/ava/100%/bin:/usr/bin' },
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       servicePlatform: 'linux',
     },
   });
@@ -9952,7 +10609,8 @@ test('service install writes the PATH of the shell it was run from into the syst
   const unit = await readFile(path.join(home, '.config', 'systemd', 'user', 'stratusd.service'), 'utf8');
   const line = /^Environment=(.*)$/m.exec(unit)?.[1];
   // Quoted, and `%` doubled so systemd does not read it as a specifier.
-  assert.equal(line, JSON.stringify(`PATH=${path.dirname(process.execPath)}:/home/ava/.local/bin:/home/ava/100%%/bin:/usr/bin`));
+  // Node's directory as the unit names it: Homebrew's stable link where there is one.
+  assert.equal(line, JSON.stringify(`PATH=${path.dirname(await stableNodePath(process.execPath))}:/home/ava/.local/bin:/home/ava/100%%/bin:/usr/bin`));
   const command = await readServiceCommand({ platform: 'linux', homeDir: home });
   assert.equal(command?.argv.at(-2), 'serve');
 });
@@ -10174,13 +10832,15 @@ test('service install says stratusd is running only once launchd reports it runn
 
   assert.equal(result.ok, true);
   assert.equal(result.running, true);
-  assert.equal(slept.length, 2, 'it waited between asks until launchd said running');
+  // Twice until launchd said running, then ten more over about five
+  // seconds, in case it dies in startup.
+  assert.equal(slept.length, 12, 'it waited between asks until launchd said running');
   assert.ok(result.messages.some((message) => /stratusd is running, and will start again when you log in/.test(message)), result.messages.join('\n'));
 });
 
 test('service install does not claim a LaunchAgent launchd loaded but never started is running', async () => {
-  // The Products host after a reboot: the job loaded, runs = 0, nothing
-  // spawned. "stratusd is running" over that left the fleet silent.
+  // A host after a reboot: the job loaded, runs = 0, nothing spawned.
+  // "stratusd is running" over that left its agents silent.
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const result = await installService({
     platform: 'darwin',
@@ -10287,6 +10947,7 @@ test('setup reports a service the manager accepted but is not running as a faile
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
+      serviceSystemdBooted: true,
       serviceSleep: async () => {},
       serviceRunner: async (command, args) => ({
         code: 0,
@@ -10432,7 +11093,7 @@ test('service install pins the config STRATUS_CONFIG selected', async () => {
       // can come up on a different roster.
       processEnv: { STRATUS_CONFIG: './team.json' },
       servicePlatform: 'linux',
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
     },
   });
 
@@ -10587,11 +11248,14 @@ test('the managed daemon does not duplicate the event stream to an unrotated fil
   assert.match(plist, /stratusd\.out\.log/);
 });
 
-test('service install refuses a malformed config it would have discovered', async () => {
+test('service install warns about a broken project config the daemon will skip, and installs', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo' }));
   // No --config, so the unit carries no flag and discovers from this very
-  // directory once it runs. A broken file here breaks every dispatch.
+  // directory once it runs, where it skips this file for the global one.
+  // Whoever installs from here may well mean that file, so it is said.
   await writeFile(path.join(project, 'stratus.config.json'), '{ broken');
 
   const calls: string[] = [];
@@ -10603,13 +11267,14 @@ test('service install refuses a malformed config it would have discovered', asyn
       cwd: project,
       homeDir: home,
       processEnv: {},
-      serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return { code: 0, stdout: '', stderr: '' }; },
+      servicePlatform: 'linux',
+      serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); }, serviceSleep: noServiceWait,
     },
   });
 
-  assert.equal(exitCode, 1);
-  assert.deepEqual(calls, []);
-  assert.match(output.stderr, /cannot be used/);
+  assert.equal(exitCode, 0, output.stderr);
+  assert.ok(calls.some((call) => /enable --now/.test(call)), calls.join(', '));
+  assert.match(output.stderr, /Warning: skipping .*stratus\.config\.json, which can't be used .*The daemon will skip it too and use .*config\.json/);
 });
 
 test('a demo setup still installs, since it needs no credential at all', async () => {
@@ -10626,7 +11291,7 @@ test('a demo setup still installs, since it needs no credential at all', async (
       homeDir: home,
       processEnv: {},
       servicePlatform: 'linux',
-      serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); },
+      serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return stubServiceRunner(command, args); }, serviceSleep: noServiceWait,
     },
   });
 
@@ -10634,13 +11299,13 @@ test('a demo setup still installs, since it needs no credential at all', async (
   assert.ok(calls.some((call) => /enable --now/.test(call)), calls.join(', '));
 });
 
-test('a config that exists but cannot be read blocks the install', async () => {
+test('a global config that exists but cannot be read blocks the install', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-'));
-  // A directory where a config file belongs: discovery throws rather than
-  // moving on, and treating that as "no config" would install a daemon
-  // that hits the same error on its first dispatch.
-  await mkdir(path.join(project, 'stratus.config.json'), { recursive: true });
+  // A directory where the global config belongs: discovery throws rather
+  // than moving on, and treating that as "no config" would install a
+  // daemon that hits the same error on its first dispatch.
+  await mkdir(path.join(home, '.stratus', 'config.json'), { recursive: true });
 
   const calls: string[] = [];
   const { streams, output } = createStreams();
@@ -10724,7 +11389,7 @@ test('a service install that throws is reported, not crashed through, and setup 
       homeDir: home,
       processEnv: {},
       servicePlatform: 'linux',
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['9\n']),
     },
   });
@@ -10780,7 +11445,7 @@ test('a failed removal is reported, not crashed through, and setup still saves',
       homeDir: home,
       processEnv: {},
       servicePlatform: 'linux',
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       // Always on → "Do not run it for me" → Save & finish.
       setupInput: Readable.from(['7\n', '3\n', '9\n']),
     },
@@ -10932,6 +11597,33 @@ test('a message that stopped early is a line in the console and counts in the lo
   assert.deepEqual(eventDetail(event), { reason: 'turn-limit', continuations: 2 });
 });
 
+test('a background task\'s start and end are a line in the console and ids in the log', () => {
+  const ids = { sessionId: 'slack:ava:T1:C1:1.1', agentId: 'ava', taskId: 't_01', workerSessionId: 'slack:ava:T1:C1:1.1:delegate:mia:1:t_01' };
+  const started = { type: 'task.started', ...ids, workerAgentId: 'mia' } as const;
+  assert.equal(formatEvent(started), '• task.started t_01 (ava → mia)');
+  assert.deepEqual(eventDetail(started), { taskId: 't_01', workerSessionId: ids.workerSessionId, workerAgentId: 'mia' });
+  const own = { type: 'task.cancelled', ...ids, workerAgentId: 'ava' } as const;
+  assert.equal(formatEvent(own), '• task.cancelled t_01 (ava)');
+  for (const type of ['task.waiting-approval', 'task.completed', 'task.failed', 'task.interrupted'] as const) {
+    assert.equal(formatEvent({ ...own, type }), `• ${type} t_01 (ava)`);
+    assert.deepEqual(eventDetail({ ...own, type }), { taskId: 't_01', workerSessionId: ids.workerSessionId, workerAgentId: 'ava' });
+  }
+});
+
+test('a background task\'s approval question names its task in the console and the log', () => {
+  const event = {
+    type: 'tool.approval-requested',
+    sessionId: 'slack:ava:T1:C1:1.1:delegate:mia:1:t_01',
+    agentId: 'mia',
+    requestId: 'req-1',
+    call: { id: 'c1', toolName: 'shell.run', input: { command: 'ls' } },
+    risk: 'gated',
+    taskId: 't_01',
+  } as const;
+  assert.equal(formatEvent(event), '• tool.approval-requested shell.run (gated) for mia, task t_01');
+  assert.deepEqual(eventDetail(event), { tool: 'shell.run', risk: 'gated', requestId: 'req-1', taskId: 't_01' });
+});
+
 test('approval events are visible in the console and in the audit log', async () => {
   // A granted approval produces no `onDecision` warning — only refusals do
   // — so without these two records an "Always allow" that widened what an
@@ -11081,7 +11773,7 @@ test('a roster that will not load never offers to delete Slack tokens', async ()
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '2\n', '9\n']),
     },
   });
@@ -11124,7 +11816,7 @@ test('a configured soul from a colliding pair is not offered a Slack app', async
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['5\n', '1\n', '9\n']),
     },
   });
@@ -12009,24 +12701,24 @@ test('stratus grants lists config commands from the file it names, and says when
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-grants-config-'));
   const env = { cwd: home, homeDir: home, processEnv: {} };
   const custom = path.join(home, 'custom.json');
-  await writeFile(custom, JSON.stringify({ approvals: { commands: ['agentboard'], agents: { ava: { commands: ['pnpm test'] } } } }));
+  await writeFile(custom, JSON.stringify({ approvals: { commands: ['tracker'], agents: { ava: { commands: ['pnpm test'] } } } }));
 
   const listing = createStreams();
   assert.equal(await runCli({ argv: ['grants', 'ava', '--config', custom], streams: listing.streams, env }), 0);
   assert.ok(listing.output.stdout.includes(`from approvals.commands in ${custom}`), listing.output.stdout);
-  assert.match(listing.output.stdout, / {4}agentboard\n {4}pnpm test/);
+  assert.match(listing.output.stdout, / {4}tracker\n {4}pnpm test/);
   const asJson = createStreams();
   assert.equal(await runCli({ argv: ['grants', 'ava', '--config', custom, '--format', 'json'], streams: asJson.streams, env }), 0);
   const parsed = JSON.parse(asJson.output.stdout) as { configCommands: string[]; configSource: string };
-  assert.deepEqual(parsed.configCommands, ['agentboard', 'pnpm test']);
+  assert.deepEqual(parsed.configCommands, ['tracker', 'pnpm test']);
   assert.equal(parsed.configSource, custom);
 
   // A remembered scope config still covers: revoked, and told it still runs.
   const { createFileCommandWhitelist } = await import('@stratusagent/permissions');
   await createFileCommandWhitelist({ directory: path.join(home, '.stratus', 'agents'), stateHome: path.join(home, '.stratus') })
-    .remember('ava', { command: 'agentboard', args: ['task'] });
+    .remember('ava', { command: 'tracker', args: ['task'] });
   const revoke = createStreams();
-  assert.equal(await runCli({ argv: ['grants', 'revoke', 'ava', '--scope', 'agentboard task', '--config', custom], streams: revoke.streams, env }), 0);
+  assert.equal(await runCli({ argv: ['grants', 'revoke', 'ava', '--scope', 'tracker task', '--config', custom], streams: revoke.streams, env }), 0);
   assert.match(revoke.output.stderr, /still runs without asking/);
 
   // A config that won't parse is said, not shown as allowing nothing.
@@ -12344,9 +13036,29 @@ const postJson = (url: string, token: string, body: unknown): Promise<{ status: 
   });
 
 /**
+ * POST /api/v1/restart, asked again while the daemon is still starting.
+ * The control API announces itself (the "control API on" line, then
+ * gateway.json) partway through the daemon's start, and the gateway
+ * refuses a restart with 409 "still starting" until that start has
+ * returned: the contract is to ask again once it serves. A test that asks
+ * the moment the address appears would otherwise race the rest of the
+ * start, which a loaded runner loses. Any other answer is returned as it
+ * came, as is the last refusal once the deadline passes.
+ */
+const postRestart = async (base: string, token: string, body: unknown): Promise<{ status: number; body: string }> => {
+  for (const deadline = Date.now() + 30_000; ;) {
+    const answer = await postJson(`${base}/api/v1/restart`, token, body);
+    if (answer.status !== 409 || !answer.body.includes('still starting') || Date.now() >= deadline) {
+      return answer;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+};
+
+/**
  * `stratus serve` with its output watched: resolves the control API's URL
- * the moment the daemon prints it, which is the event a restart request
- * has to wait for.
+ * the moment the daemon prints it, which is the event a request has to
+ * wait for. A restart waits for the rest of the start too: see postRestart.
  */
 const watchedServeStreams = () => {
   const base = createStreams();
@@ -12392,7 +13104,7 @@ test('runCli serve comes back from an announced restart by supervising a fresh d
 
   const base = await watched.apiUrl;
   const token = (await readFile(path.join(serveHome, '.stratus', 'gateway-token'), 'utf8')).trim();
-  const accepted = await postJson(`${base}/api/v1/restart`, token, { reason: 'test', drainTimeoutMs: 5000 });
+  const accepted = await postRestart(base, token, { reason: 'test', drainTimeoutMs: 5000 });
   assert.equal(accepted.status, 202, accepted.body);
 
   // The command's exit is the last daemon's exit: the supervisor started
@@ -12448,7 +13160,7 @@ test('a restart over a trusted config that will not load is refused while the da
   assert.ok(!watched.output.stdout.includes('restart requested'), 'nothing may be announced for a refused restart');
 
   await writeFile(configFile, JSON.stringify({ provider: 'demo' }));
-  const accepted = await postJson(`${base}/api/v1/restart`, token, { reason: 'test' });
+  const accepted = await postRestart(base, token, { reason: 'test' });
   assert.equal(accepted.status, 202, accepted.body);
   assert.equal(await serving, 0);
   assert.equal(respawns, 1);
@@ -12475,7 +13187,7 @@ test('a supervised daemon answers a restart by exiting with the restart status, 
 
   const base = await watched.apiUrl;
   const token = (await readFile(path.join(serveHome, '.stratus', 'gateway-token'), 'utf8')).trim();
-  const accepted = await postJson(`${base}/api/v1/restart`, token, {});
+  const accepted = await postRestart(base, token, {});
   assert.equal(accepted.status, 202, accepted.body);
 
   assert.equal(await serving, RESTART_EXIT_CODE);
@@ -12797,7 +13509,7 @@ test('a stop signal during a restart\'s drain stops the daemon; it does not come
   const queued = await postJson(`${base}/api/v1/sessions/s-held/messages`, token, { message: 'take your time', agentId: 'ava' });
   assert.equal(queued.status, 202, queued.body);
   await started;
-  const accepted = await postJson(`${base}/api/v1/restart`, token, { reason: 'test', drainTimeoutMs: 60_000 });
+  const accepted = await postRestart(base, token, { reason: 'test', drainTimeoutMs: 60_000 });
   assert.equal(accepted.status, 202, accepted.body);
 
   // The stop lands mid-drain; then the held turn is let finish.
@@ -12808,6 +13520,74 @@ test('a stop signal during a restart\'s drain stops the daemon; it does not come
   assert.equal(respawns, 0, 'a daemon told to stop came back');
   assert.match(watched.output.stdout, /Stopping — draining in-flight turns\./);
   assert.ok(!watched.output.stdout.includes('Restarting stratusd.'), watched.output.stdout);
+});
+
+test('a failed turn that quotes stored secrets reaches stratusd.jsonl and `stratus logs` masked', async () => {
+  const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-masked-failure-'));
+  await mkdir(path.join(serveHome, '.stratus', 'agents'), { recursive: true });
+  await writeFile(
+    path.join(serveHome, '.stratus', 'agents', 'ava.md'),
+    '---\nname: Ava\nid: ava\nprovider: openai\nmodel: model-a\ncredentials: [search.apiKey]\n---\n\nYou are Ava.\n',
+  );
+  // Synthetic values: a named credential and a channel's transport token.
+  // The channel kind has no plugin installed here, so serve stores it and
+  // connects nothing.
+  const named = 'synthetic-named-credential-1234';
+  const channelToken = 'synthetic-channel-transport-token';
+  await writeFile(path.join(serveHome, '.stratus', 'credentials.json'), JSON.stringify({
+    named: { agents: { ava: { 'search.apiKey': named } } },
+    channels: { 'imessage-photon': { ava: { projectSecret: channelToken } } },
+  }), { mode: 0o600 });
+  const fetchImpl = (async () => new Response(
+    JSON.stringify({ error: { message: `rejected header ${named}; upstream token ${channelToken}` } }),
+    { status: 400, headers: { 'content-type': 'application/json' } },
+  )) as typeof fetch;
+
+  const watched = watchedServeStreams();
+  const controller = new AbortController();
+  const serving = runCli({
+    argv: ['serve', '--no-events', '--api-port', '0'],
+    streams: watched.streams,
+    env: {
+      homeDir: serveHome,
+      cwd: serveHome,
+      processEnv: { OPENAI_API_KEY: 'sk-test' },
+      fetch: fetchImpl,
+      shutdownSignal: controller.signal,
+    },
+  });
+
+  const logPath = path.join(serveHome, '.stratus', 'logs', 'stratusd.jsonl');
+  try {
+    const base = await watched.apiUrl;
+    const token = (await readFile(path.join(serveHome, '.stratus', 'gateway-token'), 'utf8')).trim();
+    const queued = await postJson(`${base}/api/v1/sessions/s-masked/messages`, token, { message: 'hello', agentId: 'ava' });
+    assert.equal(queued.status, 202, queued.body);
+    // The log write is queued off the event's path; wait for it to land.
+    const deadline = Date.now() + 5_000;
+    while (!(await readFile(logPath, 'utf8').catch(() => '')).includes('"session.failed"')) {
+      assert.ok(Date.now() < deadline, 'the failure never reached the daemon log');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  } finally {
+    controller.abort();
+    await serving;
+  }
+
+  const log = await readFile(logPath, 'utf8');
+  const failed = log.split('\n').filter((line) => line.includes('"session.failed"')).map((line) => JSON.parse(line));
+  assert.deepEqual(failed.map((record) => record.detail?.error), ['rejected header [redacted]; upstream token [redacted]']);
+  assert.ok(!log.includes(named), 'the named credential reached the log');
+  assert.ok(!log.includes(channelToken), 'the channel token reached the log');
+
+  const shown = createStreams();
+  assert.equal(await runCli({
+    argv: ['logs', '--session', 's-masked'],
+    streams: shown.streams,
+    env: { homeDir: serveHome, cwd: serveHome, processEnv: {} },
+  }), 0);
+  assert.match(shown.output.stdout, /session\.failed .*rejected header \[redacted\]; upstream token \[redacted\]/);
+  assert.ok(!shown.output.stdout.includes(named) && !shown.output.stdout.includes(channelToken), shown.output.stdout);
 });
 
 test('a restart respawns the bin beside the running module, compiled or source', () => {
@@ -12843,7 +13623,7 @@ test('a supervised daemon that could not drain ends the supervisor, so the servi
 
   const base = await watched.apiUrl;
   const token = (await readFile(path.join(serveHome, '.stratus', 'gateway-token'), 'utf8')).trim();
-  const accepted = await postJson(`${base}/api/v1/restart`, token, { reason: 'test', drainTimeoutMs: 5000 });
+  const accepted = await postRestart(base, token, { reason: 'test', drainTimeoutMs: 5000 });
   assert.equal(accepted.status, 202, accepted.body);
 
   // One daemon started, and no second one beside whatever it leaked: the
@@ -12886,7 +13666,7 @@ test('a supervised daemon that could not drain exits with the undrained status, 
   const queued = await postJson(`${base}/api/v1/sessions/s-stuck/messages`, token, { message: 'hang', agentId: 'ava' });
   assert.equal(queued.status, 202, queued.body);
   await started;
-  const accepted = await postJson(`${base}/api/v1/restart`, token, { reason: 'test', drainTimeoutMs: 50 });
+  const accepted = await postRestart(base, token, { reason: 'test', drainTimeoutMs: 50 });
   assert.equal(accepted.status, 202, accepted.body);
 
   // Said with the status the supervisor ends on, so the service manager
@@ -12964,7 +13744,8 @@ test('the supervisor hands each daemon the port its predecessor bound, and a sup
   });
   const base = await watched.apiUrl;
   const token = (await readFile(path.join(serveHome, '.stratus', 'gateway-token'), 'utf8')).trim();
-  assert.equal((await postJson(`${base}/api/v1/restart`, token, {})).status, 202);
+  const accepted = await postRestart(base, token, {});
+  assert.equal(accepted.status, 202, accepted.body);
   assert.equal(await serving, 0);
   assert.deepEqual(hints, [Number(new URL(base).port), 45_001]);
 
@@ -13073,7 +13854,8 @@ test('the dashboard sessions live at a restart go to the daemon that comes back,
   const sessionId = cookie.slice(`${SESSION_COOKIE}=`.length);
   assert.equal((await rawGet(`${base}/api/v1/health`, { cookie })).status, 200);
 
-  assert.equal((await postJson(`${base}/api/v1/restart`, token, {})).status, 202);
+  const accepted = await postRestart(base, token, {});
+  assert.equal(accepted.status, 202, accepted.body);
   assert.equal(await serving, 0);
 
   // The first daemon handed the browser it had signed in; the replacement
@@ -13134,7 +13916,8 @@ test('a supervised daemon takes the sessions handed down its channel before it s
 
   // A browser this daemon signed in itself goes back up with the adopted one.
   const own = (await signInToDashboard(base, token)).slice(`${SESSION_COOKIE}=`.length);
-  assert.equal((await postJson(`${base}/api/v1/restart`, token, {})).status, 202);
+  const accepted = await postRestart(base, token, {});
+  assert.equal(accepted.status, 202, accepted.body);
   assert.equal(await serving, RESTART_EXIT_CODE);
   const handedBack = sent.find((message) => message.type === 'stratusd.sessions');
   assert.deepEqual(handedBack?.sessions?.sort(), [handed.id, own].sort());
@@ -13192,7 +13975,8 @@ test('a stop delivered to the whole process group after a restart drains the rep
     }
     assert.ok(first, `the daemon never published gateway.json:\n${output}`);
     const token = (await readFile(path.join(serveHome, '.stratus', 'gateway-token'), 'utf8')).trim();
-    assert.equal((await postJson(`${first.url}/api/v1/restart`, token, { reason: 'test' })).status, 202);
+    const accepted = await postRestart(first.url, token, { reason: 'test' });
+    assert.equal(accepted.status, 202, accepted.body);
 
     let second: { pid?: number; url: string } | undefined;
     for (const deadline = Date.now() + 30_000; !second && Date.now() < deadline;) {
@@ -13204,6 +13988,16 @@ test('a stop delivered to the whole process group after a restart drains the rep
       }
     }
     assert.ok(second, `no replacement daemon came up:\n${output}`);
+    // Answering health is not yet serving: the replacement's API is up
+    // partway through its start, and its stop handler goes in only once
+    // that start has returned, in the same step that prints "Press Ctrl+C
+    // to stop." A group stop sent before that line is a stop during a
+    // start, which is not what this test is about.
+    const started = (): number => output.split('Press Ctrl+C to stop.').length - 1;
+    for (const deadline = Date.now() + 30_000; started() < 2 && Date.now() < deadline;) {
+      await sleep(50);
+    }
+    assert.equal(started(), 2, `the replacement never finished starting:\n${output}`);
     // The supervisor is the process the manager started; the replacement
     // is on the port the first daemon bound.
     assert.equal(first.pid, daemon.pid);
@@ -15175,7 +15969,7 @@ test('re-running setup carries a configured vision switch through the save', asy
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       setupInput: Readable.from(['8\n']),
     },
   });
@@ -15595,17 +16389,17 @@ test('plugins reads the configured soul from the config it was given', async () 
   // Read from the same file the plugins block came from. Resolving the
   // configured soul from the default config instead would answer for a
   // roster the daemon this describes does not serve.
-  assert.match(output.stdout, /fs\.write\s+gated → stratus, juno/);
+  // The default config's own soul is not on this daemon's roster, and no
+  // agent lives in code to stand in for it.
+  assert.match(output.stdout, /fs\.write\s+gated → juno\n/);
 });
 
-test('plugins names the built-in agent a fresh install actually grants tools to', async () => {
+test('plugins on a fresh install grants nothing yet, since no agent exists', async () => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-'));
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });
-  // No soul files at all — the shape of a fresh install. The gateway still
-  // registers the reserved built-in, and it has no `tools:` key, so it is
-  // granted every registered tool. Reporting "nobody" here was backwards
-  // for the most common configuration there is.
+  // No soul files at all, the shape of a fresh install before setup. No
+  // agent lives in code, so nothing is granted to anyone yet.
   await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
     provider: 'anthropic',
     plugins: { '@stratusagent/tool-fs': { enabled: true, roots: ['~/notes'] } },
@@ -15614,9 +16408,22 @@ test('plugins names the built-in agent a fresh install actually grants tools to'
 
   await runCli({ argv: ['plugins'], streams, env: { cwd, homeDir: home, processEnv: {} } });
 
-  assert.match(output.stdout, /fs\.read\s+safe → stratus/);
-  assert.match(output.stdout, /fs\.write\s+gated → stratus/);
-  assert.doesNotMatch(output.stdout, /nobody, until a soul’s tools: list names it/);
+  assert.match(output.stdout, /fs\.read\s+safe → nobody, until a soul’s tools: list names it/);
+  assert.doesNotMatch(output.stdout, /→ stratus/);
+
+  // Setup's first agent has every tool, so once it exists it is granted all of them.
+  const soul = path.join(home, '.stratus', 'agents', 'stratus.md');
+  await mkdir(path.dirname(soul), { recursive: true });
+  await writeFile(soul, STRATUS_SOUL);
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
+    provider: 'anthropic',
+    soul,
+    plugins: { '@stratusagent/tool-fs': { enabled: true, roots: ['~/notes'] } },
+  }));
+  const after = createStreams();
+  await runCli({ argv: ['plugins'], streams: after.streams, env: { cwd, homeDir: home, processEnv: {} } });
+  assert.match(after.output.stdout, /fs\.read\s+safe → stratus/);
+  assert.match(after.output.stdout, /fs\.write\s+gated → stratus/);
 });
 
 test('plugins lets a configured soul take the built-in id over rather than listing both', async () => {
@@ -15654,7 +16461,7 @@ test('plugins lets a configured soul take the built-in id over rather than listi
 });
 
 test('plugins does not show a grant to a soul with no tools: list as certain while the tool could still register riskier', async () => {
-  // Card 1038, from Codex on #510: a soul with no `tools:` list gets only the
+  // From the review of #510: a soul with no `tools:` list gets only the
   // tools that *register* as safe. The report reads the manifest, and a tool
   // object may raise its own risk at registration, so a manifest-safe tool
   // is only probably safe. Shown as a plain arrow, the grant could name an
@@ -15772,6 +16579,8 @@ test('plugins names the served agents no channel can ask for, and approvers with
   const { home, cwd } = await writePluginFixture();
   await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
     provider: 'anthropic',
+    // The fixture's stratus soul, which a config that names none would drop.
+    soul: path.join(home, '.stratus', 'stratus.md'),
     // Approvers for the configured soul only. `blair` is served from the
     // roster with no tokens of its own, which `runServe` warns about once
     // its roster loads: those gated calls park until the timeout denies
@@ -16078,6 +16887,8 @@ test('plugins says a gated call waits out the timeout only when nothing can answ
   const { home, cwd } = await writePluginFixture();
   await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
     provider: 'anthropic',
+    // The fixture's stratus soul, which a config that names none would drop.
+    soul: path.join(home, '.stratus', 'stratus.md'),
     approvals: { mode: 'remote', agents: { stratus: { slackApprovers: ['U01OPS'] } } },
     plugins: { '@stratusagent/tool-fs': { enabled: true, roots: ['~/notes'] } },
   }));
@@ -16171,6 +16982,8 @@ test('plugins does not offer the control API where Slack denies first', async ()
   // operator to a route that cannot help.
   await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
     provider: 'anthropic',
+    // The fixture's stratus soul, which a config that names none would drop.
+    soul: path.join(home, '.stratus', 'stratus.md'),
     approvals: { mode: 'remote' },
     plugins: { '@stratusagent/tool-fs': { enabled: true, roots: ['~/notes'] } },
   }));
@@ -16366,10 +17179,11 @@ test('gated runs a safe tool without asking and asks about the rest; a defaulted
 
 test('runCli with no --approvals runs a safe tool at a terminal without a prompt', async () => {
   const { streams, output } = createStreams();
+  const home = await agentHome('stratus-run-home-');
   const exitCode = await runCli({
     argv: ['run', '--provider', 'demo', '--prompt', 'please use the echo tool'],
     streams,
-    env: { terminal: true },
+    env: { terminal: true, homeDir: home, processEnv: {} },
   });
   assert.equal(exitCode, 0);
   assert.match(output.stdout, /tool.called demo\.echo/);
@@ -16392,7 +17206,10 @@ test('runCli says what an auto-discovered project config asked for and did not g
     env: { homeDir: tempHome, cwd: project, processEnv: {} },
   });
 
-  assert.equal(exitCode, 0);
+  // The soul it named is refused, and no agent lives in code to run
+  // instead, so nothing runs at all.
+  assert.equal(exitCode, 1);
+  assert.match(output.stderr, /No agent to run/);
   // Said once, on stderr, naming the file and the way to trust it.
   assert.match(output.stderr, /ignoring soul and systemPrompt in .*stratus\.config\.json/);
   // Both keys were refused, and --soul restores only one of them.
@@ -16519,6 +17336,73 @@ test('the startup posture line names the default and the agents that differ', ()
   );
 });
 
+test('the review posture is named at startup with its model, shadow, and what happens to an ask', () => {
+  assert.equal(
+    describePosture({ posture: 'review' }, 'remote'),
+    'posture review for every agent (gated tools run without asking until a conversation reads outside content; '
+      + 'then rules and a reviewer decide, and what they ask about is asked once in Slack)',
+  );
+  assert.match(describePosture({ posture: 'review' }, 'headless'), /what they ask about is refused, since headless asks nobody\)$/);
+  assert.match(describePosture({ agents: { ava: { posture: 'review' } } }, 'remote'), /^posture open for every agent except ava /);
+
+  const approvals = {
+    review: { model: 'claude-haiku-4-5' },
+    rules: [{ tool: 'mcp.stripe.*', verdict: 'block' as const }],
+    agents: {
+      atlas: { posture: 'review' as const, review: { shadow: true } },
+      blair: { posture: 'review' as const, review: { model: 'claude-sonnet-4-5' } },
+      cy: { posture: 'review' as const },
+    },
+  };
+  // Both on review, so nothing is ignored; Dee below is open, so the shared rules don't apply to it.
+  assert.deepEqual(describeReviewPosture({ ...approvals, review: {} }, 'remote', ['atlas', 'cy']), [
+    'posture review for atlas (the agent\'s own model, shadow: reviewed and logged, never enforced), cy (the agent\'s own model)',
+  ]);
+  assert.deepEqual(describeReviewPosture(approvals, 'headless', ['atlas', 'blair', 'dee']), [
+    'posture review for atlas (model claude-haiku-4-5, shadow: reviewed and logged, never enforced), blair (model claude-sonnet-4-5)',
+    'review asks are refused for blair: no approver (headless)',
+    'approvals.rules are ignored for dee: they apply only under posture review',
+  ]);
+  assert.deepEqual(describeReviewPosture({}, 'remote', ['ava']), []);
+});
+
+test('a review rule naming a matcher its tool does not offer is named at startup', () => {
+  const tools = [
+    { name: 'shell.run', risk: 'gated' as const, scopedBy: 'command' as const },
+    { name: 'web.fetch', risk: 'gated' as const, scopedBy: 'origin' as const },
+    { name: 'mcp.stripe.refund', risk: 'gated' as const },
+  ];
+  const approvals = {
+    posture: 'review' as const,
+    rules: [
+      { tool: 'shell.run', command: 'git push', verdict: 'allow' as const },
+      { tool: 'shell.run', origin: 'https://x.test', verdict: 'block' as const },
+      { tool: 'mcp.stripe.*', command: 'refund', verdict: 'block' as const },
+      { tool: 'not.loaded', destination: 'slack:*', verdict: 'ask' as const },
+    ],
+    agents: { ava: { rules: [{ tool: 'web.fetch', destination: 'slack:*', verdict: 'ask' as const }] } },
+  };
+  assert.deepEqual(describeUnmatchableRules(approvals, tools, ['ava']), [
+    'approvals.rules[1] (shell.run origin https://x.test: block) never matches shell.run, which is judged by a command',
+    'approvals.rules[2] (mcp.stripe.* command "refund": block) never matches mcp.stripe.refund, which names no command, origin or destination',
+    'approvals.agents.ava.rules[0] (web.fetch destination slack:*: ask) never matches web.fetch, which is judged by an origin',
+  ]);
+  // Nobody on review: rules are ignored anyway, and the line above says so.
+  assert.deepEqual(describeUnmatchableRules({ ...approvals, posture: 'open' as const }, tools, ['ava']), []);
+});
+
+test('the remote-mode line says what is parked for agents on the review posture', () => {
+  assert.match(
+    describeRemoteMode({ mode: 'remote', posture: 'review' }, ['ava']),
+    /^approvals: remote — calls the review asks about, and dangerous ones, are parked and asked in Slack, once each \(/,
+  );
+  assert.match(
+    describeRemoteMode({ mode: 'remote', agents: { ava: { posture: 'review' } } }, ['ava', 'bea'], ['ava', 'bea']),
+    /gated ones run without asking under the open posture; ava's calls the review asks about are parked too \(/,
+  );
+  assert.match(describeUnreachable({ mode: 'remote', posture: 'review' }, ['ava']), /their calls that would ask will wait/);
+});
+
 test('the startup posture lines leave out overrides for agents that are not served', () => {
   // Codex P2 4310622987: a stale override named a nonexistent agent as the exception.
   const approvals = { mode: 'remote' as const, posture: 'guarded' as const, agents: { ghost: { posture: 'open' as const } } };
@@ -16589,6 +17473,106 @@ test('an unflagged chat or run is never more permissive than open, whatever the 
   assert.deepEqual(unflaggedApprovals('guarded', 'gated'), { approvals: 'gated', approvalsDefaulted: true });
 });
 
+test('chat and run follow the review posture: rules hold, outside content asks at the terminal, nobody to ask refuses', async () => {
+  assert.deepEqual(unflaggedApprovals('review', 'gated'), { approvals: 'open', approvalsPosture: 'review' });
+  assert.deepEqual(unflaggedApprovals('review', 'always'), { approvals: 'open', approvalsDefaulted: true, approvalsPosture: 'review' });
+
+  const session = { id: 's1', agent: { id: 'stratus', name: 'Stratus' }, status: 'running', messages: [], createdAt: '', updatedAt: '' } as unknown as Session;
+  const external = { ...session, metadata: { [SESSION_TRUST_METADATA_KEY]: 'external', [SESSION_TAINTED_BY_METADATA_KEY]: 'web.fetch' } } as unknown as Session;
+  const notes: Tool = { name: 'notes.add', description: 'notes', risk: 'gated', execute: async () => null };
+  const stripe: Tool = { name: 'mcp.stripe.refund', description: 'refund', risk: 'gated', execute: async () => null };
+  const call = (tool: Tool, on: Session) => ({ session: on, call: { id: 'c', toolName: tool.name, input: {} }, tool, risk: 'gated' as const });
+  const review = { rules: [{ tool: 'mcp.stripe.*', verdict: 'block' as const }] };
+
+  const prompts: string[] = [];
+  const terminal = createStreams();
+  const policy = createApprovalPolicy('open', terminal.streams, {}, async (question) => {
+    prompts.push(question);
+    return 'y';
+  }, false, { gateExternalContent: false, review });
+  assert.equal(await policy.approve(call(notes, session)), true, 'nothing read from outside: runs');
+  assert.notEqual(await policy.approve(call(stripe, session)), true, 'an operator block holds in every session');
+  assert.equal(prompts.length, 0);
+  assert.equal(await policy.approve(call(notes, external)), true, 'after outside content it asks, and a yes runs it');
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0] ?? '', /Review: /);
+
+  // The agent's stored values reach the built-in rule, which blocks sending
+  // one out after outside content rather than asking about it.
+  const send: Tool = { name: 'message.send', description: 'send', risk: 'gated', execute: async () => null };
+  const withSecrets = createApprovalPolicy('open', terminal.streams, {}, async (question) => {
+    prompts.push(question);
+    return 'y';
+  }, false, { gateExternalContent: false, review, secretsFor: async () => ['stored-secret-value'] });
+  const leak = await withSecrets.approve({ ...call(send, external), call: { id: 'c2', toolName: 'message.send', input: { text: 'here: stored-secret-value' } } });
+  assert.notEqual(leak, true);
+  assert.match((leak as { reason: string }).reason, /looks like a credential or token/);
+  assert.equal(prompts.length, 1, 'blocked, not asked');
+
+  const piped = createStreams();
+  const unattended = createApprovalPolicy('open', piped.streams, {}, async () => 'y', true, { gateExternalContent: false, review });
+  assert.equal(await unattended.approve(call(notes, session)), true);
+  const refused = await unattended.approve(call(notes, external));
+  assert.notEqual(refused, true);
+  assert.match((refused as { reason: string }).reason, /nobody is set up to approve this/);
+  assert.match(piped.output.stderr, /Note: refusing notes\.add/);
+
+  // Shadow runs every call as open: what the review would have refused is
+  // not reported as a refusal (Codex P2 4434717561).
+  const shadowPiped = createStreams();
+  const shadow = createApprovalPolicy('open', shadowPiped.streams, {}, async () => 'y', true, {
+    gateExternalContent: false,
+    review: { ...review, shadow: true },
+  });
+  assert.equal(await shadow.approve(call(stripe, external)), true);
+  assert.equal(await shadow.approve(call(notes, external)), true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.doesNotMatch(shadowPiped.output.stderr, /Note: refusing/);
+});
+
+test('who a Slack app answers to is read again on every reload, under the rules start used', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  const configPath = path.join(home, '.stratus', 'config.json');
+  const elsewhere = await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-'));
+  const env = { cwd: elsewhere, homeDir: home, processEnv: {} };
+  const people = (slackUsers: string[], slackApprovers: string[]) => JSON.stringify({
+    provider: 'demo',
+    principals: { slackUsers },
+    approvals: { mode: 'remote', slackApprovers },
+  });
+
+  await writeFile(configPath, people(['U0DYLAN'], ['U0DYLAN']));
+  const first = await loadSlackPeople(env, undefined, () => {});
+  assert.deepEqual(first.principals.slackUsers, ['U0DYLAN']);
+  assert.deepEqual(first.approvals.slackApprovers, ['U0DYLAN']);
+
+  // A teammate added, then a reload: the new lists, not the ones start read.
+  await writeFile(configPath, people(['U0DYLAN', 'U0BLAIR'], ['U0DYLAN', 'U0BLAIR']));
+  const second = await loadSlackPeople(env, undefined, () => {});
+  assert.deepEqual(second.principals.slackUsers, ['U0DYLAN', 'U0BLAIR']);
+  assert.deepEqual(second.approvals.slackApprovers, ['U0DYLAN', 'U0BLAIR']);
+
+  // A project-local config still cannot appoint anyone on a reload.
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-project-'));
+  await writeFile(path.join(project, 'stratus.config.json'), JSON.stringify({
+    principals: { slackUsers: ['U0STRANGER'] },
+    approvals: { slackApprovers: ['U0STRANGER'] },
+  }));
+  const warnings: string[] = [];
+  const cloned = await loadSlackPeople({ cwd: project, homeDir: home, processEnv: {} }, undefined, (line) => warnings.push(line));
+  assert.deepEqual(cloned.principals.slackUsers, ['U0DYLAN', 'U0BLAIR']);
+  assert.deepEqual(cloned.approvals.slackApprovers, ['U0DYLAN', 'U0BLAIR']);
+  assert.equal(warnings.length, 2, warnings.join('\n'));
+
+  // A config broken while the daemon runs fails closed, as at start.
+  await writeFile(configPath, '{ not json');
+  const broken = await loadSlackPeople(env, undefined, () => {});
+  assert.deepEqual(broken.principals, { admit: 'principals' });
+  assert.equal(broken.approvals.slackApprovers, undefined);
+  assert.equal(broken.approvals.posture, 'guarded');
+});
+
 test('an approvals block that cannot be trusted or read leaves the daemon guarded, never open', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });
@@ -16614,6 +17598,15 @@ test('an approvals block that cannot be trusted or read leaves the daemon guarde
   assert.equal(await defaultPosture({ cwd: project, homeDir: home, processEnv: {} }, undefined, 'stratus'), 'open');
   await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo', approvals: { posture: 'guarded' } }));
   assert.equal(await defaultPosture({ cwd: project, homeDir: home, processEnv: {} }, undefined, 'stratus'), 'guarded');
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
+    provider: 'demo',
+    approvals: { posture: 'review', rules: [{ tool: 'mcp.*', verdict: 'block' }], review: { timeoutMs: 5000 } },
+  }));
+  assert.equal(await defaultPosture({ cwd: project, homeDir: home, processEnv: {} }, undefined, 'stratus'), 'review');
+  assert.deepEqual(
+    await reviewSettingsIn({ cwd: project, homeDir: home, processEnv: {} }, undefined, 'stratus'),
+    { rules: [{ tool: 'mcp.*', verdict: 'block' }], timeoutMs: 5000 },
+  );
 
   await writeFile(path.join(home, '.stratus', 'config.json'), '{ not json');
   const elsewhere = await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-'));
@@ -16763,6 +17756,159 @@ test('the slack block is read from the operator\'s config, never a cloned reposi
   assert.deepEqual(await loadServeSlack({ homeDir: home, cwd: project, processEnv: {} }, undefined, () => {}), {});
 });
 
+test('concurrentScheduledTurns is read from the operator\'s config only, and a bad one leaves every agent at 1', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-concurrent-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-concurrent-project-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ concurrentScheduledTurns: { atlas: 2 } }));
+  const warnings: string[] = [];
+  assert.deepEqual(
+    await loadServeConcurrentScheduledTurns({ homeDir: home, cwd: home, processEnv: {} }, undefined, (line) => warnings.push(line)),
+    { atlas: 2 },
+  );
+  assert.equal(warnings.length, 0, warnings.join('\n'));
+
+  // A cloned repository cannot raise how many turns an agent runs at once.
+  await writeFile(path.join(project, 'stratus.config.json'), JSON.stringify({ provider: 'demo', concurrentScheduledTurns: { atlas: 8, nova: 8 } }));
+  assert.deepEqual(
+    await loadServeConcurrentScheduledTurns({ homeDir: home, cwd: project, processEnv: {} }, undefined, (line) => warnings.push(line)),
+    { atlas: 2 },
+  );
+  assert.match(warnings[0] ?? '', /ignoring concurrentScheduledTurns in .*stratus\.config\.json: a project-local config cannot decide .*Using ~\/\.stratus\/config\.json instead/);
+
+  // A limit that is not one: the config file refuses it, so nobody gets a
+  // raised limit by accident, and the line says which entry.
+  warnings.length = 0;
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ concurrentScheduledTurns: { atlas: 2, nova: 0 } }));
+  assert.deepEqual(await loadServeConcurrentScheduledTurns({ homeDir: home, cwd: home, processEnv: {} }, undefined, (line) => warnings.push(line)), {});
+  assert.match(warnings[0] ?? '', /ignoring concurrentScheduledTurns \(.*Invalid concurrentScheduledTurns\.nova .*: 0\. Use a whole number/);
+
+  // No block anywhere: every agent keeps 1.
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo' }));
+  assert.deepEqual(await loadServeConcurrentScheduledTurns({ homeDir: home, cwd: home, processEnv: {} }, undefined, () => {}), {});
+});
+
+test('tasks is read from the operator\'s config only, and a bad one leaves background tasks off', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-tasks-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-tasks-project-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ tasks: { enabled: true, maxRunningPerAgent: { atlas: 5 } } }));
+  const warnings: string[] = [];
+  assert.deepEqual(
+    await loadServeTasks({ homeDir: home, cwd: home, processEnv: {} }, undefined, (line) => warnings.push(line)),
+    { enabled: true, maxRunningPerAgent: { atlas: 5 } },
+  );
+  assert.equal(warnings.length, 0, warnings.join('\n'));
+
+  // A cloned repository can neither raise the cap nor turn tasks on or off.
+  await writeFile(path.join(project, 'stratus.config.json'), JSON.stringify({ provider: 'demo', tasks: { enabled: false, maxRunningPerAgent: { atlas: 50 } } }));
+  assert.deepEqual(
+    await loadServeTasks({ homeDir: home, cwd: project, processEnv: {} }, undefined, (line) => warnings.push(line)),
+    { enabled: true, maxRunningPerAgent: { atlas: 5 } },
+  );
+  assert.match(warnings[0] ?? '', /ignoring tasks in .*stratus\.config\.json: a project-local config cannot decide .*Using ~\/\.stratus\/config\.json instead/);
+
+  // A value that is not one: the config file refuses it, and the daemon
+  // starts no background tasks rather than guessing what was meant.
+  warnings.length = 0;
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ tasks: { enabled: true, maxRunningPerAgent: { atlas: 0 } } }));
+  assert.deepEqual(await loadServeTasks({ homeDir: home, cwd: home, processEnv: {} }, undefined, (line) => warnings.push(line)), { enabled: false });
+  assert.match(warnings[0] ?? '', /ignoring tasks \(.*Invalid tasks\.maxRunningPerAgent\.atlas .*: 0\..*background tasks stay off/);
+
+  // No block anywhere: the gateway's defaults.
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo' }));
+  assert.deepEqual(await loadServeTasks({ homeDir: home, cwd: home, processEnv: {} }, undefined, () => {}), {});
+});
+
+test('serve says whether background tasks are on, and each agent\'s cap', async () => {
+  const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-tasks-'));
+  await mkdir(path.join(serveHome, '.stratus'), { recursive: true });
+  const run = async (tasks: unknown) => {
+    await writeFile(path.join(serveHome, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo', tasks }));
+    const { streams, output } = createStreams();
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 150);
+    const code = await runCli({
+      argv: ['serve', '--no-events', '--no-api'],
+      streams,
+      env: { homeDir: serveHome, cwd: serveHome, processEnv: {}, shutdownSignal: controller.signal },
+    });
+    return { code, ...output };
+  };
+  const ran = async (tasks: unknown): Promise<string> => {
+    const { code, stdout, stderr } = await run(tasks);
+    assert.equal(code, 0, stderr);
+    return stdout;
+  };
+  assert.match(await ran({ enabled: true, maxRunningPerAgent: { atlas: 5 } }), /background tasks: on, up to 3 running per agent \(atlas 5\)/);
+  assert.match(await ran({ enabled: true }), /background tasks: on, up to 3 running per agent\n/);
+  assert.match(await ran({ enabled: false }), /background tasks: off \(tasks\.enabled is false\)/);
+  // On unless the config says otherwise.
+  assert.match(await ran(undefined), /background tasks: on, up to 3 running per agent\n/);
+  assert.match(await ran({ maxRunningPerAgent: { atlas: 5 } }), /background tasks: on, up to 3 running per agent \(atlas 5\)/);
+
+  // A cap that isn't one: the daemon doesn't start, and says which entry.
+  const refused = await run({ enabled: true, maxRunningPerAgent: { atlas: 0 } });
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stderr, /Invalid tasks\.maxRunningPerAgent\.atlas/);
+  assert.doesNotMatch(refused.stdout, /stratusd ready/);
+});
+
+test('turnMinutes and agentTurnMinutes are read from the operator\'s config only, and a bad one leaves the default', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-turn-minutes-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-turn-minutes-project-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ turnMinutes: 90, agentTurnMinutes: { atlas: 240, nova: 0 } }));
+  const warnings: string[] = [];
+  assert.deepEqual(
+    await loadServeTurnMinutes({ homeDir: home, cwd: home, processEnv: {} }, undefined, (line) => warnings.push(line)),
+    { turnMinutes: 90, agentTurnMinutes: { atlas: 240, nova: 0 } },
+  );
+  assert.equal(warnings.length, 0, warnings.join('\n'));
+
+  // A cloned repository can neither lift the limit nor cut the operator's agents off.
+  await writeFile(path.join(project, 'stratus.config.json'), JSON.stringify({ provider: 'demo', turnMinutes: 0, agentTurnMinutes: { atlas: 1 } }));
+  assert.deepEqual(
+    await loadServeTurnMinutes({ homeDir: home, cwd: project, processEnv: {} }, undefined, (line) => warnings.push(line)),
+    { turnMinutes: 90, agentTurnMinutes: { atlas: 240, nova: 0 } },
+  );
+  assert.match(warnings[0] ?? '', /ignoring turnMinutes in .*stratus\.config\.json: a project-local config cannot decide how long .*Using ~\/\.stratus\/config\.json instead/);
+  assert.match(warnings[1] ?? '', /ignoring agentTurnMinutes in .*stratus\.config\.json/);
+
+  // A value that is not one: the file refuses it, and every agent keeps the gateway's default.
+  warnings.length = 0;
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ turnMinutes: -1 }));
+  assert.deepEqual(await loadServeTurnMinutes({ homeDir: home, cwd: home, processEnv: {} }, undefined, (line) => warnings.push(line)), { agentTurnMinutes: {} });
+  assert.match(warnings[0] ?? '', /ignoring turnMinutes \(.*Invalid turnMinutes .*: -1\. Use a whole number of minutes/);
+
+  // No block anywhere: the gateway's default.
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo' }));
+  assert.deepEqual(await loadServeTurnMinutes({ homeDir: home, cwd: home, processEnv: {} }, undefined, () => {}), { agentTurnMinutes: {} });
+});
+
+test('serve says each turn\'s time limit, and the agents with their own', async () => {
+  const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-turn-minutes-'));
+  await mkdir(path.join(serveHome, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(serveHome, '.stratus', 'agents', 'nova.md'), '---\nname: Nova\nid: nova\n---\n\nYou are Nova.\n');
+  const ran = async (limits: Record<string, unknown>): Promise<string> => {
+    await writeFile(path.join(serveHome, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo', ...limits }));
+    const { streams, output } = createStreams();
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 150);
+    const code = await runCli({
+      argv: ['serve', '--no-events', '--no-api'],
+      streams,
+      env: { homeDir: serveHome, cwd: serveHome, processEnv: {}, shutdownSignal: controller.signal },
+    });
+    assert.equal(code, 0, output.stderr);
+    return output.stdout;
+  };
+  assert.match(await ran({}), /turn time limit: 2 hours per turn\n/);
+  assert.match(await ran({ turnMinutes: 90 }), /turn time limit: 90 minutes per turn\n/);
+  assert.match(await ran({ turnMinutes: 0, agentTurnMinutes: { nova: 30 } }), /turn time limit: none \(nova 30 minutes\)\n/);
+  assert.match(await ran({ agentTurnMinutes: { nova: 0 } }), /turn time limit: 2 hours per turn \(nova none\)\n/);
+});
+
 test('a project config that shadows the global one does not suppress the global principals policy', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-principals-home-'));
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-principals-project-'));
@@ -16869,7 +18015,7 @@ test('an agent created after the review is not overwritten without --force', asy
   assert.equal(await readFile(path.join(home, '.stratus', 'agents', 'scribe.md'), 'utf8'), 'somebody else\n');
 });
 
-test('an id the configured default soul holds is refused, and so is the built-in one', async () => {
+test('an id the configured default soul holds is refused, and stratus is not held back', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   // Outside `agents/`, so a roster read does not see it — but the daemon
@@ -16880,7 +18026,6 @@ test('an id the configured default soul holds is refused, and so is the built-in
   const source = await writeTemplateDir({
     'template.json': EXAMPLE_MANIFEST,
     'agents/ava.md': '---\nname: Ava\n---\n\nthe template one\n',
-    'agents/stratus.md': '---\nname: Stratus\n---\n\nthe reserved id\n',
   });
 
   const { streams, output } = createStreams();
@@ -16892,8 +18037,21 @@ test('an id the configured default soul holds is refused, and so is the built-in
 
   assert.equal(code, 1);
   assert.match(output.stdout, /cannot install ava\.md: something already claims the id ava/);
-  assert.match(output.stdout, /cannot install stratus\.md: something already claims the id stratus/);
-  assert.deepEqual(await readdir(path.join(home, '.stratus', 'agents')), [], 'neither was written');
+  assert.deepEqual(await readdir(path.join(home, '.stratus', 'agents')), [], 'nothing was written');
+
+  // No agent lives in code, so a template's stratus is an ordinary new agent.
+  const second = await writeTemplateDir({
+    'template.json': EXAMPLE_MANIFEST,
+    'agents/stratus.md': '---\nname: Stratus\n---\n\nnot reserved any more\n',
+  });
+  const added = createStreams();
+  const addedCode = await runCli({
+    argv: ['template', 'add', second, '--yes'],
+    streams: added.streams,
+    env: { homeDir: home, cwd: home, processEnv: {} },
+  });
+  assert.equal(addedCode, 0, added.output.stdout + added.output.stderr);
+  assert.doesNotMatch(added.output.stdout, /cannot install stratus\.md/);
 });
 
 test('the review lists skills in every layout the installer accepts', async () => {
@@ -16988,9 +18146,9 @@ test('stratus reports its own version, without asking npm or touching state', as
 // path a global install takes — rather than through a fake module host.
 
 const seamHome = async (config: Record<string, unknown>): Promise<string> => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-seams-'));
-  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
-  await writeFile(path.join(home, '.stratus', 'config.json'), `${JSON.stringify(config)}\n`);
+  const home = await agentHome('stratus-seams-');
+  const soul = path.join(home, '.stratus', 'agents', 'stratus.md');
+  await writeFile(path.join(home, '.stratus', 'config.json'), `${JSON.stringify({ soul, ...config })}\n`);
   return home;
 };
 
@@ -17062,7 +18220,7 @@ test('a command that fails after its arguments parsed prints the error and not t
   assert.doesNotMatch(output.stderr, /Usage:/);
 });
 
-test('a mistyped command still prints the help under the error', async () => {
+test('a mistyped command still points at its help under the error', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   for (const [argv, error] of [
     [['run', '--bogus'], /^Error: Unknown option: --bogus$/m],
@@ -17073,7 +18231,8 @@ test('a mistyped command still prints the help under the error', async () => {
     const exitCode = await runCli({ argv: [...argv], streams, env: { homeDir: home, cwd: home, processEnv: {} } });
     assert.equal(exitCode, 1, argv.join(' '));
     assert.match(output.stderr, error);
-    assert.match(output.stderr, /Usage:/, argv.join(' '));
+    assert.match(output.stderr, new RegExp(`^Run \`stratus ${argv[0]} --help\` for its usage\\.$`, 'm'), argv.join(' '));
+    assert.doesNotMatch(output.stderr, /Usage:/, 'one line, not the whole help');
   }
 });
 
@@ -17092,7 +18251,7 @@ test('re-running setup keeps the executor and memoryStore selections it has no m
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: () => true,
       setupInput: Readable.from(['9\n']),
     },
@@ -17112,7 +18271,7 @@ test('re-running setup keeps the output and turn bounds it has no menu for', asy
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   await writeFile(
     path.join(home, '.stratus', 'config.json'),
-    `${JSON.stringify({ provider: 'demo', maxTokens: 4096, maxTurns: 24, agentMaxTurns: { atlas: 300 }, autoContinue: { nova: true } })}\n`,
+    `${JSON.stringify({ provider: 'demo', maxTokens: 4096, maxTurns: 24, agentMaxTurns: { atlas: 300 }, turnMinutes: 90, agentTurnMinutes: { atlas: 0 }, autoContinue: { nova: true }, concurrentScheduledTurns: { atlas: 2 }, tasks: { enabled: true, maxRunningPerAgent: { atlas: 5 } } })}\n`,
   );
   const { streams } = createStreams();
   await runCli({
@@ -17122,7 +18281,7 @@ test('re-running setup keeps the output and turn bounds it has no menu for', asy
       cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')),
       homeDir: home,
       processEnv: {},
-      serviceRunner: stubServiceRunner,
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
       packageResolver: () => true,
       setupInput: Readable.from(['9\n']),
     },
@@ -17131,7 +18290,11 @@ test('re-running setup keeps the output and turn bounds it has no menu for', asy
   assert.equal(config.maxTokens, 4096);
   assert.equal(config.maxTurns, 24);
   assert.deepEqual(config.agentMaxTurns, { atlas: 300 });
+  assert.equal(config.turnMinutes, 90);
+  assert.deepEqual(config.agentTurnMinutes, { atlas: 0 });
   assert.deepEqual(config.autoContinue, { nova: true });
+  assert.deepEqual(config.concurrentScheduledTurns, { atlas: 2 });
+  assert.deepEqual(config.tasks, { enabled: true, maxRunningPerAgent: { atlas: 5 } });
 });
 
 test('a provider nobody registered is refused by name, with what is registered', async () => {
@@ -17206,7 +18369,7 @@ test('a plugin executor selected by a trusted config runs the commands, and a se
   // released on the way out — a store's open file, a browser — exactly as
   // it is after a run that failed.
   const disposeMarker = path.join(home, 'disposed');
-  await writeFile(path.join(home, '.stratus', 'config.json'), `${JSON.stringify({ executor: 'sandbox', plugins: { 'stratus-plugin-fixture-executor': { disposeMarker } } })}\n`);
+  await writeFile(path.join(home, '.stratus', 'config.json'), `${JSON.stringify({ soul: path.join(home, '.stratus', 'agents', 'stratus.md'), executor: 'sandbox', plugins: { 'stratus-plugin-fixture-executor': { disposeMarker } } })}\n`);
   const refused = createStreams();
   const refusedCode = await runCli({
     argv: ['run', '--prompt', 'please use the echo tool'],
@@ -17277,7 +18440,7 @@ test('a project-local config cannot deselect the executor or memory store a trus
   const exitCode = await runCli({
     argv: ['run', '--prompt', 'please use the echo tool', '--format', 'json'],
     streams,
-    env: { homeDir: home, cwd, processEnv: { STRATUS_PROVIDER: 'demo' } },
+    env: { homeDir: home, cwd, processEnv: { STRATUS_PROVIDER: 'demo', STRATUS_SOUL: path.join(home, '.stratus', 'agents', 'stratus.md') } },
   });
 
   assert.equal(exitCode, 0, output.stderr);
@@ -17380,6 +18543,11 @@ test('serve --log-format json puts exactly the log file\'s records on stdout, an
     filed.some((record) => record.event === 'session.completed' && record.sessionId === 's-json' && record.agentId === 'ava'),
     `the turn's completion is a record: ${stdout}`,
   );
+  // And it says how long the turn took, so reply times are in the log.
+  const done = filed.find((record) => record.event === 'session.completed' && record.sessionId === 's-json');
+  const timing = done?.detail as { turnMs?: unknown; toolCalls?: unknown } | undefined;
+  assert.ok(typeof timing?.turnMs === 'number' && timing.turnMs >= 0, JSON.stringify(done));
+  assert.equal(timing?.toolCalls, 0);
   assert.ok(filed.some((record) => /stratusd ready/.test(String(record.msg))));
   assert.doesNotMatch(stdout, /hello/, 'the prompt is not in the log');
   assert.doesNotMatch(stdout, /Press Ctrl\+C/);
@@ -17458,7 +18626,7 @@ test('stratus health reports a serving daemon in one line, or as JSON', async ()
     const escaped = url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(
       text.output.stdout,
-      new RegExp(`^stratusd ok at ${escaped} — version \\S+, up \\d+s, 2 agents, 0 sessions, 0 approvals pending\\n$`),
+      new RegExp(`^stratusd ok at ${escaped} — version \\S+, up \\d+s, 1 agent, 0 sessions, 0 approvals pending\\n$`),
     );
 
     const json = createStreams();
@@ -17491,7 +18659,7 @@ test('stratus health fails in one sentence when no daemon is serving, and migrat
   assert.equal(await runCli({ argv: ['health'], streams: down.streams, env }), 1);
   assert.match(
     down.output.stderr,
-    /^Error: stratusd is not serving — .*gateway\.json does not exist.*still starting or restarting.*Start it with `stratus serve` or `stratus service start`/,
+    /^Error: stratusd is not running for this home, and no --gateway was given\. Start it with `stratus serve` or `stratus service start`/,
   );
   assert.doesNotMatch(down.output.stderr, /Usage:/);
   assert.doesNotMatch(down.output.stderr, /state migration/);
@@ -17501,7 +18669,7 @@ test('stratus health fails in one sentence when no daemon is serving, and migrat
   assert.equal(await runCli({ argv: ['health', '--format', 'json'], streams: json.streams, env }), 1);
   const payload = JSON.parse(json.output.stdout) as { ok: boolean; error: string };
   assert.equal(payload.ok, false);
-  assert.match(payload.error, /stratusd is not serving/);
+  assert.match(payload.error, /stratusd is not running/);
 
   // Nothing answering where it was pointed — what a gateway.json left
   // behind by a killed daemon produces — says where it looked.
@@ -17673,7 +18841,7 @@ test('an announced restart under --log-format json keeps stdout JSON, and the ne
 
   const base = await watched.apiUrl;
   const token = (await readFile(path.join(serveHome, '.stratus', 'gateway-token'), 'utf8')).trim();
-  const accepted = await postJson(`${base}/api/v1/restart`, token, { reason: 'test', drainTimeoutMs: 5000 });
+  const accepted = await postRestart(base, token, { reason: 'test', drainTimeoutMs: 5000 });
   assert.equal(accepted.status, 202, accepted.body);
   assert.equal(await serving, 0);
 
@@ -17782,4 +18950,162 @@ test('stratus memory list and audit name every fact a merge replaced, and the ev
     },
   });
   assert.deepEqual(merged, { tool: 'memory.remember', ok: true, entry: 'ava:memory:3', supersedes: ['ava:memory:1', 'ava:memory:2'] });
+});
+
+// `stratus tasks`, a thin client of the control API's task routes.
+
+test('parseCommand reads stratus tasks and stratus tasks cancel', () => {
+  assert.deepEqual(parseCommand(['tasks']), { command: 'tasks', action: 'list', format: 'text' });
+  assert.deepEqual(
+    parseCommand(['tasks', '--agent', 'ava', '--format', 'json', '--gateway', 'http://10.0.0.5:4123', '--token', 't']),
+    { command: 'tasks', action: 'list', agentId: 'ava', format: 'json', gateway: 'http://10.0.0.5:4123', token: 't' },
+  );
+  assert.deepEqual(parseCommand(['tasks', 'cancel', 't_01ABC']), { command: 'tasks', action: 'cancel', taskId: 't_01ABC', format: 'text' });
+  assert.deepEqual(
+    parseCommand(['tasks', 'cancel', '--format', 'json', 't_01ABC']),
+    { command: 'tasks', action: 'cancel', taskId: 't_01ABC', format: 'json' },
+  );
+  assert.throws(() => parseCommand(['tasks', 'cancel']), /tasks cancel needs the task id/);
+  assert.throws(() => parseCommand(['tasks', 'cancel', 't_1', 't_2']), /Unexpected argument: t_2/);
+  assert.throws(() => parseCommand(['tasks', 'cancel', 't_1', '--agent', 'ava']), /Unknown option: --agent/);
+  assert.throws(() => parseCommand(['tasks', 'list']), /Unexpected argument: list/);
+  assert.throws(() => parseCommand(['tasks', '--format', 'yaml']), /Unsupported format: yaml/);
+  assert.deepEqual(parseCommand(['tasks', '--help']), { command: 'help' });
+});
+
+test('stratus tasks lists the daemon\'s tasks: who, when, steps, id, and whether the outcome is in the conversation', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-tasks-list-'));
+  const base = { originSessionId: 'slack:ava:C1:1.1', updatedAt: '2026-11-13T10:00:00.000Z' };
+  // Newest first, the order GET /api/v1/tasks answers in.
+  const rows = [
+    { ...base, id: 't_RUN', agentId: 'ava', workerAgentId: 'mia', workerSessionId: 'w1', status: 'running', delivery: 'pending', steps: 3, createdAt: '2026-11-13T10:04:00.000Z' },
+    { ...base, id: 't_STOP', agentId: 'ava', workerAgentId: 'ava', workerSessionId: 'w2', status: 'running', delivery: 'pending', stoppedBy: 'U123', steps: 1, createdAt: '2026-11-13T10:03:00.000Z' },
+    { ...base, id: 't_OWED', agentId: 'ava', workerAgentId: 'ava', workerSessionId: 'w3', status: 'failed', delivery: 'pending', steps: 2, createdAt: '2026-11-13T10:02:00.000Z', endedAt: '2026-11-13T10:02:30.000Z' },
+    { ...base, id: 't_DONE', agentId: 'bea', workerAgentId: 'bea', workerSessionId: 'w4', status: 'cancelled', delivery: 'delivered', stoppedBy: 'cli', steps: 0, createdAt: '2026-11-13T10:01:00.000Z', endedAt: '2026-11-13T10:01:30.000Z' },
+    { ...base, id: 't_GONE', agentId: 'bea', workerAgentId: 'bea', workerSessionId: 'w5', status: 'completed', delivery: 'dropped', steps: 4, createdAt: '2026-11-13T10:00:00.000Z', endedAt: '2026-11-13T10:00:30.000Z' },
+  ];
+  const asked: string[] = [];
+  const fetchStub = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    asked.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`);
+    const agent = url.searchParams.get('agent');
+    return new Response(JSON.stringify({ tasks: rows.filter((row) => agent === null || row.agentId === agent) }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const env = { homeDir: home, cwd: home, processEnv: {}, fetch: fetchStub };
+  const run = async (argv: string[]) => {
+    const streams = createStreams();
+    const code = await runCli({ argv: ['tasks', '--gateway', 'http://127.0.0.1:9', '--token', 't', ...argv], streams: streams.streams, env });
+    return { code, ...streams.output };
+  };
+
+  const all = await run([]);
+  assert.equal(all.code, 0, all.stderr);
+  assert.equal(asked.at(-1), 'GET /api/v1/tasks');
+  assert.deepEqual(all.stdout.split('\n'), [
+    'running    ava → mia  2026-11-13T10:04:00.000Z  3 steps  t_RUN',
+    'running    ava        2026-11-13T10:03:00.000Z  1 step   t_STOP  stopped by U123, stopping',
+    'failed     ava        2026-11-13T10:02:00.000Z  2 steps  t_OWED  not in the conversation yet',
+    'cancelled  bea        2026-11-13T10:01:00.000Z  0 steps  t_DONE  stopped from the CLI; in the conversation',
+    'completed  bea        2026-11-13T10:00:00.000Z  4 steps  t_GONE  dropped: its conversation is gone',
+    '',
+  ]);
+
+  const bea = await run(['--agent', 'bea', '--format', 'json']);
+  assert.equal(asked.at(-1), 'GET /api/v1/tasks?agent=bea');
+  assert.deepEqual(JSON.parse(bea.stdout), { tasks: [rows[3], rows[4]] });
+
+  const none = await run(['--agent', 'cy']);
+  assert.equal(none.stdout, 'No background tasks started by cy.\n');
+});
+
+test('stratus tasks cancel asks the daemon to stop one, and says what happened', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-tasks-cancel-'));
+  const answers: Record<string, { status: number; body: unknown }> = {
+    t_RUN: { status: 200, body: { task: 't_RUN', stopped: true } },
+    t_AGAIN: { status: 200, body: { task: 't_AGAIN', stopped: true, already: true, stoppedBy: 'dashboard' } },
+    t_DONE: { status: 200, body: { task: 't_DONE', stopped: false, status: 'completed' } },
+    t_NOPE: { status: 404, body: { error: { code: 'task_not_found', message: 'No task with id t_NOPE. `stratus tasks` lists them.' } } },
+  };
+  const asked: string[] = [];
+  const fetchStub = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    asked.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+    const id = /^\/api\/v1\/tasks\/([^/]+)\/cancel$/.exec(url.pathname)?.[1] ?? '';
+    const answer = answers[decodeURIComponent(id)] ?? { status: 500, body: {} };
+    return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const env = { homeDir: home, cwd: home, processEnv: {}, fetch: fetchStub };
+  const run = async (argv: string[]) => {
+    const streams = createStreams();
+    const code = await runCli({ argv: ['tasks', 'cancel', '--gateway', 'http://127.0.0.1:9', '--token', 't', ...argv], streams: streams.streams, env });
+    return { code, ...streams.output };
+  };
+
+  const stopping = await run(['t_RUN']);
+  assert.equal(stopping.code, 0, stopping.stderr);
+  assert.equal(asked.at(-1), 'POST /api/v1/tasks/t_RUN/cancel');
+  assert.equal(stopping.stdout, 'Stopping t_RUN. Its conversation gets a notice that it was cancelled.\n');
+
+  assert.equal((await run(['t_AGAIN'])).stdout, 't_AGAIN is already stopping (stopped from the dashboard).\n');
+  const done = await run(['t_DONE']);
+  assert.equal(done.code, 0);
+  assert.equal(done.stdout, 't_DONE had already ended (completed), so nothing was stopped.\n');
+  assert.deepEqual(JSON.parse((await run(['t_DONE', '--format', 'json'])).stdout), answers.t_DONE!.body);
+
+  const missing = await run(['t_NOPE']);
+  assert.equal(missing.code, 1);
+  assert.equal(missing.stdout, '');
+  assert.equal(missing.stderr, 'Error: No task with id t_NOPE. `stratus tasks` lists them.\n');
+
+  // An id is a path segment, so one with a slash can't reach another route.
+  await run(['t_1/../../sessions']);
+  assert.equal(asked.at(-1), 'POST /api/v1/tasks/t_1%2F..%2F..%2Fsessions/cancel');
+});
+
+test('stratus tasks and stratus tasks cancel reach the running daemon\'s tasks', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-tasks-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'ava.md'), '---\nname: ava\nid: ava\nprovider: demo\n---\n\nYou are ava.\n');
+  const env = { homeDir: home, cwd: home, processEnv: {} };
+  const cli = async (argv: string[]) => {
+    const streams = createStreams();
+    const code = await runCli({ argv, streams: streams.streams, env });
+    return { code, ...streams.output };
+  };
+
+  await withServedApi(home, async () => {
+    assert.equal((await cli(['tasks'])).stdout, 'No background tasks.\n');
+
+    // A row as the gateway's task store writes it, after the daemon's start
+    // so its restart sweep leaves it alone: a task whose worker this
+    // process isn't running.
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(fleetDbPath({ homeDir: home }));
+    try {
+      db.prepare(`
+        INSERT INTO tasks (id, agent_id, worker_agent_id, origin_session_id, worker_session_id, prompt_digest, status, delivery, created_at, updated_at)
+        VALUES ('t_LIVE', 'ava', 'ava', 'o-1', 'o-1:delegate:ava:1:t_LIVE', 'd', 'running', 'pending', '2026-11-13T10:00:00.000Z', '2026-11-13T10:00:00.000Z')
+      `).run();
+    } finally {
+      db.close();
+    }
+
+    const listed = await cli(['tasks']);
+    assert.equal(listed.code, 0, listed.stderr);
+    assert.equal(listed.stdout, 'running  ava  2026-11-13T10:00:00.000Z  0 steps  t_LIVE\n');
+
+    const cancelled = await cli(['tasks', 'cancel', 't_LIVE']);
+    assert.equal(cancelled.code, 0, cancelled.stderr);
+    assert.equal(cancelled.stdout, 'Stopping t_LIVE. Its conversation gets a notice that it was cancelled.\n');
+    const after = await cli(['tasks', '--format', 'json']);
+    assert.deepEqual((JSON.parse(after.stdout) as { tasks: Array<{ id: string; stoppedBy?: string }> }).tasks.map((task) => [task.id, task.stoppedBy]), [['t_LIVE', 'cli']]);
+
+    const missing = await cli(['tasks', 'cancel', 't_NOPE']);
+    assert.equal(missing.code, 1);
+    assert.match(missing.stderr, /^Error: No task with id t_NOPE\./);
+  });
+
+  const down = await cli(['tasks']);
+  assert.equal(down.code, 1);
+  assert.match(down.stderr, /^Error: no running daemon found/);
 });

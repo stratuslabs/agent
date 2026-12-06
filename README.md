@@ -14,7 +14,9 @@ remembers tomorrow what you told it today. The core stays lean. Everything
 else is a plugin you add when you want it.
 
 > **Pre-1.0:** expect breaking changes between minor versions. Check
-> [Updating](docs/guides/updating.md) before you upgrade.
+> [Updating](docs/guides/updating.md) before you upgrade, and
+> [Known limitations](docs/concepts/limitations.md) for what doesn't work
+> yet.
 
 ## Quickstart
 
@@ -99,9 +101,17 @@ More in [Agents](docs/concepts/agents.md).
 
 Everything else is in [`docs/`](docs/README.md).
 
+## Get help
+
+- **A bug or a feature request:** [open an issue](https://github.com/stratuslabs/agent/issues/new/choose).
+- **A security problem:** report it privately, as [`SECURITY.md`](SECURITY.md)
+  describes, not in a public issue.
+- **Anything else you'd rather not post in public:** hey@stratuslabs.com.
+
 ## From source
 
 ```bash
+# Node 25+ no longer ships Corepack: npm install -g corepack
 corepack enable && corepack prepare pnpm@10.18.3 --activate
 git clone https://github.com/stratuslabs/agent.git && cd agent
 pnpm install --frozen-lockfile
@@ -109,7 +119,8 @@ pnpm build && pnpm typecheck && pnpm test    # what CI runs
 node packages/cli/dist/bin.js setup          # the CLI from the checkout
 ```
 
-Read [`CLAUDE.md`](CLAUDE.md) before opening a PR.
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a PR. Report
+security problems privately, as [`SECURITY.md`](SECURITY.md) describes.
 
 ## License
 

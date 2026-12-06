@@ -54,6 +54,20 @@ export const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 export const DEFAULT_OPENAI_MODEL = 'gpt-4.1-mini';
 
 /**
+ * `value` without its trailing slashes: how a base URL is compared with
+ * another and joined to a path. A loop, not `replace(/\/+$/, '')`, because
+ * that regex restarts at every slash of a run that is not at the end:
+ * 40,000 slashes and then an `x` took 2.4 s (CodeQL js/polynomial-redos).
+ */
+export const withoutTrailingSlashes = (value: string): string => {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+};
+
+/**
  * The model the Anthropic provider runs when nothing names one. Restated
  * from `@stratusagent/provider-anthropic` rather than imported, so the CLI
  * and the control API can name a default without loading the adapter; a
@@ -62,17 +76,27 @@ export const DEFAULT_OPENAI_MODEL = 'gpt-4.1-mini';
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
 
 /**
+ * The model a ChatGPT sign-in runs when nothing names one: codex's, since a
+ * ChatGPT plan serves the codex lineup. Setup's picker offers what the
+ * signed-in account lists instead; whether a plan serves this one through
+ * the Responses API is checked live, not known here.
+ */
+export const DEFAULT_CHATGPT_MODEL = DEFAULT_CODEX_MODEL;
+
+/**
  * The model a built-in provider runs when no flag, environment variable,
  * soul or config names one. The one table resolution, the roster, setup,
  * `agent new` and the help text read. A provider a plugin registered has
  * its own default, which nothing here knows.
  */
-export const defaultModelFor = (provider: CredentialProviderName): string =>
+export const defaultModelFor = (provider: CredentialProviderName | 'chatgpt'): string =>
   provider === 'anthropic'
     ? DEFAULT_ANTHROPIC_MODEL
     : provider === 'codex'
       ? DEFAULT_CODEX_MODEL
-      : DEFAULT_OPENAI_MODEL;
+      : provider === 'chatgpt'
+        ? DEFAULT_CHATGPT_MODEL
+        : DEFAULT_OPENAI_MODEL;
 
 /**
  * Read a provider selection into its resolved form. A built-in name is
@@ -92,7 +116,7 @@ export const parseProviderName = (value: string, label: string): StratusProvider
   }
 
   throw new Error(
-    `Unsupported provider in ${label}: ${value}. Use demo, anthropic, openai, codex, or the name a plugin registers (lowercase, hyphens).`,
+    `Unsupported provider in ${label}: ${value}. Use demo, anthropic, openai, codex, chatgpt, or the name a plugin registers (lowercase, hyphens).`,
   );
 };
 

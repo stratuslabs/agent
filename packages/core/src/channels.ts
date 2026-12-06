@@ -138,6 +138,23 @@ export interface SessionRouting {
   unaddressed?: boolean;
 }
 
+/** What `GatewayLike.stopTasks` found and did. */
+export interface TasksStop {
+  /**
+   * How many tasks the conversation started are running in this process,
+   * each now stopping. 0 means there was nothing to stop. Counted before
+   * anything is awaited, and a task an earlier stop reached that hasn't
+   * ended yet still counts, the way `abortTurns` counts a stopped turn.
+   */
+  open: number;
+  /**
+   * The tasks whose stop this call wrote, oldest first, once each is
+   * written and its turn aborted. A task that had already finished, or that
+   * an earlier stop reached first, isn't in it. Never rejects.
+   */
+  stopped: Promise<string[]>;
+}
+
 export interface GatewayLike {
   dispatch(input: {
     sessionId: string;
@@ -154,7 +171,7 @@ export interface GatewayLike {
     addressed?: boolean;
     /**
      * Said to the agent, but possibly needing no answer — see
-     * `RunInput.replyOptional` in `@stratusagent/core` (card 601). The turn
+     * `RunInput.replyOptional` in `@stratusagent/core`. The turn
      * may end with nothing, and the adapter posts nothing for it. A host
      * without it ignores the field, and the turn then owes an answer.
      */
@@ -206,7 +223,7 @@ export interface GatewayLike {
      * Opts into merged turns: sent while the session's turn runs, this
      * message may be answered by one next turn together with others that
      * queued — or, when the running turn was opted in too, by that turn,
-     * which reads it at its next tool step (steering, card 948). Called
+     * which reads it at its next tool step (steering). Called
      * before the dispatch settles when it was absorbed into a turn another
      * message's caller renders, which posts the answer, so this one takes
      * down anything of its own and posts nothing. A host without it ignores
@@ -235,6 +252,16 @@ export interface GatewayLike {
    * signal. The adapter decides who may stop; the host asks nothing.
    */
   abortTurns?(sessionId: string, reason: string): number;
+  /**
+   * Stops every background task a session started that is running in this
+   * process, as `stoppedBy` (a person's id in the channel), the way a
+   * person's Stop in that conversation means it. Each goes through the
+   * host's one cancel, so the stop is written before anything is aborted,
+   * and the task's outcome reaches the conversation as `cancelled`.
+   * Optional: a host without background tasks leaves a Stop reaching turns
+   * only. The adapter decides who may stop; the host asks nothing.
+   */
+  stopTasks?(sessionId: string, stoppedBy: string): TasksStop;
   /**
    * Where a durable session came from, or undefined if there is no such
    * session.
@@ -293,6 +320,12 @@ export interface GatewayLike {
     requestId: string;
     answer: ApprovalAnswer;
     actor?: string;
+    /**
+     * True only when the person was shown the call's whole input. An
+     * adapter that cuts long arguments leaves it off for a cut prompt; see
+     * `ApprovalOutcome.shownInFull`.
+     */
+    shownInFull?: boolean;
     /**
      * `undeliverable` when the adapter settled the request itself because
      * it could not put it to anyone. Defaults to `decided`, which means a
@@ -648,7 +681,7 @@ export interface ChannelAdapter {
    * Posts one message from the agent into the conversation `sessionId` is
    * replying in, while its turn is still running: what `message.say` asks
    * for when the agent needs the person, or has news for them, before it
-   * finishes (card 1009). Optional: a channel without it, or a session it
+   * finishes. Optional: a channel without it, or a session it
    * has no live turn for, leaves the agent to say it in its reply.
    *
    * Resolves once the message has landed, in order after anything the turn
@@ -777,8 +810,10 @@ export interface ChannelAdapter {
    * Connects, reconnects or drops only what changed and leaves every other
    * connection alone, so a conversation on an unchanged app never notices.
    * Settings other than the secrets come from wherever `start` read them,
-   * which for the daemon is the config it started with: a reload changes
-   * which apps are connected, never how an agent is configured.
+   * which for the daemon is the config it started with, with one
+   * exception a channel may make: who a connected agent answers to (who
+   * it admits, who may approve) can follow what the reload read, so a
+   * teammate added or removed takes effect without a restart. Slack does.
    *
    * Resolves once done. Rejects, with a reason for the log, only when the
    * reload could not run at all; one app that would not connect is the

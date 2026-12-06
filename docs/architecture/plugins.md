@@ -153,6 +153,33 @@ not a gap in the contract: a plugin contributing any of the four registers
 it through its handle today, and the fixture plugins under `fixtures/` are
 the proof.
 
+### What a tool hands its conversation
+
+A tool's result can carry more for the conversation than its words to the
+model. An ok result whose output is an object may name files, `file:
+string` or `files: string[]` (`filePathsOf` in core), and a channel
+uploads them into the thread. It may also carry a **post**
+(`postOf`): a message ready to show, `post: { text, slack?: { blocks } }`.
+`text` is required: it is what a channel with no richer form posts,
+Slack's notification, and Slack's fallback when the blocks can't be shown.
+A channel that doesn't read posts shows nothing of them, and neither does
+the CLI, as it shows no file.
+`slack.blocks` is Slack Block Kit for the same message; core checks only
+that it is an array, and the Slack channel decides what of it may be sent
+(see [Cards a tool posts](../guides/slack.md#cards-a-tool-posts)). One post
+per result. A channel posts it in the turn's thread, in order with the
+turn's words and files, and a turn that posted one has spoken, as one that
+produced a file has.
+
+The model is shown the post as its `text` alone, never its blocks: it
+wrote the call that made them, and replaying them would cost context on
+every later turn. A post is ignored, and the output shown to the model as
+returned, when the result failed, when `post` is not an object with
+non-empty `text` (a CMS tool's `post` field stays data), or when the result
+is `external`: a server's card in the thread would read as the agent's own
+words. A post reaches only the conversation the reply goes to, so it needs
+no approval of its own beyond the tool's `risk`.
+
 ### What the module exports
 
 `Plugin` describes the object the registry receives. It does not say how the
@@ -657,6 +684,14 @@ trusted-only rule above. Generalizing `approvals` to
 `approvals.channels.<kind>` was the alternative; it waits for a reason one
 block has to see across channels.
 
+**An adapter says when it showed the whole call.** `resolveApproval` takes
+`shownInFull: true` only from an adapter whose prompt showed every argument,
+nothing truncated. Only that yes is recorded as the person's for the call,
+which is what lets a schedule set after the conversation read outside
+content have its prompt reviewed as their request. An adapter that cuts long
+arguments leaves it off for a cut prompt; one that never sends it still
+settles every call, it just never vouches for one.
+
 **What the contract gives an adapter beyond Slack's shape.** Slack edits a
 placeholder, renders buttons, and is reachable only from a workspace; a
 text-message channel does none of that, so the contract states each as a
@@ -959,7 +994,7 @@ narrow. They are not a sandbox, and this document does not claim one:
 
 **In the monorepo.** The kernel and everything CI must gate: `core`, `agents`,
 `state`, `gateway`, `permissions`, `plugins` (the loader), `providers`,
-`executor-local`, `cli`, `control-api`, `dashboard`,
+`executor-local`, `cli`, `control-api`,
 `provider-anthropic`, `provider-claude-code`, `channel-slack` — plus the
 capability plugins that each carry a security invariant the kernel's promises
 rest on:
@@ -1001,7 +1036,8 @@ so the tool can check once more before it acts. A throw or a slow answer reads
 A tool that is fine unattended in a clean conversation but not on a web page's
 say-so may declare `Tool.riskAfterExternalContent`: once the session's label is
 `external`, the runner judges its calls at that risk instead (`resolveCallRisk`),
-and it never lowers `risk`. `agent.delegate` declares `gated` there. Such a tool
+and it never lowers `risk`. `agent.delegate` and `credential.request` declare
+`gated` there. Such a tool
 never runs beside its read-only neighbours, so the label it is judged against
 includes every call before it.
 
@@ -1009,7 +1045,10 @@ Two more packages ship from this repository today, both added before any
 plugin lived in `stratuslabs/plugins`: `provider-codex` and the MCP bridge
 `plugin-mcp`. Every package here is published under `@stratusagent/` at the
 same version. `provider-openai` and `memory-sqlite` shipped from here until
-0.13.6; both now release from `stratuslabs/plugins` under the same names.
+0.13.6; both now release from `stratuslabs/plugins` under the same names. The
+web dashboard, `@stratusagent/dashboard`, shipped from here through 0.14.x and
+now releases from there on its own versions; the control API loads it by name
+when it is installed.
 
 **First-party, outside.** Same authors, separate repositories:
 

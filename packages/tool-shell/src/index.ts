@@ -453,7 +453,7 @@ const sandboxed = async (
   // tracked separately rather than turned into a refusal here.
   // The workspace and the working directory are writable binds too, so an
   // operator's deniedPaths entry or a credential location the environment
-  // names inside either is refused the same way (card 605). Only those two
+  // names inside either is refused the same way. Only those two
   // kinds there: another agent's workspace that does not exist yet under a
   // broad cwd (~) is an ordinary state on a fresh install, and refusing
   // every command for it would break setups that work today.
@@ -831,14 +831,21 @@ export const createShellTool = (config: JsonObject = {}, options: ShellToolOptio
       if (options.ledger !== undefined) {
         context?.markTrust?.(await recordedLabel(options.ledger, session.agent.id));
       }
+      const credentialEnv = await credentialEnvFor(config, session, options.credentials);
       const settings = settingsFor(
         config,
         session,
         options.processEnv ?? process.env,
         options.workspaces,
         options.home,
-        await credentialEnvFor(config, session, options.credentials),
+        credentialEnv,
       );
+      // What the store put in the environment comes back masked if the
+      // command prints it (`printenv`, a CLI's debug output): the result goes
+      // into the transcript, every later model request, the event stream and
+      // whatever the model saves to memory. Values from `env` stay visible,
+      // as the operator wrote them where anyone reading the config sees them.
+      const redact = Object.values(credentialEnv);
       if (settings.cwd) {
         // `spawn` fails with a bare `ENOENT` naming the *shell* when its
         // working directory does not exist — which on a fresh install is
@@ -889,6 +896,7 @@ export const createShellTool = (config: JsonObject = {}, options: ShellToolOptio
         // stdout must not be held whole in the daemon's heap for a result
         // that is about to be cut to this size anyway.
         maxOutputBytes: settings.maxOutputBytes,
+        ...(redact.length > 0 ? { redact } : {}),
       };
     },
     // And again after: another turn of this agent may record a tainted

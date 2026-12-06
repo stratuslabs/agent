@@ -8,9 +8,11 @@ import {
   type PrincipalsConfig,
   type PluginsConfig,
   type SlackConfig,
+  type TasksConfig,
 } from '@stratusagent/state';
 import type { CliEnvironment } from './environment.ts';
 import type { CliApprovalMode } from './parse.ts';
+import type { ReviewSettings } from '@stratusagent/permissions';
 
 /**
  * A credential that exists only in this shell cannot reach the daemon: a
@@ -77,7 +79,7 @@ export const defaultPosture = async (
   env: CliEnvironment,
   configPath: string | undefined,
   agentId: string,
-): Promise<'open' | 'guarded' | 'unreadable'> => {
+): Promise<'open' | 'guarded' | 'review' | 'unreadable'> => {
   let block = await readTrustedConfigBlock('approvals', env, configPath).catch(() => ({ status: 'unreadable' as const }));
   if (block.status === 'untrusted') {
     block = await readGlobalConfigBlock('approvals', env).catch(() => ({ status: 'unreadable' as const }));
@@ -85,7 +87,37 @@ export const defaultPosture = async (
   if (block.status === 'unreadable' || block.status === 'untrusted') {
     return 'unreadable';
   }
-  return resolveAgentApprovals(block.status === 'present' ? block.value : undefined, agentId).posture === 'guarded' ? 'guarded' : 'open';
+  const posture = resolveAgentApprovals(block.status === 'present' ? block.value : undefined, agentId).posture;
+  return posture === 'guarded' || posture === 'review' ? posture : 'open';
+};
+
+/**
+ * The review posture's settings for this agent in the trusted config, for
+ * `stratus chat`/`run`, or undefined when the agent isn't on it (or the
+ * config can't be read, where `defaultPosture` has already failed closed).
+ * Read under the same trust rule: a cloned repo's block is ignored.
+ */
+export const reviewSettingsIn = async (
+  env: CliEnvironment,
+  configPath: string | undefined,
+  agentId: string,
+): Promise<ReviewSettings | undefined> => {
+  let block = await readTrustedConfigBlock('approvals', env, configPath).catch(() => ({ status: 'unreadable' as const }));
+  if (block.status === 'untrusted') {
+    block = await readGlobalConfigBlock('approvals', env).catch(() => ({ status: 'unreadable' as const }));
+  }
+  if (block.status !== 'present') {
+    return undefined;
+  }
+  const resolved = resolveAgentApprovals(block.value, agentId);
+  if (resolved.posture !== 'review') {
+    return undefined;
+  }
+  return {
+    ...(resolved.rules !== undefined ? { rules: resolved.rules } : {}),
+    ...(resolved.review?.shadow === true ? { shadow: true } : {}),
+    ...(resolved.review?.timeoutMs !== undefined ? { timeoutMs: resolved.review.timeoutMs } : {}),
+  };
 };
 
 /**
@@ -97,9 +129,18 @@ export const defaultPosture = async (
  * could not be read, more permissive than open.
  */
 export const unflaggedApprovals = (
-  posture: 'open' | 'guarded' | 'unreadable',
+  posture: 'open' | 'guarded' | 'review' | 'unreadable',
   fallback: CliApprovalMode,
-): { approvals: CliApprovalMode; approvalsDefaulted?: true } => {
+): { approvals: CliApprovalMode; approvalsDefaulted?: true; approvalsPosture?: 'review' } => {
+  if (posture === 'review') {
+    // Open at the terminal, with the review's rules on top: what the review
+    // would ask about asks here, and with nobody to ask it is refused.
+    // stratus chat/run have no reviewer model of their own, so a call that
+    // would reach it asks.
+    return fallback === 'always'
+      ? { approvals: 'open', approvalsDefaulted: true, approvalsPosture: 'review' }
+      : { approvals: 'open', approvalsPosture: 'review' };
+  }
   if (posture === 'open') {
     // With nobody to ask, open still runs gated calls but refuses what
     // would ask (dangerous, or gated after external content) rather than
@@ -191,6 +232,28 @@ export const loadServePrincipals = async (
   return block.status === 'present' ? block.value : {};
 };
 
+/** Who an agent's Slack app answers to: the trusted `approvals` and `principals` blocks. */
+export interface SlackPeople {
+  approvals: ApprovalsConfig;
+  principals: PrincipalsConfig;
+}
+
+/**
+ * The two blocks that decide who an agent's Slack app answers to, read
+ * again on every reload so a teammate added or removed while the daemon
+ * runs takes effect without a restart. Through `loadServeApprovals`
+ * and `loadServePrincipals`, so a reload follows the rules start does: a
+ * project-local block is ignored, and one that will not read fails closed.
+ */
+export const loadSlackPeople = async (
+  env: CliEnvironment,
+  configPath: string | undefined,
+  warn: (line: string) => void,
+): Promise<SlackPeople> => ({
+  approvals: await loadServeApprovals(env, configPath, warn),
+  principals: await loadServePrincipals(env, configPath, warn),
+});
+
 /**
  * The `slack` block — how agents present themselves in Slack — under the
  * `principals` rule: a project-local config is refused with a warning and
@@ -248,7 +311,7 @@ export const loadServeApi = async (
 };
 
 /**
- * The daemon's `events` block (card 590), only from a trusted location.
+ * The daemon's `events` block, only from a trusted location.
  * It opens a port meant to face the internet and decides who may wake the
  * daemon's agents, so a project-local config's block is ignored loudly,
  * the same as `api`.
@@ -387,6 +450,42 @@ export const loadServeAgentMaxTurns = async (
 };
 
 /**
+ * How long one turn may run (`turnMinutes`, and `agentTurnMinutes: {
+ * "<id>": n }` for one agent's own), in minutes, 0 for no limit. Trusted
+ * config only, for `maxTurns`'s reason: a clone must not lift the limit on
+ * the operator's agents, nor cut them off. Values are already checked when
+ * the file loads (a bad one makes it unreadable, warned here), so an
+ * unreadable file leaves the gateway's default for every agent.
+ */
+export const loadServeTurnMinutes = async (
+  env: CliEnvironment,
+  configPath: string | undefined,
+  warn: (line: string) => void,
+): Promise<{ turnMinutes?: number; agentTurnMinutes: Record<string, number> }> => {
+  const read = async <K extends 'turnMinutes' | 'agentTurnMinutes'>(key: K) => {
+    let block = await readTrustedConfigBlock(key, env, configPath);
+    if (block.status === 'untrusted') {
+      warn(
+        `ignoring ${key} in ${block.path}: a project-local config cannot decide how long this daemon's turns may run. `
+        + 'Using ~/.stratus/config.json instead.',
+      );
+      block = await readGlobalConfigBlock(key, env);
+    }
+    if (block.status === 'unreadable') {
+      warn(`ignoring ${key} (${block.error instanceof Error ? block.error.message : String(block.error)}); using the default`);
+      return undefined;
+    }
+    return block.status === 'present' ? block.value : undefined;
+  };
+  const turnMinutes = await read('turnMinutes');
+  const agentTurnMinutes = await read('agentTurnMinutes');
+  return {
+    ...(turnMinutes !== undefined ? { turnMinutes } : {}),
+    agentTurnMinutes: { ...(agentTurnMinutes ?? {}) },
+  };
+};
+
+/**
  * Which agents keep working past their budget (`autoContinue: { "<id>":
  * true | n }`), under `agentMaxTurns`'s trust rule and for its reason: it
  * spends the operator's tokens, and a soul can come from someone else's
@@ -427,6 +526,79 @@ export const loadServeAutoContinue = async (
     }
   }
   return settings;
+};
+
+/**
+ * How many of one agent's schedules may run a firing at once
+ * (`concurrentScheduledTurns: { "<id>": n }`), under `agentMaxTurns`'s trust
+ * rule and for its reason: a turn spends the operator's tokens, and a soul
+ * can come from someone else's template. An entry that isn't a whole number
+ * of at least 1 is ignored with a warning, so that agent keeps the default
+ * of one at a time.
+ */
+export const loadServeConcurrentScheduledTurns = async (
+  env: CliEnvironment,
+  configPath: string | undefined,
+  warn: (line: string) => void,
+): Promise<Record<string, number>> => {
+  let block = await readTrustedConfigBlock('concurrentScheduledTurns', env, configPath);
+  if (block.status === 'untrusted') {
+    warn(
+      `ignoring concurrentScheduledTurns in ${block.path}: a project-local config cannot decide how many turns `
+      + 'an agent runs at once. Using ~/.stratus/config.json instead.',
+    );
+    block = await readGlobalConfigBlock('concurrentScheduledTurns', env);
+  }
+  if (block.status === 'unreadable') {
+    warn(`ignoring concurrentScheduledTurns (${block.error instanceof Error ? block.error.message : String(block.error)})`);
+    return {};
+  }
+  if (block.status !== 'present') {
+    return {};
+  }
+  const value: unknown = block.value;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    warn('ignoring concurrentScheduledTurns: expected an object of agent ids to a number of scheduled turns, like { "atlas": 2 }');
+    return {};
+  }
+  const limits: Record<string, number> = {};
+  for (const [agentId, limit] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof limit === 'number' && Number.isInteger(limit) && limit >= 1) {
+      limits[agentId] = limit;
+    } else {
+      warn(`ignoring concurrentScheduledTurns.${agentId}: ${JSON.stringify(limit)} is not a whole number of scheduled turns at once, 1 or more`);
+    }
+  }
+  return limits;
+};
+
+/**
+ * Background tasks (`tasks: { enabled, maxRunningPerAgent }`), under
+ * `concurrentScheduledTurns`'s trust rule and for its reason: a task is a
+ * turn nobody watches, spending the operator's tokens, and a clone must not
+ * decide how many of those run. The config file has already refused a bad
+ * value, so the block that comes back is the one to use. When the
+ * operator's config can't be read, tasks are off: nothing starts unattended
+ * work on a policy nobody could read.
+ */
+export const loadServeTasks = async (
+  env: CliEnvironment,
+  configPath: string | undefined,
+  warn: (line: string) => void,
+): Promise<TasksConfig> => {
+  let block = await readTrustedConfigBlock('tasks', env, configPath);
+  if (block.status === 'untrusted') {
+    warn(
+      `ignoring tasks in ${block.path}: a project-local config cannot decide whether agents start background tasks `
+      + 'or how many run at once. Using ~/.stratus/config.json instead.',
+    );
+    block = await readGlobalConfigBlock('tasks', env);
+  }
+  if (block.status === 'unreadable') {
+    warn(`ignoring tasks (${block.error instanceof Error ? block.error.message : String(block.error)}); background tasks stay off`);
+    return { enabled: false };
+  }
+  return block.status === 'present' ? block.value : {};
 };
 
 /**

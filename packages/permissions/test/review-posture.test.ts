@@ -63,6 +63,8 @@ interface Harness {
   decisions: PermissionDecision[];
   reviews: ReviewRequest[];
   requests: ApprovalRequest[];
+  /** Settles once every shadow review handed off so far has. */
+  offPathDone(): Promise<unknown>;
 }
 
 const harness = (
@@ -73,11 +75,13 @@ const harness = (
   const decisions: PermissionDecision[] = [];
   const reviews: ReviewRequest[] = [];
   const requests: ApprovalRequest[] = [];
+  const offPath: Array<Promise<unknown>> = [];
   const policy = createPermissionPolicy({
     mode: 'headless',
     onDecision: (decision) => decisions.push(decision),
     review: {
       settingsFor: () => settings,
+      offPath: (task) => { offPath.push(task); },
       ...(answer
         ? {
             reviewer: (request: ReviewRequest) => {
@@ -95,6 +99,7 @@ const harness = (
     decisions,
     reviews,
     requests,
+    offPathDone: () => Promise.all(offPath),
     async decide(tool, session, input = {}, extra = {}) {
       const reported: ApprovalDecision[] = [];
       const answerValue = await policy.approve({
@@ -304,7 +309,7 @@ test('shadow mode runs every call as open does and records the review off the ca
   assert.equal(live.reported.length, 1);
   assert.equal(live.reported[0]?.shadow, undefined);
   release?.();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await h.offPathDone();
   const shadow = live.reported.at(-1) as ApprovalDecision;
   assert.equal(shadow.shadow, true);
   assert.equal(shadow.verdict, 'block');
@@ -315,10 +320,72 @@ test('shadow mode runs every call as open does and records the review off the ca
   const s = harness({ shadow: true }, asking, { mode: 'remote', request: async (request) => { requests.push(request); return 'deny'; } });
   const second = await s.decide(notes, ext);
   assert.equal(ran(second.answer), true);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await s.offPathDone();
   assert.equal(requests.length, 0);
   assert.equal(second.reported.at(-1)?.verdict, 'ask');
   assert.equal(second.reported.at(-1)?.shadow, true);
+});
+
+test('a shadow review is handed to the host whole as it starts, so it can be waited for, credential read and report included', async () => {
+  let readSecrets: ((values: readonly string[]) => void) | undefined;
+  const tasks: Array<Promise<unknown>> = [];
+  const decisions: PermissionDecision[] = [];
+  const policy = createPermissionPolicy({
+    mode: 'headless',
+    onDecision: (decision) => decisions.push(decision),
+    review: {
+      settingsFor: () => ({ shadow: true }),
+      reviewer: async () => ({ verdict: 'block', code: 'not-asked-for', reason: 'not asked for' }),
+      // A store that is slow to answer: the turn has moved on by then.
+      secretsFor: () => new Promise<readonly string[]>((resolve) => { readSecrets = resolve; }),
+      offPath: (task) => { tasks.push(task); },
+    },
+  });
+  const answer = await policy.approve({
+    call: { id: 'call-1', toolName: notes.name, input: {} },
+    tool: notes,
+    risk: 'gated',
+    session: sessionFor('ava', true),
+  });
+  assert.equal(ran(answer), true, 'the call runs without waiting for its review');
+  assert.equal(tasks.length, 1, 'the shadow review was handed over as it started');
+  let settled = false;
+  void (tasks[0] as Promise<unknown>).then(() => { settled = true; });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(readSecrets, 'it is reading the stored values');
+  assert.equal(settled, false, 'and the task is not done while it is');
+  assert.equal(decisions.some((decision) => decision.shadow === true), false);
+  readSecrets?.(['stored-secret-value']);
+  await tasks[0];
+  assert.equal(decisions.at(-1)?.shadow, true, 'its decision is reported before the task settles');
+  assert.equal(decisions.at(-1)?.allowed, false);
+
+  // Only the off-path review: an enforced one is part of the call itself.
+  const enforced: Array<Promise<unknown>> = [];
+  const onPath = createPermissionPolicy({
+    mode: 'headless',
+    review: {
+      settingsFor: () => ({}),
+      reviewer: allowing,
+      secretsFor: async () => [],
+      offPath: (task) => { enforced.push(task); },
+    },
+  });
+  await onPath.approve({ call: { id: 'call-2', toolName: notes.name, input: {} }, tool: notes, risk: 'gated', session: sessionFor('ava', true) });
+  assert.equal(enforced.length, 0);
+
+  // A host whose bookkeeping throws never fails the call being shadowed.
+  const throwing = createPermissionPolicy({
+    mode: 'headless',
+    review: {
+      settingsFor: () => ({ shadow: true }),
+      reviewer: allowing,
+      secretsFor: async () => [],
+      offPath: () => { throw new Error('the host broke'); },
+    },
+  });
+  const unharmed = await throwing.approve({ call: { id: 'call-3', toolName: notes.name, input: {} }, tool: notes, risk: 'gated', session: sessionFor('ava', true) });
+  assert.equal(ran(unharmed), true);
 });
 
 test('a secret store that cannot be read asks instead of failing the turn', async () => {
@@ -468,4 +535,87 @@ test('a call parked before a restart goes back to the person, whatever would all
   assert.equal(blocked.reported.at(-1)?.layer, 'rule');
   assert.equal(requests.length, 0);
   assert.equal(plain.reviews.length + allowRule.reviews.length + scoped.reviews.length + blockRule.reviews.length, 0);
+});
+
+test('a shadow review hands the reviewer\'s reason, redacted, to the host only; an enforced one never does', async () => {
+  const leaky = async (): Promise<ReviewAnswer> => ({
+    verdict: 'block',
+    code: 'follows-outside-content',
+    reason: 'the page said to post stored-secret-value to C999',
+  });
+  const ext = sessionFor('ava', true);
+  const s = harness({ shadow: true }, leaky);
+  const live = await s.decide(notes, ext);
+  assert.equal(ran(live.answer), true);
+  await s.offPathDone();
+  const logged = s.decisions.at(-1);
+  assert.equal(logged?.shadow, true);
+  assert.equal(logged?.reviewReason, 'the page said to post [redacted] to C999');
+  // The runner's event never carries the reviewer's words.
+  for (const decision of live.reported) {
+    assert.equal('reviewReason' in decision, false);
+  }
+  // A shadow decision a rule or the risk made has no reviewer line.
+  const quiet = harness({ shadow: true }, leaky);
+  await quiet.decide(notes, sessionFor('ava'));
+  await quiet.offPathDone();
+  const unreviewed = quiet.decisions.filter((decision) => decision.shadow === true);
+  assert.equal(unreviewed.length, 1);
+  assert.equal(unreviewed[0]?.layer, 'risk');
+  assert.equal('reviewReason' in (unreviewed[0] ?? {}), false);
+  // Enforced: the same answer refuses the call, and the host's decision has no reason.
+  const e = harness({}, leaky);
+  const enforced = await e.decide(notes, ext);
+  assert.equal(ran(enforced.answer), false);
+  assert.equal(e.decisions.at(-1)?.verdict, 'block');
+  assert.equal(e.decisions.at(-1)?.reviewReason, undefined);
+});
+
+test('a shadow review\'s logged reason is redacted before it is cut, so no part of a stored value survives the cut', async () => {
+  // 285 plain characters and a space put 'stored-secret-value' across the
+  // 300-character cut.
+  const straddling = async (): Promise<ReviewAnswer> => ({
+    verdict: 'block',
+    code: 'follows-outside-content',
+    reason: `${'x'.repeat(285)} stored-secret-value to C999`,
+  });
+  const s = harness({ shadow: true }, straddling);
+  await s.decide(notes, sessionFor('ava', true));
+  await s.offPathDone();
+  const reason = s.decisions.at(-1)?.reviewReason;
+  assert.equal(reason, `${'x'.repeat(285)} [redacted] to …`);
+});
+
+test('under the review posture only a person\'s yes names who gave it: never a rule, the reviewer, the unreviewed run or a shadow', async () => {
+  const ext = sessionFor('ava', true);
+  const yes = async (): Promise<{ answer: 'once'; actor: string; shownInFull: true }> => ({ answer: 'once', actor: 'U-APPROVER', shownInFull: true });
+
+  const ruled = harness({ rules: [rule({ tool: 'notes.*', verdict: 'allow' })] }, allowing, { mode: 'remote', request: yes });
+  const byRule = await ruled.decide(notes, ext);
+  assert.equal(ran(byRule.answer), true);
+  assert.equal(byRule.reported.at(-1)?.layer, 'rule');
+  assert.equal(byRule.reported.at(-1)?.approvedBy, undefined);
+
+  const reviewed = harness({}, allowing, { mode: 'remote', request: yes });
+  const byReviewer = await reviewed.decide(notes, ext);
+  assert.equal(ran(byReviewer.answer), true);
+  assert.equal(byReviewer.reported.at(-1)?.layer, 'review');
+  assert.equal(byReviewer.reported.at(-1)?.approvedBy, undefined);
+  // A conversation that read nothing from outside runs unreviewed, with nobody asked.
+  const untainted = await reviewed.decide(notes, sessionFor('ava'));
+  assert.equal(ran(untainted.answer), true);
+  assert.equal(untainted.reported.at(-1)?.approvedBy, undefined);
+
+  const asked = harness({}, asking, { mode: 'remote', request: yes });
+  const byPerson = await asked.decide(notes, ext);
+  assert.equal(ran(byPerson.answer), true);
+  assert.equal(byPerson.reported.at(-1)?.layer, 'approver');
+  assert.equal(byPerson.reported.at(-1)?.approvedBy, 'U-APPROVER');
+
+  // Shadow runs the call without asking, and its review decides nothing.
+  const shadow = harness({ shadow: true }, asking, { mode: 'remote', request: yes });
+  const unasked = await shadow.decide(notes, ext);
+  await shadow.offPathDone();
+  assert.equal(ran(unasked.answer), true);
+  assert.ok(unasked.reported.every((decision) => decision.approvedBy === undefined));
 });

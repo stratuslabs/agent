@@ -1,6 +1,8 @@
 import type { EffortLevel, JsonObject } from '@stratusagent/core';
 import type { ParsedSoul } from '@stratusagent/agents';
 import type { ClaudeCodeTransport, CodexTransport } from '@stratusagent/providers';
+import type { ReviewRule } from '@stratusagent/permissions';
+import type { ChatGPTSignInLocation } from './chatgpt-sign-in.ts';
 import {
   type RegisteredProviderName,
   type StratusProviderName,
@@ -18,7 +20,23 @@ import {
 export type ExternalContentApprovals = 'label' | 'gate';
 
 /** Whether gated tools ask. See `AgentApprovalConfig.posture`. */
-export type ApprovalPosture = 'open' | 'guarded';
+export type ApprovalPosture = 'open' | 'guarded' | 'review';
+
+/**
+ * How the review posture reviews. Each key overrides per agent on its own,
+ * so an agent can turn shadow off and keep the shared model.
+ */
+export interface ReviewApprovalConfig {
+  /** The model the reviewer runs on, on the agent's own provider. Default: the agent's model. */
+  model?: string;
+  /**
+   * Work the review out without acting on it: calls run as under `open`,
+   * and each decision is logged and shown marked shadow.
+   */
+  shadow?: boolean;
+  /** How long one review may take before the call is asked about instead. Default 20000. */
+  timeoutMs?: number;
+}
 
 /**
  * Who may approve one agent's gated calls, where they are asked, and what
@@ -56,8 +74,21 @@ export interface AgentApprovalConfig {
    * conversation that read the web back to asking. `guarded`: every gated
    * call asks (or, under `headless`, is refused) unless a scope or grant
    * covers it, which is the behavior before postures existed.
+   * `review`: like `open` until the conversation reads outside content;
+   * after that, the operator's `rules`, the built-in review rules and a
+   * reviewer model decide each gated call (allow, ask or block), and every
+   * ask is one-shot. See `review` and `rules`.
    */
   posture?: ApprovalPosture;
+  /** Under posture `review`: the reviewer's model, shadow mode and timeout. */
+  review?: ReviewApprovalConfig;
+  /**
+   * Under posture `review`: the operator's standing answers, first match
+   * wins, held in every session (an `allow` holds after outside content, a
+   * `block` always blocks). An agent's list comes before the top-level one.
+   * Ignored under `open` and `guarded`.
+   */
+  rules?: ReviewRule[];
   /**
    * How much an agent may do in its own workspace without asking.
    * `workspace`: commands that only read, and only inside the agent's
@@ -68,10 +99,10 @@ export interface AgentApprovalConfig {
   autonomy?: 'off' | 'workspace';
   /**
    * Commands the operator installed for the agent to use, which run without
-   * asking: `agentboard`, `pnpm test`, `gh pr`. Each is a command and
+   * asking: `gh pr`, `pnpm test`, `make`. Each is a command and
    * optionally the subcommands it is limited to; what follows may vary.
    * Additive, unlike the keys above: an agent's list adds to the top-level
-   * one, because "every agent uses agentboard, and Nova runs the tests" is
+   * one, because "every agent opens PRs, and Nova runs the tests" is
    * the shape this is written in.
    */
   commands?: string[];
@@ -177,7 +208,7 @@ export type PrincipalsAdmit = 'anyone' | 'principals';
  * is how every reply looked before `final` existed. `texts` is `final`
  * with each paragraph posted as a message of its own, the way a person
  * texts: code blocks, lists and a heading with its paragraph stay whole,
- * and a reply is at most five messages (card 951).
+ * and a reply is at most five messages.
  */
 export type SlackReplyMode = 'final' | 'stream' | 'texts';
 
@@ -200,7 +231,7 @@ export interface AgentSlackConfig {
   homeChannels?: string[];
   /**
    * Whether this agent answers when another team agent's Slack bot
-   * mentions it (card 513). Off by default. At the top level it turns it
+   * mentions it. Off by default. At the top level it turns it
    * on for every agent on this daemon; per agent it overrides that either
    * way. A team agent is one of this daemon's own agents or one listed in
    * `slack.team`; no other bot is ever answered.
@@ -261,7 +292,7 @@ export interface ApiConfig {
   publicUrl?: string;
 }
 
-/** How one event source proves who sent a delivery (card 590). */
+/** How one event source proves who sent a delivery. */
 export type EventSourceVerify = 'standard-webhooks' | 'github';
 
 /** One source the events listener takes deliveries for, at `/events/<id>`. */
@@ -443,17 +474,52 @@ export interface StratusConfigFile {
    */
   agentMaxTurns?: Record<string, number>;
   /**
+   * The longest one turn may run, in minutes, before it is stopped and
+   * fails saying so: wall clock, not counting time spent waiting on a
+   * person's approval. A background task is one worker turn, so it is the
+   * task's limit too. 0 means no limit. Default 120. Trusted config only,
+   * like `maxTurns`: raising it lets a turn spend longer, and lowering it
+   * cuts off the operator's own agents.
+   */
+  turnMinutes?: number;
+  /**
+   * Per-agent replacements for `turnMinutes`, keyed by agent id:
+   * `{ "atlas": 240 }`, 0 for no limit on that agent. Trusted config only.
+   */
+  agentTurnMinutes?: Record<string, number>;
+  /**
    * Agents that keep working past their budget instead of wrapping up,
    * keyed by agent id: `true` with no cap, a number for that many extra
    * allowances per message. Off for any agent not listed. Trusted config
    * only, like `maxTurns`: it spends the operator's tokens.
    */
   autoContinue?: Record<string, true | number>;
+  /**
+   * How many of one agent's schedules may run a firing at once, keyed by
+   * agent id: `{ "atlas": 2 }`. 1 for any agent not listed. One schedule
+   * still never overlaps itself, and event triggers keep their own cap.
+   * Trusted config only, like `maxTurns`: it spends the operator's tokens.
+   */
+  concurrentScheduledTurns?: Record<string, number>;
+  /**
+   * Background tasks (`agent.delegate` with `background: true`). `enabled`
+   * turns starting them on or off; `maxRunningPerAgent` raises or lowers
+   * how many one agent may have running at once, keyed by agent id:
+   * `{ "atlas": 5 }`, 3 for any agent not listed. Trusted config only, like
+   * `maxTurns`: a task is unattended work that spends the operator's tokens.
+   */
+  tasks?: TasksConfig;
+}
+
+/** The `tasks` block of a config file. */
+export interface TasksConfig {
+  enabled?: boolean;
+  maxRunningPerAgent?: Record<string, number>;
 }
 
 /** A resolved, ready-to-run fallback model (always a real provider). */
 export interface FallbackRuntime {
-  provider: 'anthropic' | 'openai' | 'codex' | RegisteredProviderName;
+  provider: 'anthropic' | 'openai' | 'codex' | 'chatgpt' | RegisteredProviderName;
   model: string;
   baseUrl?: string;
   apiKey?: string;
@@ -482,6 +548,12 @@ export interface FallbackRuntime {
    * fallback without one is skipped, not discovered broken mid-rescue.
    */
   codexSubscription?: true;
+  /**
+   * Where a chatgpt fallback's sign-in is kept. Set only when the file held
+   * one at resolution: like a codex fallback without its marker, one with
+   * none is skipped rather than discovered signed out mid-rescue.
+   */
+  signIn?: ChatGPTSignInLocation;
   /**
    * The primary's caching settings, carried so an Anthropic fallback honors
    * them too. Without this an operator who turned caching off would still
@@ -625,6 +697,25 @@ type RuntimeConfigVariant =
       fallback?: FallbackRuntime;
     }
   | {
+      provider: 'chatgpt';
+      model: string;
+      /**
+       * Where the install's ChatGPT sign-in is kept. Paths, not tokens: the
+       * provider reads the tokens on each request and refreshes them in that
+       * file, so a refresh never changes this config or the runner built
+       * from it. No key and no endpoint ride here: a ChatGPT sign-in is sent
+       * only to OpenAI.
+       */
+      signIn: ChatGPTSignInLocation;
+      systemPrompt?: string;
+      /** The transport seam, as on the openai variant: the Responses calls and the sign-in's own. */
+      fetch?: typeof fetch;
+      soul?: ParsedSoul;
+      /** Absolute path the soul was loaded from, for callers that re-read it. */
+      soulPath?: string;
+      fallback?: FallbackRuntime;
+    }
+  | {
       /**
        * A provider a plugin registered. No key, endpoint, or transport
        * rides here: a contributed provider takes its settings from its own
@@ -649,7 +740,7 @@ export type RuntimeConfig = RuntimeConfigVariant & {
    * Set when nothing chose a provider and the run took the only provider
    * with a stored sign-in. Hosts say so once, since no setting names it.
    */
-  inferredProvider?: CredentialProviderName;
+  inferredProvider?: CredentialProviderName | 'chatgpt';
   /**
    * The language the run writes in: the soul's `language:`, then the config
    * file's `language`. Absent means neither set one, and the prompt uses
@@ -660,15 +751,16 @@ export type RuntimeConfig = RuntimeConfigVariant & {
 
 /**
  * A runtime served by a built-in provider that carries a sign-in of its
- * own — every variant but `demo` and a plugin's. What the surfaces that
- * explain credentials (`doctor`, the control API's credential source, the
- * override warning) narrow on, so a contributed provider reads as "its
- * plugin's business" there rather than as a missing key.
+ * own — every variant but `demo`, a plugin's, and `chatgpt`, whose sign-in
+ * is a file of its own rather than a key or token on the config. What the
+ * surfaces that explain credentials (`doctor`, the control API's credential
+ * source, the override warning) narrow on, so a contributed provider reads
+ * as "its plugin's business" there rather than as a missing key.
  */
 export type SignedInRuntimeConfig = Extract<RuntimeConfig, { provider: CredentialProviderName }>;
 
 export const isSignedInRuntime = (config: RuntimeConfig): config is SignedInRuntimeConfig =>
-  isBuiltinProviderName(config.provider) && config.provider !== 'demo';
+  isBuiltinProviderName(config.provider) && config.provider !== 'demo' && config.provider !== 'chatgpt';
 
 /**
  * The provider/model/config selection for one run — the subset of a CLI

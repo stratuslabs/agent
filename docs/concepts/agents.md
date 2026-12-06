@@ -19,9 +19,47 @@ Stratus agents are designed to work like a teammate, not a stateless bot:
   its sessions, memory, and credentials stay on disk under that id. The
   registry refuses the id too, so a definition built in code cannot put
   it on the roster either.
+  With `background: true` the work runs as a
+  [background task](../reference/config.md#background-tasks) instead: the
+  call returns a task id at once, the conversation stays free, and the
+  result arrives in it as a new message when the task ends. An agent can
+  start a task as itself, which needs no `delegates:` entry.
 - **Routing.** `createAgentRouter` maps inbound work (a channel, a mention,
   a message) to the right agent, so the same person consistently answers in
   the same places.
+
+## Your first agent
+
+No agent is defined in code: every agent is a soul file you can read and
+edit. `stratus setup` makes your first one if there is none (it asks for a
+name; Enter keeps Stratus) and sets it as the default, the agent a turn
+reaches when it names none. `stratus agent new` makes one too, and offers to
+make it the default.
+
+Until there is one, `stratus run` and `stratus chat` exit saying how to make
+one, and a daemon starts but fails each turn with the same advice
+(`stratus doctor` says so too). A daemon that started before you made one
+keeps serving nobody until it reloads, so restart it (`stratus restart`).
+On a server or container with fresh state, run `stratus setup` or
+`stratus agent new` once, or mount a soul into `~/.stratus/agents`.
+
+Releases before this one served a built-in `stratus` agent from code. An
+install that used it (conversations, memory, a schedule, a Slack app or
+other channel binding, grants, or people, approver or Slack settings under
+`stratus` in its config) gets a `stratus.md` soul written after the upgrade,
+with the same persona and every tool. It becomes the default in your config
+when that has none, and also in the file `STRATUS_CONFIG` names, if you set
+one. Its conversations, memory, schedules, grants and Slack app carry on
+under the same id. The upgrade never overwrites a file:
+if `stratus.md` is another agent's, the soul is written as
+`stratus-agent.md`. It writes nothing when a soul already declares
+`stratus`. A soul whose id differs only in case (`Stratus`) is not taken
+for it, and the upgrade writes nothing beside it either; its start-up note
+says to change that soul's id to `stratus` to keep the old conversations and
+memory. An install that never used it gets nothing, and the agent is simply
+gone from its roster. That last check waits for the daemon's first start on
+the new release, or `stratus update`, so an older daemon still running can't
+start using `stratus` after it was made.
 
 ## Creating an agent
 
@@ -66,7 +104,6 @@ name: Blair
 provider: anthropic
 model: claude-opus-5-5
 tools:
-  - demo.echo
   - memory.*
 skills:
   - code-review
@@ -107,8 +144,8 @@ carries on with work it was already asked to do instead of asking
 permission for each step, and asks only the questions it cannot go on
 without, all at once, while it keeps doing what does not depend on them.
 
-The same section holds every agent to grounded claims, because a custom
-soul replaces the default persona and these must not go with it. It never
+The same section holds every agent to grounded claims, because every agent's persona comes from its soul, and a persona must not
+be able to drop these. It never
 invents a feature, a number, evidence, a customer fact, an experience, or
 work it did not do; it keeps proposals apart from facts and says exactly how
 far something got (drafted, saved, tested, sent, deployed, and verified are
@@ -133,8 +170,8 @@ file it was loaded from (named by its real path), that the file's contents
 are already in its instructions so there is nothing to open or reread, and
 where its workspace is. Under `stratus serve` it is also told that the
 daemon reads the soul again before every turn, so an edit reaches its next
-reply; `stratus run` reads it once and makes no such promise. The built-in
-agent has no soul file and hears only about its workspace. Without this, an
+reply; `stratus run` reads it once and makes no such promise. An agent defined in code, with no soul file, hears only about its
+workspace. Without this, an
 agent asked to reread an edited soul went looking for a `SOUL.md` in its
 workspace, the convention of other runtimes, and concluded it had none.
 
@@ -208,8 +245,10 @@ stratus agent new --format soul > my-agent.md   # generated identity, ready to e
 
 Two well-written example souls live in
 [`examples/souls/`](../../examples/souls) — they double as the format docs.
-A soul's provider/model are hints:
+A soul's provider/model are hints for a run:
 [`--provider`/`--model` flags and `STRATUS_*` env vars still win](../reference/config.md).
+Under `stratus serve` each pin wins instead, and `STRATUS_PROVIDER` and
+`STRATUS_MODEL` are only the default for what a soul doesn't pin.
 `provider:` may name a built-in or the name a
 [plugin provider](../guides/extending.md#providers) registers.
 
@@ -286,6 +325,100 @@ Codex, and plugin providers take no effort setting; the log says so. Any
 other value is refused when the soul is read. Like any soul edit, a change
 reaches conversations already under way on their next turn.
 
+## Front
+
+A `front:` block in a soul gives the agent a conversation side: the turns a
+person is waiting on run on a fast model with a few quick tools, and longer
+work goes to a [background task](../reference/config.md#background-tasks) on
+the agent itself, which runs on the agent's own model and tools.
+
+```markdown
+---
+name: Ava
+model: claude-opus-5-5
+tools: ["*"]
+front:
+  model: claude-haiku-5-5
+  # provider: anthropic       optional; the agent's own when omitted
+  # tools: [fs.read, ...]     optional; replaces the quick set below
+---
+```
+
+- **Which turns.** A message on a channel (Slack, Discord, iMessage),
+  `stratus chat`, the dashboard and the control API's session routes, and a
+  background task's outcome notice run as the front. Schedule and trigger
+  firings, background task workers, delegations and sub-agents run on the
+  agent's own model and tools, as they would without the block.
+- **Which tools.** Always `agent.delegate`, `agent.tasks`,
+  `agent.cancelTask` and `agent.messageTask`, plus a quick set:
+  `memory.recall`, `memory.remember`, `message.read`, `message.send`,
+  `fs.read`, `fs.list` and `fs.search`. `front.tools` replaces the quick set.
+  Nothing else, not even the `credential.request` every other turn holds (a
+  task asks for a key instead). Neither list ever grants a tool the soul's
+  own `tools:` does not, and with no
+  `tools:` the front gets only the safe ones of its set, as any turn would.
+  `skill.read` follows `skills:` as it does on every turn. No writes, shell or
+  web by default: add one to `front.tools` and the front waits on it.
+- **A small budget.** A front turn stops after 8 tool steps, or the agent's
+  own limit when that is lower, and wraps up with what it has instead of
+  continuing.
+- **When the front model fails** (an outage, a rate limit), that call is
+  answered by the agent's own model, and the next call tries the front again.
+  `stratus serve` logs `<id>: the front model failed (<error name>); this
+  call answers on the agent's own model`, without the provider's message,
+  which can quote the conversation.
+- **Same agent.** One name, one memory, one set of credentials and one Slack
+  app. The front is told in its prompt that it is the conversation side and
+  to hand longer work to a background task, so the soul does not have to say
+  it. `effort:` applies to the front's model too.
+
+Put the front on an API runtime where you can: the Anthropic API with a
+key, or an OpenAI-compatible service. A Claude subscription runs through the
+Claude Code runtime, and `codex` through the Codex one, and both run every
+call through a CLI subprocess, so each quick reply waits on one starting.
+`front.provider` chooses another *provider* than the agent's own, for
+example the work on `codex` and the front on `anthropic`. It doesn't choose
+a sign-in: a front and a model on the same provider use the agent's one
+sign-in for it, so an agent signed in with a Claude subscription and no API
+key runs an `anthropic` front on Claude Code too.
+
+The model is always named: there is no hidden default, and
+`claude-haiku-5-5` is the suggested one. `stratus agents` and the control
+API's `GET /agents` show it. A `front.provider` or `front.model` that cannot
+be resolved (a provider with no credential) fails the turn with the reason
+rather than quietly answering on the agent's own model.
+
+A build from before `front:` refuses a soul that has one, as it refuses any
+key it does not know, so remove the block before going back to an older
+version. Deleting the block turns the front off; nothing else is left behind.
+
+## Deleting an agent
+
+The dashboard's Delete agent (agent settings), or `DELETE /api/v1/agents/:id`
+on the control API, takes an agent off the roster without destroying
+anything you can't get back:
+
+- Its soul moves to `~/.stratus/removed-agents/<id>-<time>.md`. When the
+  soul lives in the agents folder (`~/Agents/<id>/soul.md`), that file moves
+  and the link to it goes; the agent's `workspace/` stays in the folder,
+  since those are files it produced. A soul you linked in from somewhere
+  else (a dotfiles checkout) is never moved: only the link is.
+- Its schedules are cancelled, and its standing grants are revoked, so a
+  new agent later given the same id asks again instead of inheriting them.
+- Its conversations and memory stay under `~/.stratus/agents/<id>/`, and so
+  do its own sign-in and Slack tokens in the credentials file
+  (`stratus signin remove` and `stratus channel remove` clear those).
+
+It stops answering everywhere at once. To bring it back, move the soul back
+to `~/.stratus/agents/<id>.md` (or back into its agents-folder directory
+and link it) and reload the roster; creating a new agent with the same id
+picks up its conversations and memory too.
+
+A soul your config names as the default can't be deleted (change the
+config first). An agent with a conversation running
+or waiting on an approval is refused until that turn is stopped or
+answered.
+
 ## Ids are not labels
 
 Frontmatter may set `id:` explicitly, and it keys the agent's sessions,
@@ -332,11 +465,7 @@ Slack tokens in that state either: a roster that would not load cannot
 prove which ids are missing, and the tokens at risk belong to agents that
 are perfectly fine. (An unreadable *single* soul still degrades to a
 warning — one broken file never takes the team down. A collision has no
-correct winner, which is the difference.) The built-in `stratus` id is
-reserved: souls claiming it are skipped — including two of them, since
-neither was going to get the id, so their agreeing on it is not a collision
-to refuse over — in any case it is spelled, since `agents/Stratus/` is the
-built-in agent's own state directory wherever the filesystem folds case.
+correct winner, which is the difference.)
 
 Two ids the **filesystem** would treat as one name are the same collision,
 and are refused the same way. An id names the agent's directory under
@@ -352,7 +481,7 @@ on the laptop finds the problem at the worst moment. Rename one of the two.
 
 The configured default soul is held to the same rule from the other side.
 It does not live on the roster, so it is checked against the agents already
-registered when it resolves: a default whose id would open a roster agent's
-directory — or the built-in `stratus`'s — is ignored with a line saying so,
-and agentId-less turns route to the built-in until you rename one of them.
+registered when it resolves: a default whose id would open a roster agent's directory is ignored with a
+line saying so, and turns that name no agent fail until you rename one of
+them.
 The roster agent keeps serving either way.

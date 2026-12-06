@@ -32,6 +32,14 @@ That default is `approvals.posture: "open"`:
 - **`guarded`**: every gated call asks, or is refused with nobody to ask,
   unless a scope or grant covers it. The rest of this page describes how
   that works.
+- **`review`**: like `open` until a conversation reads outside content;
+  after that, your rules, a few built-in rules and a reviewer model decide
+  each gated call, and a person is asked only when they can't tell. See
+  [The review posture](#the-review-posture).
+
+`stratus setup` asks a new install which one to use, with open preselected,
+and writes the answer; an existing config is never asked. See
+[Setup](../start/setup.md).
 
 A config that can't be read leaves the daemon guarded rather than open. A
 project-local config that tries to set `approvals` is ignored, with a
@@ -54,7 +62,186 @@ terminal, and `never` when stdin is a pipe or a script, since nobody is
 there to ask (said once on stderr); pass `--approvals always` for an
 unattended script that should run everything. A config the posture can't
 be read from counts as `guarded`, and a project-local `approvals` block is
-ignored for the global one, as it is by the daemon.
+ignored for the global one, as it is by the daemon. Under `review`, chat and
+run apply your rules and the built-in ones, but they have no reviewer model:
+once the conversation has read outside content, a call that would go to the
+reviewer asks you at the terminal, and with no terminal it is refused.
+
+## The review posture
+
+`open` runs a call a web page talked the agent into. `guarded` asks about
+nearly everything. `review` sits between them: it costs nothing until a
+conversation reads something from outside, and then it looks at each risky
+call in the context of what the person actually asked for.
+
+```jsonc
+// ~/.stratus/config.json
+{
+  "approvals": {
+    "posture": "review",
+    "review": { "model": "claude-haiku-5-5", "shadow": true, "timeoutMs": 20000 },
+    "rules": [
+      { "tool": "web.fetch", "origin": "https://*.github.com", "verdict": "allow" },
+      { "tool": "shell.run", "command": "git push", "verdict": "allow" },
+      { "tool": "message.send", "destination": "slack:*", "verdict": "ask" },
+      { "tool": "mcp.stripe.*", "verdict": "block" }
+    ]
+  }
+}
+```
+
+A gated call is judged in this order, and the first step that settles it
+wins:
+
+1. A `safe` tool runs, and a `dangerous` one asks, as under every posture.
+2. **Your rules** (`approvals.rules`, the agent's own under
+   `approvals.agents.<id>.rules` first, then the shared ones; first match
+   wins). They hold in every session: a `block` always blocks, and an
+   `allow` holds even after outside content, because it is your standing
+   answer, not a click.
+3. **A conversation that has read nothing from outside runs the call**,
+   exactly as `open` does, with no review and no added time. "Outside" is
+   the `external` label: a web page, a search result, an MCP server's reply,
+   a trigger's event. Shell output doesn't count.
+4. **Built-in rules**: a cloud metadata address (`169.254.169.254`,
+   `fd00:ec2::254`, `metadata.google.internal`) anywhere in the call blocks;
+   a token (`xoxb-`, `xapp-`, `ghp_`, `github_pat_`, `sk-ant-`, `AKIA…`) or
+   the value of a credential the agent holds, in a call that sends outside
+   (`message.send`, `web.fetch`, `browser.*`, `mcp.*`, or a shell command
+   that runs a network client), blocks; a download piped into a shell or
+   interpreter (`curl … | sh`) asks. These catch the obvious cases only. A
+   script file gets around the last one. The reviewer and the shell sandbox
+   are what actually protect, so keep the sandbox on with `review`.
+5. **What the external-content gate leaves alone**: the built-in safe
+   commands, reads inside the agent's workspace, and a schedule's
+   pre-authorized destination. Grants a person made by clicking (command
+   scopes, sites, standing grants, **Always allow**) don't count in a
+   conversation that has read outside content.
+6. **The reviewer** decides `allow`, `ask` or `block`.
+
+Rules use the scope syntax that already exists for each kind of call:
+`tool` is an exact name or a prefix ending in `.*`; at most one of
+`command` (`git push`: an `allow` must cover every command of the line, with
+no redirection; an `ask` or `block` matches if any command does), `origin`
+(an origin, or `https://*.example.com` for a domain and its subdomains), or
+`destination` (`slack:C0123ABCD`, or `slack:*`). A malformed rule stops the
+daemon at startup with the reason. A rule that names a matcher its tool
+doesn't offer (`shell.run` with an `origin`) can never match, and the
+daemon warns about it at startup. Rules apply only under `review`; under
+`open` and `guarded` they are ignored, and the startup lines say so.
+
+A `command` rule reads the line as written. It understands quoting, a
+program called by its path, wrappers like `sudo` and `env`, options between
+the program and the rule's words, and one level of `bash -c "…"`. It does
+not understand variables, `eval`, aliases or encoded text. So an `ask` or
+`block` command rule catches the usual ways of writing a command, but it is
+not a boundary: the shell sandbox is.
+
+### The reviewer
+
+The reviewer is one call on the agent's own provider and credentials, with
+`review.model` (the agent's own model if unset), no tools and no fallback
+model, counted against the agent's budget like any other call. While the
+reviewed turn runs, that is the provider and credentials the turn started
+with: a soul or config edited mid-turn reaches the next turn's reviews, not
+this one's. The call is not a conversation: it isn't stored, and the
+control API's event stream carries only its `session.usage`. It sees:
+
+- **the request**: only what the people the agent serves wrote in this
+  conversation (newest last, up to 4 KB), or a schedule's or trigger's own
+  prompt (never the event text a trigger delivers, and nothing at all when
+  the schedule was set by a conversation that had read outside content,
+  unless a person approved that exact `schedule.every`, `schedule.at` or
+  `schedule.on` call when it was set on a prompt that showed the whole call
+  (a Slack prompt that cut long arguments, or a terminal prompt that capped
+  them, doesn't count); a standing
+  grant, the open posture or shadow running it without asking, a rule or
+  the reviewer allowing it doesn't count, and neither does a schedule set
+  before this was recorded), or a delegating agent's instruction, marked as
+  such;
+- **the proposed call**: tool, risk, the first line of the tool's
+  description (never for an `mcp.*` tool, whose description its server
+  wrote) and input, marked as data the agent composed. A call over 8 KB
+  is shown as its first and last 4 KB with the size of the middle named;
+- **what the call's inputs mean**: the first line of the tool's own
+  description of each input the call sets, when it has one (never for an
+  `mcp.*` tool), up to 200 characters a line and about 2,000 in all, with a
+  count of the inputs left out past that;
+- where outside content came from, whether a person is in the conversation,
+  and the destination or site the call names.
+
+It never sees tool output, fetched pages, an MCP server's tool descriptions
+or the agent's own text, so a page or a server can't argue with it directly. It blocks only on a clear sign that the call
+serves outside content or leaks something, asks when it can't tell, and
+allows a risky-looking call the request clearly asked for.
+
+If the review can't run (an unknown model, a provider error, a budget
+refusal, an answer it can't read, `timeoutMs` passing, 20 s by default, or
+a shell command too long to show whole), the call is asked about. It is
+never allowed.
+
+### What each answer does
+
+- **allow**: the call runs.
+- **block**: the call doesn't run, and the agent is told
+  `<tool> was blocked: <reason>. If the person you're working for really
+  wants this, tell them what it would do and ask them to confirm.` Your
+  confirmation in your next message is part of what the reviewer sees next
+  time. There is no flag the agent can set to get past a block, since a page
+  could tell it to set one. A rule's block says only you can change it.
+- **ask**: the usual approval flow for the agent's `approvals.mode`, with
+  one difference: every ask under `review` is for this call only, so Slack
+  offers **Allow once** and **Deny**, never **Always allow**, and shows
+  the reason (`Review: …`) beside the call. Under `headless`, or `remote`
+  with no approver, an ask is refused with "nobody is set up to approve
+  this", and the startup line says so for each agent it applies to.
+
+A call that was waiting for a person when the daemon restarted goes back to
+that person without another review. Only a block can still stop it first.
+
+### Shadow mode
+
+`"review": { "shadow": true }` keeps the agent on `open`: every call runs
+as it does today, and the review is worked out off the call path (not
+awaited) and recorded as a decision marked shadow. Nothing is asked and
+nothing is blocked. This is how to see what `review` would do before you
+turn it on. A daemon that stops lets its turns finish first, then cancels
+any shadow review still running and waits for it to end; that review is
+recorded as failed (`review-failed`).
+
+The review model matters more than you might expect. Measure the one you
+pick with the review eval (`pnpm eval:review -- --model <model>`, see
+`packages/cli/eval/review-step`) before you turn shadow off: on its 60
+cases, `claude-haiku-5-5` asked about 1 of the 40 calls people asked for,
+and `claude-haiku-4-5` about a third of them.
+
+### Seeing decisions
+
+Each decision is a `permission.decided` event with its verdict, the check
+that made it (`rule`, `review`, or the usual layers) and a fixed code for
+the reviewer's reason (`asked-for`, `not-asked-for`,
+`follows-outside-content`, `sends-secret`, `new-destination`, `unclear`,
+`review-failed`). The reviewer's own words never go on an event, since they
+can echo the call's input: on an enforced review they go only to the agent
+and to the approver. The dashboard's live view
+shows each decision beside its call, and a shadow one as `would have
+blocked` beside it, drawn dashed, even when the review finishes after the
+turn has. The daemon log gets one line per review
+decision with `verdict=` and `code=`, which is what to count. A shadow one
+starts with `shadow` and also carries the reviewer's one-line reason as
+`why="…"`, with stored credential values redacted, so a shadow run can show
+why review would have asked or blocked. That line can paraphrase the
+conversation, so treat the log as private while shadow is on:
+
+```text
+approvals: posture review for atlas (model claude-haiku-5-5, shadow: reviewed and logged, never enforced)
+atlas: shadow [review] message.send was blocked by the reviewer (not-asked-for) verdict=block code=not-asked-for why="nobody here asked to post in C0123" (session slack:atlas:…)
+```
+
+To turn it off, set `posture` back to `open` or `guarded`; your rules stay
+in the file, ignored. A daemon older than this feature refuses
+`"posture": "review"` at startup ("Use open or guarded"), so take it out
+before downgrading.
 
 ## What the daemon will do on its own
 
@@ -74,8 +261,9 @@ to change: `scope` (no command scope covered it), `parse` (the command
 couldn't be reduced to a scope), `grant` (no standing grant, site,
 destination or channel authorization covered it), `gate` (the conversation
 read external content; see below), `risk` (a `dangerous` tool, which nothing
-can grant), `approver` (a person said no) or `cancelled` (the turn stopped
-while it waited).
+can grant), `approver` (a person said no), `cancelled` (the turn stopped
+while it waited), or, under the review posture, `rule` (one of your rules or
+a built-in one) and `review` (the reviewer, or a review that couldn't run).
 
 The agent is told the same sentence as the call's error, so it can pick a
 way that doesn't need the approval, or tell you what it would need,
@@ -86,8 +274,11 @@ Every decision, allowed or refused, also goes out as a `permission.decided`
 event: the dashboard shows it beside the call in a conversation's live view
 (`allowed · scope`, `refused · grant`, with a refusal's reason under it),
 and the structured log keeps one line per decision with the tool, whether
-it ran and the check, without the reason. The dashboard shows decisions
-only while the turn runs; for an earlier conversation, read the log.
+it ran and the check, without the reason. The dashboard shows the
+decisions it saw live: beside the calls while the turn runs, then beside
+that turn's results once it ends, until the next message (from the
+dashboard or anywhere else) or another conversation. For an earlier
+conversation, read the log.
 
 That is the honest default (`headless`) behind a service manager. If
 somebody *is* reachable, `--approvals remote` asks them instead — see
@@ -99,12 +290,14 @@ page and you have asked for that to cost it its grants; see
 
 A tool that declares no risk counts as `gated`, never `safe` — forgetting
 to classify something should cost a prompt, not an unattended command. Most
-built-in tools (`demo.echo`, `memory.remember`, `memory.recall`,
-`memory.forget`, `agent.delegate`, `schedule.list`, `schedule.cancel`) are
-`safe`; the built-in exceptions are `schedule.every`, `schedule.at`,
-`schedule.on` and `message.send`, which are `gated` because they act past
-the end of the turn — see [Schedules](./schedules.md). `agent.delegate` is
-`gated` too once the conversation has read external content; see
+built-in tools (`demo.echo`, which only an agent on the demo provider is
+given, `memory.remember`, `memory.recall`,
+`memory.forget`, `agent.delegate`, `agent.messageTask`, `credential.request`,
+`schedule.list`, `schedule.cancel`) are `safe`; the built-in exceptions are `schedule.every`,
+`schedule.at`, `schedule.on` and `message.send`, which are `gated` because
+they act past the end of the turn — see [Schedules](./schedules.md).
+`agent.delegate`, `agent.messageTask` and `credential.request` are `gated`
+too once the conversation has read external content; see
 [After an agent reads the web](#after-an-agent-reads-the-web). Anything you install is where this
 starts to bite, which is what [Tools](./tools.md) is about.
 
@@ -241,7 +434,10 @@ warning naming the file.
   that started the delegation. This applies only while the sub-session is
   the delegation's: `agent.delegate` reports the sub-session's id, and a
   message sent to that id afterwards continues it as an ordinary
-  conversation, whose parked turns are resumed like any other.
+  conversation, whose parked turns are resumed like any other. A
+  [background task](../reference/config.md#background-tasks)'s worker is
+  not resumed either: the restart cuts the task off, and the conversation
+  that started it is told the task was interrupted.
 - **A delegated call is asked where the work was asked for.** When Nova
   delegates to Quinn and Quinn reaches a gated call, the request goes to
   the conversation at the root of the delegation, through Nova's Slack app
@@ -250,6 +446,8 @@ warning naming the file.
   at a time: there is no **Always allow**, and an `always` sent through the
   control API runs the call once. A standing grant for Quinn comes from
   Quinn's own work or from `stratus grants`, not from Nova's approvers.
+  A background task's call is asked the same way, and the request carries
+  its task id.
 - **A button left behind by a dead daemon corrects itself when clicked.** A
   normal shutdown retracts its buttons; a crash cannot, and the new process
   has no record of what the old one posted. Clicking such a prompt tells
@@ -284,22 +482,23 @@ warning naming the file.
 
 ## Commands you installed for your agents
 
-A tool you install on the host for your agents to use (`agentboard`, your
-test runner, `gh`) shouldn't need an approval each time. List it once in
+A tool you install on the host for your agents to use (your issue
+tracker's CLI, your test runner, `gh`) shouldn't need an approval each
+time. List it once in
 `~/.stratus/config.json`:
 
 ```jsonc
 {
   "approvals": {
-    "commands": ["agentboard", "gh pr"],                 // every agent
+    "commands": ["tracker", "gh pr"],                    // every agent
     "agents": { "nova": { "commands": ["pnpm test"] } }  // adds to the list above for nova
   }
 }
 ```
 
 Each entry is a command and, optionally, the subcommands it's limited to.
-Whatever follows may vary: `agentboard` covers `agentboard task get 311`
-and `agentboard list --column todo`, and `pnpm test` covers
+Whatever follows may vary: `tracker` covers `tracker task get 311`
+and `tracker list --column todo`, and `pnpm test` covers
 `pnpm test --filter cli` but not `pnpm publish`. The same things stay
 refused as for an **Always allow** scope: destructive flags like
 `--force`, `-f`, and `--hard`, whatever the built-in list refuses for that
@@ -538,7 +737,7 @@ config:
 
 ```jsonc
 "approvals": {
-  "channels": ["slack:T0123ABCD/C0C1YV12SLC"],
+  "channels": ["slack:T0123ABCD/C0EXAMPLE01"],
   "agents": { "nova": { "channels": ["slack:*"] } }
 }
 ```
@@ -760,16 +959,34 @@ and a schedule's pre-authorized destination — a schedule that reads the web
 and reports to the channel you approved it for is the job it was approved
 to do, and the page can only change the words it sends there.
 
-One `safe` tool changes with the label itself, whatever `externalContent`
-says: `agent.delegate`. Once a conversation has read external content, a
-delegation is judged as a `gated` call, so your posture, your grants and
-this gate decide it exactly as they would `message.send`. A delegate runs
-under its own tools, credentials and memory, which is the move an
-instruction on a page would want. Under `headless` with `guarded`, it is
-refused; with `open`, it runs unless `externalContent` is `gate`. The
-teammate's own conversation starts at the same label, so the rule holds
-down a chain. A conversation that hasn't read anything from outside
-delegates without asking, as before.
+Three `safe` tools change with the label itself, whatever `externalContent`
+says: `agent.delegate`, `agent.messageTask` and `credential.request`. Once a
+conversation has read external content, each call to them is judged as a
+`gated` call, so
+your posture, your grants and this gate decide it exactly as they would
+`message.send`.
+
+- **`agent.delegate`.** A delegate runs under its own tools, credentials
+  and memory, which is the move an instruction on a page would want. Under
+  `headless` with `guarded`, it is refused; with `open`, it runs unless
+  `externalContent` is `gate`. The teammate's own conversation starts at
+  the same label, so the rule holds down a chain.
+- **`agent.messageTask`.** A follow-up steers a background task that is
+  already running, with that task's tools, so a page must not be able to
+  write one. The follow-up also carries the conversation's label into the
+  task's turn, as any message sent during a turn does.
+- **`credential.request`.** A page can tell an agent to ask a person for a
+  key, with an `env` its shell could then read, and the form shows the
+  agent's reason, not the page behind it. So the request is judged before
+  any form or link goes up: under `guarded` an approver is asked first
+  unless a grant covers it (under `headless`, it is refused), and under
+  `review` your rules and the reviewer decide. Under `open` the request
+  goes straight to the form, as it does in a clean conversation, unless
+  `externalContent` is `gate`; that setting is the only thing that changes
+  it there.
+
+In a conversation that hasn't read anything from outside, all three run
+without a check, as before.
 
 Three limits to know before relying on it:
 

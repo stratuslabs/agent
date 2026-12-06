@@ -1,6 +1,6 @@
 {
   "name": "@stratusagent/state",
-  "version": "0.14.3",
+  "version": "0.14.23",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -32,6 +32,7 @@
   },
   "devDependencies": {
     "@stratusagent/provider-anthropic": "workspace:*",
+    "@stratusagent/provider-chatgpt": "workspace:*",
     "@stratusagent/provider-claude-code": "workspace:*",
     "@stratusagent/provider-codex": "workspace:*",
     "@types/node": "^24.6.0",

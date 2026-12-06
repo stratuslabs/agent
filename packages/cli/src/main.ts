@@ -3,8 +3,9 @@ import {
   readStateStamp,
   drainSharedMemory,
   runStateMigrations,
+  describeStateBackup,
+  type StateBackup,
   STATE_SCHEMA_VERSION,
-  DEFAULT_STRATUS_AGENT,
   redactProviderReplayState,
 } from '@stratusagent/state';
 import { defaultPosture, unflaggedApprovals } from './trusted-config.ts';
@@ -17,6 +18,7 @@ import { runSignIn } from './commands/signin.ts';
 import { runDashboard } from './commands/dashboard.ts';
 import { runDoctor } from './commands/doctor.ts';
 import { runGrants } from './commands/grants.ts';
+import { runPeople } from './commands/people.ts';
 import { runHealth } from './commands/health.ts';
 import { runEvents } from './commands/events.ts';
 import { runLogs } from './commands/logs.ts';
@@ -30,18 +32,21 @@ import { runSessionRollover } from './commands/session.ts';
 import { runSessions } from './commands/sessions.ts';
 import { runSetup } from './commands/setup.ts';
 import { runSkillAdd, runSkillValidate, runSkillReload, runSkills } from './commands/skills.ts';
+import { runTasks } from './commands/tasks.ts';
 import { runTemplateAdd } from './commands/template.ts';
 import { runUpdate } from './commands/update.ts';
 import type { CliStreams, CliEnvironment } from './environment.ts';
-import { HELP_TEXT } from './help.ts';
+import { HELP_TEXT, commandHelp, helpTopic, usagePointer } from './help.ts';
 import { jsonRecordStreams, wantsJsonLog } from './logs.ts';
 import { writeLine, readPromptFromStdin } from './io.ts';
 import { CLI_VERSION } from './npm.ts';
 import { parseCommand, defaultApprovalMode, memoryCommandWritesState } from './parse.ts';
 import {
+  noAgentToRun,
   resolveRuntimeConfig,
   warnOnCredentialOverride,
   warnOnUntrustedConfig,
+  warnOnSkippedConfig,
   runSingleLoop,
   printSessionSummary,
   formatRuntimeBanner,
@@ -76,7 +81,10 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
     parsingArguments = false;
 
     if (command.command === 'help') {
-      writeLine(streams.stdout, HELP_TEXT);
+      // `stratus doctor --help` and `stratus help doctor` both mean the
+      // doctor's part; `stratus --help` and a bare `stratus`, all of it.
+      const topic = helpTopic(argv[0] === 'help' ? argv.slice(1) : argv);
+      writeLine(streams.stdout, topic === undefined ? HELP_TEXT : commandHelp(topic));
       return 0;
     }
 
@@ -140,7 +148,8 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
         writeLine(streams.stderr, `Warning: ${newerStateMessage(stamp.schemaVersion)}`);
       } else {
         try {
-          for (const migration of await runStateMigrations(resolvedEnv)) {
+          const onBackup = (backup: StateBackup): void => writeLine(streams.stderr, describeStateBackup(backup));
+          for (const migration of await runStateMigrations(resolvedEnv, { onBackup })) {
             if (migration.detail !== undefined) {
               writeLine(streams.stderr, `state migration ${migration.id}: ${migration.detail}`);
             }
@@ -237,6 +246,10 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
       return await runGrants(command, streams, resolvedEnv);
     }
 
+    if (command.command === 'people') {
+      return await runPeople(command, streams, resolvedEnv);
+    }
+
     if (command.command === 'memory') {
       return await runMemory(command, streams, resolvedEnv);
     }
@@ -247,6 +260,10 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
 
     if (command.command === 'sessions') {
       return await runSessions(command, streams, resolvedEnv);
+    }
+
+    if (command.command === 'tasks') {
+      return await runTasks(command, streams, resolvedEnv);
     }
 
     if (command.command === 'doctor') {
@@ -281,8 +298,13 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
       return await runServe(command, streams, resolvedEnv);
     }
 
+    await warnOnSkippedConfig(command, resolvedEnv, streams);
     const runtime = await resolveRuntimeConfig(command, resolvedEnv);
     warnOnUntrustedConfig(runtime, streams);
+    if (runtime.soul === undefined) {
+      writeLine(streams.stderr, await noAgentToRun(resolvedEnv));
+      return 1;
+    }
     await warnOnCredentialOverride(runtime, streams, resolvedEnv);
 
     if (command.format === 'text') {
@@ -300,7 +322,7 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
       ...(command.approvals !== undefined
         ? { approvals: command.approvals }
         : unflaggedApprovals(
-          await defaultPosture(resolvedEnv, command.configPath, runtime.soul?.agent.id ?? DEFAULT_STRATUS_AGENT.id),
+          await defaultPosture(resolvedEnv, command.configPath, runtime.soul.agent.id),
           defaultApprovalMode(resolvedEnv, argv.includes('--stdin')),
         )),
       ...(command.maxTurns !== undefined ? { maxTurns: command.maxTurns } : {}),
@@ -323,12 +345,12 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     writeLine(streams.stderr, `Error: ${message}`);
-    // The help is for a person at a terminal who mistyped; under a log
-    // shipper it would be a hundred records burying the one that says what
-    // failed.
+    // One line pointing at the help, not the help itself: four hundred
+    // lines under the error scroll the error off the screen, and the
+    // person who mistyped `doctor` wants the doctor's options, not every
+    // command's. Not under a log shipper, where the error is the record.
     if (parsingArguments && !jsonLog) {
-      writeLine(streams.stderr, '');
-      writeLine(streams.stderr, HELP_TEXT);
+      writeLine(streams.stderr, usagePointer(argv));
     }
     return 1;
   }

@@ -37,11 +37,37 @@ const GATEWAY_INFO_FILENAME = 'gateway.json';
 
 const GRANTS_LOCK_FILENAME = 'grants.lock';
 
+const CHATGPT_SIGN_IN_FILENAME = 'chatgpt-sign-in.json';
+
+const CHATGPT_SIGN_IN_LOCK_FILENAME = 'chatgpt-sign-in.lock';
+
+const HOME_LOCK_FILENAME = 'stratusd.lock';
+
+const UPDATE_LOCK_FILENAME = 'update.lock';
+
 export const stratusHomePath = (env: StateEnvironment): string =>
   path.join(readHomeDirectory(env), STRATUS_HOME_DIRNAME);
 
 export const globalConfigPath = (env: StateEnvironment): string =>
   path.join(stratusHomePath(env), GLOBAL_CONFIG_FILENAME);
+
+/**
+ * `~/.stratus/stratusd.lock`: held by the daemon serving that home for its
+ * whole life (`claimHome` in the gateway). Here rather than beside the
+ * claim so a reader that only asks whether a daemon is there (doctor,
+ * health) need not load the gateway to find the file.
+ */
+export const homeLockPath = (env: StateEnvironment): string =>
+  path.join(stratusHomePath(env), HOME_LOCK_FILENAME);
+
+/**
+ * `~/.stratus/update.lock`: held by `stratus update` from before it claims
+ * the home to migrate it until after it lets go. The home lock says only
+ * that something has the home; this says the something is an update, with
+ * the daemon stopped, so doctor and health do not report one running.
+ */
+export const updateLockPath = (env: StateEnvironment): string =>
+  path.join(stratusHomePath(env), UPDATE_LOCK_FILENAME);
 
 /**
  * `~/.stratus/grants.lock`: held while a grant file is read or rewritten
@@ -65,12 +91,31 @@ export const pluginStateDirPath = (env: StateEnvironment, packageName: string): 
   return path.join(stratusHomePath(env), PLUGINS_DIRNAME, ...packageName.split('/'));
 };
 
+/**
+ * Where a migration run keeps the copy of the state it took first, one
+ * dated directory per upgrade (see `backUpStateBeforeMigrating`).
+ */
+export const backupsDirPath = (env: StateEnvironment): string =>
+  path.join(stratusHomePath(env), 'backups');
+
 /** Where `stratus serve` keeps its structured log, and `stratus logs` reads it. */
 export const logsDirPath = (env: StateEnvironment): string =>
   path.join(stratusHomePath(env), LOGS_DIRNAME);
 
 export const credentialsPath = (env: StateEnvironment): string =>
   path.join(stratusHomePath(env), CREDENTIALS_FILENAME);
+
+/**
+ * `~/.stratus/chatgpt-sign-in.json`: the install's Sign in with ChatGPT
+ * session and host ID (see `createChatGPTSignInFile`). Its own file, not a
+ * key in `credentials.json`, because its refresh token rotates.
+ */
+export const chatgptSignInPath = (env: StateEnvironment): string =>
+  path.join(stratusHomePath(env), CHATGPT_SIGN_IN_FILENAME);
+
+/** `~/.stratus/chatgpt-sign-in.lock`: held for every write of the ChatGPT sign-in, by any process. */
+export const chatgptSignInLockPath = (env: StateEnvironment): string =>
+  path.join(stratusHomePath(env), CHATGPT_SIGN_IN_LOCK_FILENAME);
 
 /** Where credential changes made away from the machine are recorded, one JSON line each. Names only. */
 export const credentialAuditPath = (env: StateEnvironment): string =>

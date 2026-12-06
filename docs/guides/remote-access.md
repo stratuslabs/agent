@@ -12,6 +12,10 @@ npm install -g @stratusagent/control-api @stratusagent/dashboard
 `stratus dashboard` offers that install itself when either is missing.
 Install `@stratusagent/control-api` alone for a headless machine; add
 `@stratusagent/dashboard` and the API serves the web UI at `/` as well.
+The control API ships with the CLI, at its version. The dashboard releases
+from [`stratuslabs/plugins`](https://github.com/stratuslabs/plugins/tree/main/dashboard)
+on versions of its own, so `stratus dashboard` installs its latest release
+and `stratus update` keeps it current (see [Updating](updating.md)).
 Against a daemon already running the API without the web UI,
 `stratus dashboard` offers `@stratusagent/dashboard` and then asks you to
 `stratus restart` the daemon so it loads it.
@@ -31,8 +35,8 @@ open port, so presence of this package is the operator's declaration — and
     "enabled": true,
     "host": "127.0.0.1",
     "port": 4123,
-    // Optional: where you reach this daemon from elsewhere. Credential
-    // links are built on it; see "Adding a credential from a link" below.
+    // Optional: where you reach this daemon from elsewhere. A tunnel needs
+    // it (see below), and credential links are built on it.
     "publicUrl": "https://mac-mini.example.ts.net"
   }
 }
@@ -97,7 +101,20 @@ token, so pass it with `--token` or `STRATUS_GATEWAY_TOKEN`.
 
 **Localhost is the posture.** To reach a machine at home, put it behind a
 tunnel (Tailscale is the pattern we recommend) rather than binding a public
-interface.
+interface, and **set `api.publicUrl` to the tunnel's address**, like
+`https://mac-mini.example.ts.net`. A daemon on loopback answers only to
+`localhost`, `127.0.0.1`, `[::1]` and that address, because a web page can
+point a name of its own at `127.0.0.1` (DNS rebinding) and reach the port that
+way. A tunnel passes its public name through the same way, so without
+`api.publicUrl` every request through it gets `403 host_not_allowed`, whose
+message names the setting. Then `stratus restart`.
+
+Binding anything other than loopback (`api.host` or `--api-host`, such as
+`0.0.0.0` or a LAN address) skips that check, since the daemon cannot know
+which names it is reached by. `stratus serve` warns about it at every start,
+and `stratus doctor` notes it under Daemon. The container image binds
+`0.0.0.0` inside the container on purpose and publishes the port on the
+host's `127.0.0.1`, so that warning is expected there.
 
 ## Adding a credential from a link
 
@@ -143,6 +160,13 @@ the model, the event stream, or the daemon log.
 - **Opening it spends nothing.** Only a submission does, so a chat app
   previewing the link does not use it up, and an empty value can be
   corrected and sent again.
+- **A link that won't open says why.** The page says which of these it is:
+  it expired; it was already used; it was closed because its request can
+  no longer be answered; it is from before the daemon restarted, or from
+  another daemon; or the daemon doesn't recognize it at all, which usually
+  means it was cut short or changed on the way. "Another daemon" includes a
+  `127.0.0.1` link opened on a different machine, which reaches that
+  machine's daemon instead.
 - **It points at `api.publicUrl`.** Set that to the address you reach this
   daemon on from elsewhere, such as its Tailscale name. Without it, links
   use the address the API bound (`http://127.0.0.1:4123` by default), which

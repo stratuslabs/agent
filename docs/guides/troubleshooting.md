@@ -29,6 +29,7 @@ Sign-ins
   anthropic Claude subscription (Pro/Max) — runs go through the Claude Code runtime
   openai    not signed in
   codex     not signed in
+  chatgpt   not signed in
 
 Channels
   slack     no agents connected
@@ -85,18 +86,38 @@ only while that pause is still on, since resuming intake (`PUT
 /api/v1/intake` with `{"paused": false}`) repairs it without a restart, and
 so does a later pause, which writes a good file. A config file that has changed, appeared or gone since the daemon
 started is a problem too, including a global config behind a project one,
-since a restart is what applies the daemon-level settings in it. No daemon found is not a problem, since `stratus run`
-needs none; doctor says `none found (no control API published)` because a
-daemon started with its API off publishes no address either. A damaged
+since a restart is what applies the daemon-level settings in it. No daemon running is not a problem, since `stratus run`
+needs none. A daemon with no control API publishes no address, so doctor
+also checks the home lock (`~/.stratus/stratusd.lock`), which a daemon holds
+from start to exit: it says `running without a control API` when the lock is
+held, and `none running` when it is not. `stratus update` holds the same
+lock while it migrates the home, with the daemon stopped; it also holds
+`~/.stratus/update.lock` then, and doctor says
+``stopped while `stratus update` migrates this home``. Without the API, the commands that
+ask the daemon (`health`, `sessions`, `tasks`, `restart`, `dashboard`) can't
+reach it. The usual cause is a plain `npm install -g @stratusagent/cli`,
+which doesn't install the optional `@stratusagent/control-api`; doctor then
+prints the `npm install -g` command for it, at the CLI's version. A shell
+that may not read the lock gets `none found (no control API published)`,
+since it can't tell. A damaged
 `gateway.json`, or a daemon that published its address and does not answer, is
-a problem.
+a problem. So is an installed service (`stratus service install`) that
+launchd or systemd says is not running while no daemon answers, and doctor
+lists it first, since the rest waits on it: the manager's reason, then the
+last lines the daemon wrote (`~/.stratus/logs/stratusd.err.log` on macOS,
+the journal on Linux). A manager that does not answer is not taken to mean
+stopped.
 
 ## The usual suspects
 
 - **"Why is this using the demo provider?"** — run `stratus doctor`; some
   file or env var outranks what you set. The
   [precedence chain](../reference/config.md) is: flags → `STRATUS_*` env
-  vars → soul file hints → config file.
+  vars → soul file hints → config file. Under `stratus serve` a soul's
+  `provider:` or `model:` pin outranks the matching env var for that agent.
+  Doctor's top section is what a `stratus run` from your shell would use;
+  with a daemon running, its Daemon section lists each agent the daemon
+  serves with the provider and model the daemon itself resolves for it.
 - **A file an agent produced is not where the docs say it should be** — run
   `stratus doctor`; it names any workspace still at the pre-0.11.5
   `~/.stratus/workspaces/<id>` path, which this build does not read. A
@@ -127,7 +148,10 @@ a problem.
   the service unit.
 - **The agents stopped answering after a node upgrade** — the service unit
   points at an interpreter that no longer exists. `stratus update` repairs
-  it; [Updating](./updating.md) explains why.
+  it; [Updating](./updating.md) explains why. With Homebrew's node this
+  happens on `brew upgrade` itself (the old version can no longer load the
+  upgraded libraries, and `brew cleanup` deletes it); a unit rewritten by
+  0.14.20 or later names the stable link and survives it.
 - **Slack replies arrive full of `**` and `##`, or some other companion
   behaves like an older build** — the optional packages are global installs
   of their own, so one can lag the CLI loading it. `stratus update --check`
@@ -229,6 +253,10 @@ a problem.
   names the size the server sent; raise that server's `maxResultChars` if
   it is legitimately that large, or narrow the call. See
   [MCP](./mcp.md#the-posture).
+- **An agent's `xcodebuild test` hangs, then says `test runner hung
+  before establishing connection`** — Xcode's test runner can't start
+  inside the shell sandbox on macOS, whatever paths it allows. Run app
+  tests in CI; see [macOS app tests](./shell.md#macos-app-tests).
 - **An agent has forgotten the start of a long conversation** — see below.
 
 ## A conversation that outgrows the model
@@ -281,3 +309,10 @@ example a tool result of several megabytes. There is no earlier history to
 give up, so the turn fails saying exactly that. Cut what the call returns — `maxBytes` on
 `fs.read`, `maxOutputBytes` on `shell.run`, see [Tools](./tools.md) — or
 move that agent to a model with a bigger context window.
+
+## Still stuck
+
+[Open an issue](https://github.com/stratuslabs/agent/issues/new/choose) with
+the bug template. It asks for the version, how you run Stratus and the
+`stratus doctor` or `stratus logs` lines that show the problem. Security
+problems go privately, as [`SECURITY.md`](../../SECURITY.md) describes.

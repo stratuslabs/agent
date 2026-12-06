@@ -137,7 +137,8 @@ instructions call for are still not there.
 
 **A daemon tool named in a local run is a right name in the wrong
 process.** `schedule.*`, `message.send`, `message.say`, `message.read`, `channel.create`, `channel.join`, `channel.invite`,
-`channel.archive`, `agent.delegate`, and `credential.request` need the
+`channel.archive`, `agent.delegate`, `agent.tasks`, `agent.cancelTask`,
+`agent.messageTask`, and `credential.request` need the
 dispatcher, the store, and the channels, so only `stratus serve` registers
 them. A soul that uses them is correct; `stratus run` just cannot call it,
 and says which it is rather than sending you after a plugin:
@@ -348,11 +349,10 @@ spawn every server you configured. Two consequences worth knowing:
   `will not load`, rather than listing tools that will not be there. A
   plugin you have not enabled is not preflighted: it is an install to switch
   on, not a broken one.
-- **The built-in agent counts, and grants everything.** Unless a configured
-  default soul takes the reserved `stratus` id over, the daemon registers
-  the built-in agent, which has no soul file and is given `tools: ["*"]` in
-  code — so it may call every registered tool. On a fresh install it is the only agent there is, which
-  is why nothing there reads `granted to nobody`.
+- **The first agent grants everything.** `stratus setup` writes your first
+  agent with `tools: ["*"]`, so it may call every registered tool. On a
+  fresh install it is the only agent there is, which is why nothing there
+  reads `granted to nobody`.
 - **The approvals line is about this machine, not just the mode.** `headless`
   refuses a gated call *last*, after the standing grants, the command scopes,
   the approved sites, and a schedule's pre-authorized destination — so a tool

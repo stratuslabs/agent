@@ -3,6 +3,9 @@
 The one-page map of what protects what. Each rule is deliberate; the pages
 linked own the full story.
 
+Found a way around one of these? Report it privately, as
+[SECURITY.md](../../SECURITY.md) describes, not in a public issue.
+
 ## Secrets on disk
 
 - `~/.stratus/credentials.json` is `0600` (owner-read-only), and so are
@@ -75,7 +78,10 @@ linked own the full story.
   only, with the same approver checks, and only where it's stored: a shared
   key needs the agent to have asked with `scope: "shared"`. Each add or
   replace from chat or a link appends a names-only line to
-  `~/.stratus/credential-audit.log`.
+  `~/.stratus/credential-audit.log`. Once the conversation has read
+  external content, the request itself is judged as a gated call before
+  anyone sees a form, so a page can't have the agent ask for a key
+  unchecked ([Approvals](../guides/approvals.md#after-an-agent-reads-the-web)).
   ([Slack](../guides/slack.md#adding-a-credential-from-slack))
 - **A form can make one key readable by one agent's shell, and says so
   before anything is typed.** A request with `env` (`GH_TOKEN`) shows "Kai's
@@ -92,7 +98,10 @@ linked own the full story.
   is for one agent, even on a shared key: a delegated agent runs as itself
   and gets only its own, while a sub-agent runs under its parent and gets
   the parent's. The config's `credentialsEnv` pins a variable over any
-  binding, and the audit line names the variable.
+  binding, and the audit line names the variable. A command that prints a
+  stored value as is gets `[redacted]` back in its place, which keeps an
+  accidental `printenv` out of the conversation but stops no command that
+  means to show it.
   ([tool-shell](../../packages/tool-shell/README.md#stored-credentials-in-the-environment))
 - **A credential link is a bearer capability, by choice.** Where no form
   can be shown, an agent whose soul lists `credential.request` (or has no
@@ -235,9 +244,12 @@ little a steered agent can do. For an agent that browses or searches:
   session ids, memory entry ids, and — when a session's trust label drops —
   the label and the name of what lowered it; never prompts, replies, tool
   inputs, shell command text, or the content that did the tainting. The one
-  qualification: a failed session records the provider's error text
-  verbatim, and providers quote the failing request — so skim a log before
-  sharing it. ([Logs](../guides/logs.md))
+  qualification: a failed session records the error text it failed with,
+  and the warning written when the default model fails and the fallback
+  takes over carries that model's error. Stored keys and tokens, the
+  credentials the agent's soul lists, and its model key are masked in both,
+  but providers quote the failing request, so skim a log before sharing it.
+  ([Logs](../guides/logs.md))
 - **No control API endpoint returns a secret.** Credential reads report
   presence, type, and bound endpoint; session reads strip the Anthropic
   raw-turn cache. Named credentials are not on that API at all yet — the
@@ -251,5 +263,8 @@ little a steered agent can do. For an agent that browses or searches:
 The control API binds `127.0.0.1` and exists only when its package is
 installed. Cookie-authenticated requests are origin-bound; bearer ones are
 not, because a browser never attaches a bearer token on a page's behalf.
+On loopback it answers only to loopback names and the host of `api.publicUrl`,
+so a page that points its own name at `127.0.0.1` (DNS rebinding) is refused
+before any route runs. Binding beyond loopback is warned about at every start.
 Reaching a machine from outside goes through a tunnel, not a public bind.
 ([Remote access](../guides/remote-access.md))

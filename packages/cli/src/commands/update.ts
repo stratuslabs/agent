@@ -3,6 +3,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  claimFileLock,
+  type FileLock,
   newerStateMessage,
   pendingStateMigrations,
   planAgentsHome,
@@ -10,14 +12,18 @@ import {
   repairWorkspacesIfPending,
   surfaceAgentsHome,
   runStateMigrations,
+  describeStateBackup,
+  type StateBackup,
   STATE_SCHEMA_VERSION,
   type AppliedStateMigration,
+  updateLockPath,
 } from '@stratusagent/state';
 import {
   installService,
   readServiceCommand,
   readServiceStatus,
   serviceUnitPath,
+  stableNodePath,
   startService,
   stopService,
   type ServiceActionResult,
@@ -71,16 +77,29 @@ import { readPluginUpdates } from '../plugin-updates.ts';
  * probe for a daemon old enough to predate the claim. Failing either, the
  * marked migrations stay pending and the operator is told what to stop —
  * a deferral is recoverable, and moving live state is not.
+ *
+ * The update lock is taken first and let go last, so whenever this command
+ * has the home, doctor and health can see the holder is an update and not
+ * a daemon. It only informs them: one that cannot be taken costs their
+ * wording, never the migration.
  */
 const claimExclusiveHome = async (
   env: CliEnvironment,
   gateway: typeof import('@stratusagent/gateway'),
 ): Promise<{ held: boolean; reason: string; release: () => void }> => {
   const { claimHome, HomeClaimedError } = gateway;
+  let marker: FileLock | undefined;
+  try {
+    // A reader's probe holds it for microseconds; a second update, longer.
+    marker = claimFileLock(updateLockPath(env), { waitMs: UPDATE_LOCK_WAIT_MS });
+  } catch {
+    marker = undefined;
+  }
   let claim: { release: () => void };
   try {
     claim = claimHome(env);
   } catch (error) {
+    marker?.release();
     if (error instanceof HomeClaimedError) {
       return { held: false, reason: 'its lock is held', release: () => {} };
     }
@@ -88,10 +107,21 @@ const claimExclusiveHome = async (
   }
   if (await legacyDaemonServing(env)) {
     claim.release();
+    marker?.release();
     return { held: false, reason: 'a daemon predating the lock is still answering', release: () => {} };
   }
-  return { held: true, reason: '', release: () => claim.release() };
+  return {
+    held: true,
+    reason: '',
+    release: () => {
+      claim.release();
+      marker?.release();
+    },
+  };
 };
+
+/** How long `stratus update` waits for its own lock before going on without it. */
+const UPDATE_LOCK_WAIT_MS = 1_000;
 
 /**
  * Set on the process `stratus update` hands its second half to, saying
@@ -229,10 +259,14 @@ const runUpdateSteps = async (
   const unit = status?.installed ? await readServiceCommand(serviceEnv) : undefined;
   const unitNotes: string[] = [];
   if (status?.installed && unit?.execPath !== undefined) {
+    // Held to the path a rewrite would write, not process.execPath: on a
+    // Homebrew node that is the stable opt link, and the raw keg path would
+    // call every unit this same node just installed a mismatch.
+    const shellNode = await stableNodePath(process.execPath);
     if (!(await pathExists(unit.execPath))) {
       unitNotes.push(`the unit's interpreter no longer exists: ${unit.execPath} — stratusd cannot start until the unit is rewritten`);
-    } else if (unit.execPath !== process.execPath) {
-      unitNotes.push(`the unit runs ${unit.execPath}; this shell runs ${process.execPath}`);
+    } else if (unit.execPath !== shellNode) {
+      unitNotes.push(`the unit runs ${unit.execPath}; this shell runs ${shellNode}`);
     }
     if (unit.scriptPath !== undefined && !(await pathExists(unit.scriptPath))) {
       unitNotes.push(`the unit's entrypoint no longer exists: ${unit.scriptPath}`);
@@ -561,7 +595,8 @@ const runUpdateSteps = async (
         + 'everything else still applied. Stop that daemon and run `stratus update` again to finish it.',
       );
     }
-    applied = await runStateMigrations(env, claim.held ? { exclusive: true } : {});
+    const onBackup = (backup: StateBackup): void => out(describeStateBackup(backup));
+    applied = await runStateMigrations(env, claim.held ? { exclusive: true, onBackup } : { onBackup });
     // And the workspace pass again, for the same reason `serve` runs it:
     // the schema stamp is not what makes that move safe, so a workspace an
     // older build left at the legacy path is folded whenever something

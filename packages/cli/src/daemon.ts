@@ -1,12 +1,34 @@
 import { readFile } from 'node:fs/promises';
 import {
+  fileLockHeld,
+  homeLockPath,
+  updateLockPath,
   readNonEmptyString,
   readProcessEnv,
   readWorkingDirectory,
   gatewayInfoPath,
   gatewayTokenPath,
+  withoutTrailingSlashes,
 } from '@stratusagent/state';
+import { packageInstalled } from './loaders.ts';
+import { CLI_VERSION } from './npm.ts';
 import type { ServiceEnvironment } from './service.ts';
+
+/**
+ * How `serve`'s warning about a control API bound beyond loopback begins.
+ * `doctor` reads it off the daemon's startup warnings by this prefix and shows
+ * it as a note rather than a problem: the container image binds `0.0.0.0` on
+ * purpose (its port is published on the host's loopback), and an operator who
+ * binds a LAN or Tailscale address chose to, so neither should fail doctor.
+ */
+export const EXPOSED_API_WARNING_PREFIX = 'the control API binds ';
+
+/** `serve`'s warning for an API bound to `host`, a non-loopback address. */
+export const exposedApiWarning = (host: string): string =>
+  `${EXPOSED_API_WARNING_PREFIX}${host}, so other machines can reach it unless a firewall or a container's `
+  + 'port mapping stops them. Everything but the liveness check still needs the gateway token or a single-use link '
+  + 'the daemon issued, and no Host name is checked. To keep it on this machine, bind '
+  + '127.0.0.1 and reach it from elsewhere through a tunnel, with api.publicUrl set to the tunnel\'s address.';
 import type { CliEnvironment } from './environment.ts';
 
 /**
@@ -65,10 +87,10 @@ interface RunningGatewayTarget {
  */
 export const runningGatewayBase = async (env: CliEnvironment, target: RunningGatewayTarget): Promise<string | undefined> => {
   if (target.gateway) {
-    return target.gateway.replace(/\/+$/, '');
+    return withoutTrailingSlashes(target.gateway);
   }
   const info = await readGatewayInfo(env);
-  return info?.url.replace(/\/+$/, '');
+  return info ? withoutTrailingSlashes(info.url) : undefined;
 };
 
 /** One authenticated call to a daemon's control API, with the network and auth failures said plainly. */
@@ -123,9 +145,72 @@ export const gatewayErrorMessage = async (response: Response): Promise<string> =
   return `HTTP ${response.status}`;
 };
 
+const CONTROL_API_PACKAGE = '@stratusagent/control-api';
+
+/**
+ * What is on this home when no daemon has published a control API.
+ *
+ * The discovery file appears only once a control API binds, and a daemon
+ * from a plain `npm install -g @stratusagent/cli` has none: the package is
+ * optional. That daemon still holds the home lock for its whole life, so
+ * the lock, not the file, says whether one is running. `unknown` when this
+ * process cannot read the lock, as in a sandboxed shell: no holder seen is
+ * not no holder. `updating` when the holder is `stratus update` migrating
+ * the home, with the daemon stopped until it finishes: it holds the same
+ * lock, and its own beside it.
+ */
+export type UnpublishedDaemon =
+  | { state: 'none' }
+  | { state: 'without-api'; packageMissing: boolean }
+  | { state: 'updating' }
+  | { state: 'unknown' };
+
+export const unpublishedDaemon = (env: CliEnvironment): UnpublishedDaemon => {
+  const held = fileLockHeld(homeLockPath(env));
+  if (held === undefined) {
+    return { state: 'unknown' };
+  }
+  if (!held) {
+    return { state: 'none' };
+  }
+  if (fileLockHeld(updateLockPath(env)) === true) {
+    return { state: 'updating' };
+  }
+  return { state: 'without-api', packageMissing: !packageInstalled(CONTROL_API_PACKAGE, env) };
+};
+
+/** What to say while `stratus update` has the home. */
+export const UPDATING_MESSAGE = '`stratus update` is migrating this home, and stratusd is stopped until it finishes. '
+  + 'Try again once the update is done.';
+
+/** Why a daemon holding the home cannot be asked anything, and what to do. */
+export const withoutApiMessage = (packageMissing: boolean): string =>
+  packageMissing
+    ? `stratusd is running, but without a control API: ${CONTROL_API_PACKAGE} isn't installed, so commands that ask the daemon `
+      + '(health, sessions, tasks, restart, dashboard) can\'t reach it. '
+      + `Install it with \`npm install -g ${CONTROL_API_PACKAGE}@${CLI_VERSION}\`, then restart stratusd: `
+      + '`stratus service stop` and `stratus service start`, or Ctrl+C where it runs and `stratus serve` again.'
+    : 'stratusd is running but has not published a control API: it is still starting or restarting, '
+      + 'or it runs with --no-api or api.enabled: false. Try again in a moment, or check `stratus logs`.';
+
+/**
+ * The sentence for a command that needs the daemon and found no discovery
+ * file. `none` is the caller's own wording for that case, since what to do
+ * about no daemon differs by command.
+ */
+export const unreachableDaemonMessage = (env: CliEnvironment, none: string): string => {
+  const daemon = unpublishedDaemon(env);
+  return daemon.state === 'without-api'
+    ? withoutApiMessage(daemon.packageMissing)
+    : daemon.state === 'updating' ? UPDATING_MESSAGE : none;
+};
+
 export const noRunningDaemonMessage = (env: CliEnvironment): string =>
-  `no running daemon found — ${gatewayInfoPath(env)} does not exist, and no --gateway was given. `
-  + 'Start one with `stratus serve` or `stratus service start`; a daemon loads ~/.stratus/skills at start.';
+  unreachableDaemonMessage(
+    env,
+    `no running daemon found — ${gatewayInfoPath(env)} does not exist, and no --gateway was given. `
+    + 'Start one with `stratus serve` or `stratus service start`; a daemon loads ~/.stratus/skills at start.',
+  );
 
 /** What a running daemon published about itself, if one is running. */
 interface GatewayInfo {
@@ -250,8 +335,8 @@ export interface DaemonChannelReload {
 
 /**
  * After channel secrets were stored or removed: if a daemon says it is
- * running, reload its roster, which reloads every channel that can (card
- * 894), and return what each did. Undefined when no daemon says so, so the
+ * running, reload its roster, which reloads every channel that can,
+ * and return what each did. Undefined when no daemon says so, so the
  * caller keeps its own line about the next start. A daemon that answers
  * with an error gives a warning, never a failure: the secret is stored
  * either way.
@@ -263,7 +348,7 @@ export const reloadRunningDaemonChannels = async (
   if (!info) {
     return undefined;
   }
-  const base = info.url.replace(/\/+$/, '');
+  const base = withoutTrailingSlashes(info.url);
   try {
     const response = await callRunningGateway(env, {}, base, '/api/v1/roster/reload');
     if (!response.ok) {

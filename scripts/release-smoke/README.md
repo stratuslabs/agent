@@ -43,6 +43,30 @@ copy of the script. A checkout with no `node_modules` gets
 `pnpm install --frozen-lockfile` first. `--no-build` skips `pnpm build`.
 `--keep` leaves the scratch directory behind and prints where it is.
 
+## The background task check
+
+`background-task.mjs` drives the same `smoke` provider through one
+background task: an agent calls `agent.delegate` with `background: true` on
+itself, gets a task id at once, and the task must end `completed`, with
+its outcome `delivered` to that conversation and answered there exactly
+once. The Docker and systemd smoke tests in CI run it
+(`deploy/docker/smoke.sh`, `deploy/systemd/smoke.sh`) after copying
+`plugin/` into their install for that run only. It takes the control API's
+base URL and the agent id as arguments and the operator token from
+`SMOKE_TOKEN`.
+
+## The front check
+
+`front-agent.mjs` drives an agent whose soul has a `front:` block, on the
+same `smoke` provider, which answers a message holding `SMOKE_WHO` with the
+model it was built for, whether the turn ran as the front, and the tools it
+was offered. A message in a conversation must be answered on the front
+model, without the tools the front does not get; the background task it
+starts must run on the agent's own model with its own tools; and the task's
+outcome must be answered in the conversation by the front again. The Docker
+and systemd smoke tests run it right after the background task check, on a
+second agent, `front-smoke`. It takes the same arguments.
+
 ## What it does not cover
 
 - **Slack.** It connects no channel, so it does not prove an agent admits

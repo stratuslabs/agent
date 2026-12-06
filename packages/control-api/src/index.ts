@@ -5,18 +5,22 @@ import path from 'node:path';
 
 import type { Gateway, GatewayChannelAdapter } from '@stratusagent/gateway';
 import type { AgentGrantStore } from '@stratusagent/permissions';
-import { gatewayInfoPath, normalizePublicUrl, type StateEnvironment } from '@stratusagent/state';
+import { gatewayInfoPath, normalizePublicUrl, withoutTrailingSlashes, type StateEnvironment } from '@stratusagent/state';
 import { WebSocketServer } from 'ws';
 
 import {
+  allowedHostNames,
   allowedOrigins,
   createAuthenticator,
   ensureGatewayToken,
+  hostAllowed,
+  hostName,
   originAllowed,
   type Authenticator,
   type DashboardSession,
 } from './auth.ts';
 import { createCredentialLinkStore } from './credential-links.ts';
+import { createApiDispatches } from './dispatches.ts';
 import { createEventStream, type EventFilter } from './events.ts';
 import { API_PREFIX, ApiError, MAX_BODY_BYTES, isStateChanging, sendError, sendJson } from './http.ts';
 import { allowedMethodsFor, resolveRoute, type DaemonStartup, type RouteContext } from './routes.ts';
@@ -37,7 +41,7 @@ export {
 } from './event-listener.ts';
 
 /** Kept in step with package.json, the way the CLI keeps its own version. */
-export const CONTROL_API_VERSION = '0.14.3';
+export const CONTROL_API_VERSION = '0.14.23';
 
 /** The default port `stratusd` serves its API on. Loopback only. */
 /** How long stop() lets an answer already being written finish before it closes the socket anyway. */
@@ -52,12 +56,16 @@ export const DEFAULT_CONTROL_API_HOST = '127.0.0.1';
  * The UI is a separate optional package because the two other consumers of
  * this API — the macOS app and a headless VM deployment — want the API and
  * not a web page. This package therefore serves `/api/v1` and nothing else
- * on its own; assets are something handed to it.
+ * on its own; assets are something handed to it. The package releases from
+ * `stratuslabs/plugins` on its own versions, so this repository holds no
+ * copy of it: `createDashboardAssets()` returning this is the contract.
  */
 export interface DashboardAssets {
   /** Serve this path, or report that there is no asset for it. */
   serve(pathname: string, response: ServerResponse): Promise<boolean>;
 }
+
+const DASHBOARD_PACKAGE = '@stratusagent/dashboard';
 
 /**
  * Load the optional dashboard package, or undefined when it is absent.
@@ -70,12 +78,17 @@ export interface DashboardAssets {
  */
 const loadDashboardAssets = async (): Promise<DashboardAssets | undefined> => {
   try {
-    import.meta.resolve('@stratusagent/dashboard');
+    import.meta.resolve(DASHBOARD_PACKAGE);
   } catch {
     return undefined;
   }
-  const { createDashboardAssets } = await import('@stratusagent/dashboard');
-  return createDashboardAssets();
+  // Through a variable: nothing here depends on the package, so there are
+  // no types to check the import against, and its shape is checked instead.
+  const loaded = await import(DASHBOARD_PACKAGE) as { createDashboardAssets?: unknown };
+  if (typeof loaded.createDashboardAssets !== 'function') {
+    throw new Error(`${DASHBOARD_PACKAGE} is installed but exports no createDashboardAssets(); reinstall it with \`npm install -g ${DASHBOARD_PACKAGE}@latest\`.`);
+  }
+  return (loaded.createDashboardAssets as () => DashboardAssets)();
 };
 
 export interface ControlApiOptions {
@@ -177,6 +190,24 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
       throw new Error(`Invalid publicUrl for the control API: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  // On a loopback bind, the names a request may address it by; see
+  // `allowedHostNames` for why, and why a tunnel needs `publicUrl` for it.
+  // Set once `listen` has bound, from the address it bound: no request can
+  // arrive before that.
+  let hostNames: Set<string> | undefined;
+  const refuseForeignHost = (request: IncomingMessage): void => {
+    if (hostNames === undefined || hostAllowed(hostNames, request.headers.host)) {
+      return;
+    }
+    const asked = hostName(request.headers.host ?? '');
+    throw new ApiError(
+      403,
+      'host_not_allowed',
+      `This control API answers only to ${[...hostNames].join(', ')}, not to ${asked ?? 'the address this request named'}. `
+        + 'Reaching it through a tunnel or a proxy? Set api.publicUrl in the config to the address you use'
+        + `${asked !== undefined ? ` (like https://${asked})` : ''}, then run \`stratus restart\`.`,
+    );
+  };
 
   let server: Server | undefined;
   let wss: WebSocketServer | undefined;
@@ -200,6 +231,7 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
   /** What the last stop() found live, for the replacement. */
   let sessionsWhenStopped: DashboardSession[] = [];
   const credentialLinks = createCredentialLinkStore();
+  const dispatches = createApiDispatches();
 
   const handleApiRequest = async (
     gateway: Gateway,
@@ -269,6 +301,7 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
       watchTurn: (sessionId, turnId) => stream?.watchTurn(sessionId, turnId)
         ?? { reported: () => false, release: () => {} },
       credentialLinks,
+      dispatches,
       version: CONTROL_API_VERSION,
     };
 
@@ -285,6 +318,9 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> => {
+    // Before anything is answered, the route that needs no credential
+    // included: a rebinding page reaches every route a tunnel does.
+    refuseForeignHost(request);
     const requestUrl = new URL(request.url ?? '/', url ?? `http://${authority(host, 0)}`);
 
     if (requestUrl.pathname.startsWith('/api/')) {
@@ -300,7 +336,7 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
       response.setHeader('content-type', 'text/html; charset=utf-8');
       response.setHeader('cache-control', 'no-store');
       response.end(
-        '<!doctype html><meta charset="utf-8"><title>Stratus</title>'
+        '<!doctype html><meta charset="utf-8"><title>Not signed in · Stratus Agent</title>'
         + '<body style="font-family:system-ui;background:#05070f;color:#f3f7ff;padding:3rem">'
         + '<h1>Not signed in</h1><p>Run <code>stratus dashboard</code> to open an authenticated session.</p>',
       );
@@ -317,6 +353,10 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
   };
 
   const handleUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
+    if (!hostAllowed(hostNames, request.headers.host)) {
+      refuseUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
     const requestUrl = new URL(request.url ?? '/', url ?? `http://${authority(host, 0)}`);
     if (requestUrl.pathname !== `${API_PREFIX}/events`) {
       refuseUpgrade(socket, 404, 'Not Found');
@@ -425,7 +465,7 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
         ...(request.reason !== undefined ? { reason: request.reason } : {}),
         ...(request.env !== undefined ? { env: request.env } : {}),
       });
-      const base = (publicUrl ?? url).replace(/\/+$/, '');
+      const base = withoutTrailingSlashes(publicUrl ?? url);
       return {
         url: `${base}${API_PREFIX}/credential-links/${token}`,
         expiresAt: new Date(expiresAt).toISOString(),
@@ -494,6 +534,7 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
       if (!address || typeof address === 'string') {
         throw new Error('The control API could not determine the address it bound.');
       }
+      hostNames = allowedHostNames(address.address, host, publicUrl);
       url = `http://${authority(host, address.port)}`;
       origins = allowedOrigins(host, address.port);
       await writeGatewayInfo();

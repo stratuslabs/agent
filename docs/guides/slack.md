@@ -33,6 +33,31 @@ streaming edits, session keys) — is documented in the
 [`@stratusagent/channel-slack` README](../../packages/channel-slack/README.md),
 which is canonical for the Slack surface.
 
+### Adding and removing teammates
+
+Who may talk to an agent, and who may approve its calls, are lists of Slack
+member IDs in the trusted config (in Slack: the person's profile → ⋯ →
+Copy member ID). `stratus people` shows them for each agent and changes
+them without editing the file:
+
+```sh
+stratus people                              # each agent's admit setting, people and approvers
+stratus people add U0123ABCD                # may talk to every agent on the shared list
+stratus people add U0123ABCD --approver     # and may approve their calls
+stratus people add U0123ABCD --agent blair  # blair only
+stratus people remove U0123ABCD             # off every list, approvers included
+stratus people remove U0123ABCD --approver  # still talks to them, no longer approves
+```
+
+`--agent` on an agent that uses the shared list gives it a list of its own,
+starting as a copy of the shared one so nobody loses access. Later changes to
+the shared list don't reach it, and `stratus people add` names the agents it
+didn't reach. A running daemon applies the change at once, with no restart
+and the Slack app still connected (one from 0.14.12 or before needs
+`stratus restart`), and the command says whether it did.
+Approvers are only asked when `approvals.mode` is `remote`; the command says
+so when it isn't.
+
 ## Talking to an agent
 
 Mention it — `@Blair what's blocking the release?` — and it answers in a
@@ -43,6 +68,10 @@ from anyone else in the thread who may talk to it: the people listed in
 (see [Who counts as the operator](../../packages/channel-slack/README.md#who-counts-as-the-operator)). Outside a
 thread it stays quiet; a channel message nobody addressed to it is not its
 business.
+
+A mention on its own, just `@Blair`, is answered too, in a channel, a thread
+or a DM: the agent is told it was tagged with no message, so it can say it's
+there. Another agent tagging it with nothing else is not.
 
 In a thread with more than one agent, an untagged reply goes to **the agent
 the thread belongs to**: the first one to hold it, usually the one you
@@ -197,8 +226,14 @@ machines, turn on `agentMentions`:
   in it.
 - The reply goes in the thread the other agent posted in. Each daemon's own
   Slack app hears the mention, so this works across machines.
+- A tag carries the files its sender posted just above it. An agent that
+  posts a screenshot and then asks another agent about it sends them as two
+  messages, so the tagged agent also gets the files on the sender's own
+  messages directly above the tag, with nobody else speaking between and
+  within the hour before it, read as if they were attached to the tag.
 - A tagged message from another agent may need no answer: a report, a
-  thanks. The agent is told it can stay quiet then, and posts nothing.
+  thanks. The agent is told it can stay quiet then, and posts nothing, or
+  leaves one reaction on the message instead (see **Reactions** below).
   A question or a request still gets one.
 - The reply isn't tagged automatically. The answering agent is told the
   asker's tag and includes it when the asker needs to see the answer; an
@@ -208,9 +243,13 @@ machines, turn on `agentMentions`:
   its bot is listed as a principal. Nothing here can see what its words were
   built from. It can't stop a turn, and approvals still go to the people in
   `approvals`.
-- Loop guard: a thread takes at most 4 agent mentions in a row on each
-  daemon. After that the agents stop answering each other until a person
-  says something in the thread. The count is kept in memory, so a restart
+- Loop guard: each agent answers at most 4 agent mentions per thread in
+  any 30 minutes. Each agent has its own count, so two agents going back
+  and forth don't use up a third agent's. A tag past the limit gets no
+  answer; the agent says so once in the thread, without tagging anyone,
+  and the daemon log has a warning. Older mentions stop counting after 30
+  minutes, and a person the agent admits saying something in the thread
+  clears its count at once. The count is kept in memory, so a restart
   resets it.
 - It takes effect on restart.
 
@@ -226,8 +265,11 @@ model talking to itself while it works, and a thread of step-by-step
 commentary is something you would have to scroll past. Nor is it added to
 the reply. The finished reply follows as its own message; when the
 agent's last words came before its last tool call, those words are the
-reply. A task that fails or is stopped says so where the reply would
-have gone.
+reply. A turn nobody asked for (an agent that
+[judges](#how-an-agent-listens)) posts none of its words before it
+decides, first ones included: its reply is only what it writes after its
+last tool, and nothing there means it stays out. A task that fails or is
+stopped says so where the reply would have gone.
 
 When an agent does need you before it finishes, it says so on purpose
 with `message.say`: one short message into the conversation it is
@@ -249,6 +291,9 @@ first tool, since it may decide to say nothing; one that then stays
 silent clears it. Slack takes the status down whenever the agent's app posts
 in the thread, so the agent puts it back after its own posts, uploads,
 answered approvals, and a `message.send` from another of its sessions.
+In a DM, where its replies don't go in a thread, the status sits under your
+newest message: send three more while a long tool runs and the status moves
+down to the last one, rather than one "is thinking…" under each.
 
 Messages you send while it is still working reach it at its next step:
 once the tool it is running finishes, it reads them before it decides what
@@ -269,7 +314,11 @@ running turn is doing until its reply posts.
 If you would rather watch the reply being written, set `stream`: the agent
 posts a `…` placeholder at once, edits it as the reply arrives, shows
 `⚙ tool…` lines while tools run, and finalizes it — how every reply looked
-before `final` existed.
+before `final` existed. A reply that tags another agent is the exception:
+Slack passes an edit on to other agents as a change to an old message, and
+an agent starts only on a new one, so the placeholder is taken back and the
+reply posted as a new message at the bottom of the thread. If Slack won't delete the
+placeholder, the reply is edited in as before and the tagged agent misses it.
 
 To have an agent read more like someone texting, set `texts`: it works the
 way `final` does, but each paragraph of a reply is posted as a message of
@@ -285,6 +334,19 @@ alone. Another agent here means an agent on this daemon, one on the agent's
 through `users:read`, which the app already has). A reply that tags only
 people is still split. Messages the agent sends with `message.send` and
 error notices are posted as written.
+
+Slack shows about 4,000 characters in one message, so a longer reply is
+posted in parts, in every mode, and so is a longer `message.send`. When a
+part tags another agent, it goes up as a file upload instead: the part is
+the message, as it would have been, and the whole reply is attached as
+`full-reply.md`. The tagged agent reads only the message that names it, and
+reads a text file on that message as part of it, so it gets all of the
+reply rather than the part with its name in it. People still read every
+part in the thread. Posting one long message is no way around this: Slack
+splits it into parts on its own side. If Slack refuses the upload, the part
+is posted on its own, the log says so, and the tagged agent gets only that
+part. In `stream` mode a reply whose first part tags another agent is
+posted the same way, not edited into the placeholder.
 
 ```jsonc
 // ~/.stratus/config.json — trusted configs only
@@ -327,6 +389,34 @@ Restart the daemon to apply it. In `stream` mode the setting is made when
 the placeholder is posted; Slack's edit call takes no preview setting of its
 own.
 
+### Cards a tool posts
+
+A tool can hand the thread a finished message of its own: a card with a
+header, fields, a table, a chart and link buttons, built from Slack's
+blocks, with plain text beside it (see
+[what a tool returns](../architecture/plugins.md#what-a-tool-hands-its-conversation)).
+The agent posts it in the turn's thread, in order with the turn's words
+and files. Nothing new is needed from your Slack app: `chat:write` covers
+it.
+
+Before it goes out, the daemon checks the blocks. A card may hold headers,
+sections, context, dividers, images from a web address, Slack's tables and
+charts, and buttons that open a link. A button's id is renamed and its
+value dropped, so a card's button can't stand in for an approval or a
+credential form, and clicking it opens the link and does nothing else.
+Anything a person would fill in or pick from (inputs, menus, date pickers,
+`rich_text`), a button with no link, or a block type the daemon doesn't
+know sends the card's text alone. So does a card Slack refuses. Either
+way the log says why, without the card's content, and the text goes whole:
+a long one is split across messages, as a long reply is. Mentions and broadcasts
+in a card (`@here`, `@channel`, a mention of a person) are shown as text
+and notify nobody; the reply is where an agent mentions someone.
+
+A tool's card is never taken from a result labelled
+[`external`](tools.md), such as an MCP server's: a server's words would
+read as the agent's own. Approval and credential buttons also answer only
+from their own message: a lookalike elsewhere settles nothing.
+
 ## Stopping a turn
 
 Reply `stop` in the thread (or the DM) while the agent is working, or
@@ -337,6 +427,12 @@ is cancelled the same way a timeout cancels it, and an approval it was
 waiting on is cancelled and its card says so. A tool that doesn't stop when
 asked (usually a plugin's) gets 2 seconds, then the turn ends without it.
 Its result says it was left behind and may still be running.
+
+The same `stop` ends the [background tasks](../reference/config.md#background-tasks)
+that conversation started, and one more line names them: "Stopped by @you:
+background task `t_…`." Each task's outcome then arrives in the
+conversation as cancelled. With only tasks running, `stop` still stops them
+rather than reaching the agent as a message.
 
 Only the agent's approvers (`approvals.slackApprovers`) can stop it. From
 anyone else, or when nothing is running, `stop` is an ordinary message. An
@@ -418,7 +514,11 @@ whatever its `tools:` says, because the form goes to an approver who
 decides everything after that. The one-time link it can fall back to is a
 bearer credential, so a link needs the soul to list `credential.request`
 (by name, a glob, or `"*"`); a soul with no `tools:` key gets forms only,
-except on a home set up before 0.14.3:
+except on a home set up before 0.14.3. Once the conversation has read
+external content, the request is a gated call that your approvals posture
+decides before any form goes up; see
+[After an agent reads the web](./approvals.md#after-an-agent-reads-the-web).
+A form looks like this:
 
 ```
 Kai is asking for a credential: github.token, for Kai only.
@@ -548,6 +648,14 @@ already turns on for approval buttons; no scope is added.
   under **OAuth & Permissions** and be reinstalled; until then the read
   returns the messages and tells the agent the scope is missing. Details in
   [Reading a channel](../../packages/channel-slack/README.md#reading-a-channel).
+- **Reactions** — an agent that stays quiet on a message said to it that
+  needs no answer (a thanks, a report) may leave one reaction on it instead:
+  :+1:, :laughing:, :heart: or :tada:. Never on a message it only overheard,
+  and never in place of an answer a question or request is owed. It needs the
+  `reactions:write` scope, which the manifest asks for. An app created before
+  it should have the scope added under **OAuth & Permissions** and be
+  reinstalled; until then the agent stays silent, and the daemon log says
+  once that the scope is missing.
 - **Images in a read** — `message.read` shows the agent the images on the
   messages it reads, at most 5 and 10 MB per read, held to the same limits
   as an image someone sends it (Slack's preview for one over 5 MB). Each

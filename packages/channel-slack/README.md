@@ -19,7 +19,7 @@ Slack adapter for Stratus agents. **One Slack app per agent** — Slack has no w
 }
 ```
 
-- **A new agent's app connects without a restart.** Saving an agent's tokens (`stratus channel set slack`, `stratus setup` → Channels, or the dashboard) reloads the running daemon, which connects that app, reconnects one whose tokens changed, and drops one whose tokens were removed or whose soul is gone. Every other app stays connected. An agent's Slack settings (`slack`, `approvals`, `principals` in the config) still come from the config the daemon started with, and a daemon that started with no Slack app at all needs a restart for its first one.
+- **A new agent's app connects without a restart.** Saving an agent's tokens (`stratus channel set slack`, `stratus setup` → Channels, or the dashboard) reloads the running daemon, which connects that app, reconnects one whose tokens changed, and drops one whose tokens were removed or whose soul is gone. Every other app stays connected. The same reload hands each connected app who it answers to now (`principals.slackUsers`, `principals.admit`, `approvals.slackApprovers`, `approvals.slackChannel`), without reconnecting it: see [Changing who an agent answers to](#changing-who-an-agent-answers-to). Its other settings (`slack`, the rest of `approvals`) still come from the config the daemon started with, and a daemon that started with no Slack app at all needs a restart for its first one.
 
 ## Who a message is for
 
@@ -70,7 +70,7 @@ they are the whole model:
    messages that name it, and hears the rest. One with `listens: judge`
    hears everything and runs a turn nobody asked for, told it may answer
    with nothing, on each untagged message that is its own by rule 4: the
-   agent the sender last named, else the thread's owner (card 541). There
+   agent the sender last named, else the thread's owner. There
    is no window: an owner an hour past its last answer still takes an
    untagged instruction in its thread, and only one agent takes each
    message. A judged turn reads the message's images and text files as an
@@ -512,6 +512,25 @@ project-local `stratus.config.json` cannot appoint itself the principal.
 The labels themselves are documented in
 [Memory](../../docs/concepts/memory.md#where-a-fact-came-from).
 
+### Changing who an agent answers to
+
+The people lists take effect at the next reload, with no restart: who an
+agent admits (`principals.slackUsers` and `principals.admit`), who may
+approve its calls (`approvals.slackApprovers`), and where it asks
+(`approvals.slackChannel`). Saving settings through the control API
+(`PUT /config`) reloads by itself; after editing the config file by
+hand, `POST /roster/reload` (or `stratus restart`) applies it. The app
+stays connected, and the daemon logs the new counts, such as
+`slack: ava now admits 3 listed people and has 1 approver`.
+
+Someone removed loses access at that reload: their next message is
+refused, and as an approver they can no longer answer an approval or
+credential request, including one posted while they were still on the
+list. Someone added can answer requests posted from then on. The lists
+are read under the same rules as at start: a project-local config is
+ignored, and a config that will not read refuses every sender and every
+approval until it is fixed and reloaded.
+
 ### Other agents' bots
 
 A bot is never the operator, and by default a bot's message is never a turn.
@@ -523,9 +542,13 @@ that's set. That message runs a turn in its thread, labelled `unknown`
 whatever `principals` says, since the other agent's words carry whatever its
 own session was exposed to. It can't stop a turn or answer an approval. It
 doesn't take the thread for the holder rule, and an untagged bot message
-stays nothing. A thread admits at most `AGENT_MENTION_HOP_LIMIT` (4) agent
-mentions in a row per daemon, until a person speaks there again. A refused
-team mention is logged once, with the reason.
+stays nothing. Each agent answers at most `AGENT_MENTION_HOP_LIMIT` (4)
+agent mentions per thread in any 30 minutes, counted per agent, and a person
+that agent admits speaking in the thread clears its count. A mention past
+the limit is a warning in the log, and the agent posts one untagged line in
+the thread saying it skipped it and when it answers again, at most once
+every 30 minutes. Any other refused team mention is logged once, with the
+reason.
 
 ## Reading a channel
 
@@ -721,7 +744,9 @@ Validation is membership: the app must be able to see the conversation
 (`conversations.info`) and be a member of it — `/invite` it where it should
 report. A DM id passes on its own, because a `D…` conversation exists only
 because someone opened it with the app; the adapter never opens new DMs, so
-an agent cannot cold-message a workspace. This is what the
+an agent cannot cold-message a workspace. A person's user id (`U…`, or `W…`
+on Enterprise Grid) is refused with that reason: name the `D…` id of a DM
+they already have with the app instead. This is what the
 `channels:read` / `groups:read` / `mpim:read` scopes in the manifest are
 for — an app created before this shipped needs them added under **OAuth &
 Permissions** and reinstalled once, or every destination reads as invisible.

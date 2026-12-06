@@ -16,10 +16,14 @@ import {
   describeDestinationGrant,
   describeOriginScope,
   describeToolGrant,
+  ReviewFailure,
   type CommandNameGrant,
   type CommandScope,
   type OriginScope,
   type PermissionDecision,
+  type ReviewAnswer,
+  type ReviewOptions,
+  type ReviewSettings,
   type DestinationGrant,
   type ToolGrant,
   unboundStandingChannels,
@@ -38,20 +42,22 @@ import {
   repairWorkspacesIfPending,
   surfaceAgentsHome,
   runStateMigrations,
+  describeStateBackup,
   servedRuntimes,
   describeRuntimeEffort,
   discoverIgnoredUntrustedConfig,
+  bindsLoopback,
   trustedConfigError,
   grantReadSerializer,
   grantWriteSerializer,
   type EventsConfig,
 } from '@stratusagent/state';
 import { createLogWriter, truncateRedirectLogs, type LogRecord, type LogWriter } from '../logs.ts';
-import { describePrincipals, describePosture, describeRemoteMode, describeUnreachable } from '../approvals.ts';
+import { describePrincipals, describePosture, describeRemoteMode, describeReviewPosture, describeUnmatchableRules, describeUnreachable } from '../approvals.ts';
 import { createOperatorCommands } from '../operator-commands.ts';
-import { HomeHeldError, legacyDaemonServing, describeHeldHome } from '../daemon.ts';
+import { HomeHeldError, legacyDaemonServing, describeHeldHome, exposedApiWarning } from '../daemon.ts';
 import type { CliStreams, CliEnvironment, DashboardSession } from '../environment.ts';
-import { formatEvent, eventDetail } from '../events.ts';
+import { createTurnClock, formatEvent, eventDetail } from '../events.ts';
 import { writeLine } from '../io.ts';
 import { hostChannelClaimsFor, loadSlackAdapter, type GatewayFactory, loadControlApi, loadEventListener } from '../loaders.ts';
 import { companionsBehindMessage, readCompanions } from '../companions.ts';
@@ -73,13 +79,18 @@ import {
 import {
   loadServeApprovals,
   loadServePrincipals,
+  loadSlackPeople,
+  type SlackPeople,
   loadServeSlack,
   loadServeApi,
   loadServeEvents,
   loadServePlugins,
   loadServeRuntimeSelection,
   loadServeAgentMaxTurns,
+  loadServeTurnMinutes,
   loadServeAutoContinue,
+  loadServeConcurrentScheduledTurns,
+  loadServeTasks,
   loadServeMaxTurns,
 } from '../trusted-config.ts';
 
@@ -91,8 +102,8 @@ import {
  */
 /**
  * What the gateway takes from the trusted `events` block: the webhook
- * sources, and the body limit, which also holds plugin-fed events (card 590
- * phase 2), so it goes through even when no webhook source is configured.
+ * sources, and the body limit, which also holds plugin-fed events,
+ * so it goes through even when no webhook source is configured.
  */
 export const gatewayEventOptions = (
   events: EventsConfig,
@@ -108,8 +119,57 @@ export const gatewayEventOptions = (
   };
 };
 
+/**
+ * The review posture's fixed fields, for counting decisions from the log:
+ * the verdict and the reviewer's code, never its words.
+ */
+const reviewFields = (decision: PermissionDecision): string =>
+  `${decision.verdict === undefined ? '' : ` verdict=${decision.verdict}`}${decision.reviewCode === undefined ? '' : ` code=${decision.reviewCode}`}`;
+
+/** Longest reviewer line a shadow log line carries; the policy already cuts it to 300. */
+const SHADOW_WHY_LIMIT = 300;
+
+/**
+ * A shadow review's own reason, as ` why="..."`: one line, quoted as JSON so
+ * a quote or backslash in it can't break the fields around it. Shadow only;
+ * an enforced line never carries the reviewer's words.
+ */
+const shadowWhy = (decision: PermissionDecision): string => {
+  if (decision.reviewReason === undefined) {
+    return '';
+  }
+  const line = decision.reviewReason.replace(/\s+/g, ' ').trim();
+  if (line.length === 0) {
+    return '';
+  }
+  return ` why=${JSON.stringify(line.length > SHADOW_WHY_LIMIT ? `${line.slice(0, SHADOW_WHY_LIMIT)}…` : line)}`;
+};
+
 export const refusalLogLine = (decision: PermissionDecision): string =>
-  `${decision.agentId}: ${decision.layer === undefined ? '' : `[${decision.layer}] `}${decision.reason} (session ${decision.sessionId})`;
+  `${decision.agentId}: ${decision.layer === undefined ? '' : `[${decision.layer}] `}${decision.reason}${reviewFields(decision)} (session ${decision.sessionId})`;
+
+/**
+ * The daemon log's line for a decision that isn't a grant record, or
+ * nothing. A refusal is a warning; a call a rule or the reviewer allowed is
+ * logged so an unattended run can be reconstructed; a shadow decision is
+ * logged, marked, and never as a refusal, since nothing was refused. An
+ * ordinary allowed call logs nothing, as before.
+ */
+export const decisionLogLine = (decision: PermissionDecision): { level: 'log' | 'warn'; line: string } | undefined => {
+  if (decision.shadow === true) {
+    return {
+      level: 'log',
+      line: `${decision.agentId}: shadow ${decision.layer === undefined ? '' : `[${decision.layer}] `}${decision.reason}${reviewFields(decision)}${shadowWhy(decision)} (session ${decision.sessionId})`,
+    };
+  }
+  if (!decision.allowed) {
+    return { level: 'warn', line: refusalLogLine(decision) };
+  }
+  if (decision.verdict !== undefined) {
+    return { level: 'log', line: refusalLogLine(decision) };
+  }
+  return undefined;
+};
 
 export const runServe = async (
   command: ParsedServeCommand,
@@ -268,7 +328,7 @@ const serveHeldHome = async (
   // so for an install that is never updated through `stratus update` this
   // is where the move actually happens: before the stores are opened, so
   // nothing here reads a path the migration is still populating.
-  for (const migration of await runStateMigrations(env, { exclusive: true })) {
+  for (const migration of await runStateMigrations(env, { exclusive: true, onBackup: (backup) => log(describeStateBackup(backup)) })) {
     log(`state migration ${migration.id}: ${migration.detail ?? migration.description}`);
   }
 
@@ -341,7 +401,10 @@ const serveHeldHome = async (
   // with no override.
   const maxTurns = await loadServeMaxTurns(env, command.configPath, warn);
   const agentMaxTurns = await loadServeAgentMaxTurns(env, command.configPath, warn);
+  const { turnMinutes, agentTurnMinutes } = await loadServeTurnMinutes(env, command.configPath, warn);
   const autoContinue = await loadServeAutoContinue(env, command.configPath, warn);
+  const concurrentScheduledTurns = await loadServeConcurrentScheduledTurns(env, command.configPath, warn);
+  const tasks = await loadServeTasks(env, command.configPath, warn);
 
   // Every kind of grant an agent holds — command scopes, origins, standing
   // tool grants — in one file per agent beside its soul, through one store
@@ -409,6 +472,11 @@ const serveHeldHome = async (
       });
       boundApi = api;
       controlApiChannels.push(api);
+      // Said every start, flag or config alike: the default is loopback, so
+      // this is always someone's choice, and the one place it is visible.
+      if (apiHost !== undefined && !(await bindsLoopback(apiHost))) {
+        warn(exposedApiWarning(apiHost));
+      }
     } else if (command.api === true || apiConfig.enabled === true) {
       // Only when someone asked for it explicitly. A daemon that was never
       // told to serve an API should not complain about not having one.
@@ -419,7 +487,7 @@ const serveHeldHome = async (
     }
   }
 
-  // The events listener (card 590): its own port, opened only when the
+  // The events listener: its own port, opened only when the
   // trusted config names a source, from the same optional package as the
   // control API. An adapter like the API, so it starts after the roster
   // loads, stops before the stores drain, and waits out a held start.
@@ -511,12 +579,14 @@ const serveHeldHome = async (
     const adapter = await loadSlackAdapter();
     if (adapter) {
       slackAdapterUp = true;
-      // One agent's Slack settings, from the config this daemon started
-      // with: a reload (card 894) changes which apps are connected, never
-      // how an agent is configured.
-      const slackAgentConfig = ([agentId, tokens]: [string, { appToken: string; botToken: string }]) => {
-        const route = resolveAgentApprovals(approvalsConfig, agentId);
-        const principals = resolveAgentPrincipals(principalsConfig, agentId);
+      // One agent's Slack settings. How it presents itself comes from the
+      // config this daemon started with; who it answers to (`principals`,
+      // and the approvers and approval channel in `approvals`) from
+      // `people`, which a reload reads again, so a teammate added or
+      // removed reaches a connected app without a restart.
+      const slackAgentConfig = (people: SlackPeople) => ([agentId, tokens]: [string, { appToken: string; botToken: string }]) => {
+        const route = resolveAgentApprovals(people.approvals, agentId);
+        const principals = resolveAgentPrincipals(people.principals, agentId);
         const presentation = resolveAgentSlack(slackConfig, agentId);
         const { homeChannels } = presentation;
         return {
@@ -541,11 +611,15 @@ const serveHeldHome = async (
         };
       };
       channels.push(adapter({
-        agents: slackAgents.map(slackAgentConfig),
+        agents: slackAgents.map(slackAgentConfig({ approvals: approvalsConfig, principals: principalsConfig })),
         // Read again on every roster reload, so an app stored while the
         // daemon runs (`stratus channel set`, setup, the dashboard) connects
-        // without a restart, and one removed disconnects.
-        loadAgents: async () => Object.entries((await loadChannelCredentials(env)).slack ?? {}).map(slackAgentConfig),
+        // without a restart, and one removed disconnects; and so do the
+        // people lists, from the trusted config, under the rules start used.
+        loadAgents: async () => {
+          const people = await loadSlackPeople(env, command.configPath, warn);
+          return Object.entries((await loadChannelCredentials(env)).slack ?? {}).map(slackAgentConfig(people));
+        },
         attachmentStore: (() => {
           const workspaces = createAgentWorkspaces(env);
           return { workspaces, ledger: createFileLedger((id) => workspaces.forAgent(id), (id) => workspaces.prepare(id)) };
@@ -559,7 +633,7 @@ const serveHeldHome = async (
     } else {
       warn(
         `Slack tokens are stored for ${slackAgents.length} agent(s), but @stratusagent/channel-slack is not installed. `
-        + 'Run `npm install -g @stratusagent/channel-slack` to bring them online; starting without the Slack channel.',
+        + `Run \`npm install -g @stratusagent/channel-slack@${CLI_VERSION}\` to bring them online; starting without the Slack channel.`,
       );
     }
   }
@@ -639,9 +713,11 @@ const serveHeldHome = async (
         const by = decision.destinationGrant.grantedBy ? ` by ${decision.destinationGrant.grantedBy}` : '';
         log(`${decision.agentId}: ${decision.toolName} ran under a standing grant (${describeDestinationGrant(decision.destinationGrant)}, granted ${decision.destinationGrant.grantedAt}${by}) (session ${decision.sessionId})`);
       }
-      return;
     }
-    warn(refusalLogLine(decision));
+    const entry = decisionLogLine(decision);
+    if (entry !== undefined) {
+      (entry.level === 'warn' ? warn : log)(entry.line);
+    }
   };
   // A factory, not a policy: remote mode parks turns on a transport the
   // gateway owns, so the policy cannot exist until the gateway is building
@@ -698,7 +774,38 @@ const serveHeldHome = async (
     resolveAgentApprovals(approvalsConfig, agentId).externalContent === 'gate';
   const openFor = (agentId: string): boolean =>
     resolveAgentApprovals(approvalsConfig, agentId).posture === 'open';
+  // The review posture, read per call through the same resolver: an agent
+  // on `review` gets its merged rules, shadow and timeout; any other
+  // posture gets nothing, so its rules are ignored.
+  const reviewSettingsFor = (agentId: string): ReviewSettings | undefined => {
+    const resolved = resolveAgentApprovals(approvalsConfig, agentId);
+    if (resolved.posture !== 'review') {
+      return undefined;
+    }
+    return {
+      ...(resolved.rules !== undefined ? { rules: resolved.rules } : {}),
+      ...(resolved.review?.shadow === true ? { shadow: true } : {}),
+      ...(resolved.review?.timeoutMs !== undefined ? { timeoutMs: resolved.review.timeoutMs } : {}),
+    };
+  };
   const approvals = (transport: ApprovalTransport): ApprovalPolicy => {
+    // The reviewer is the gateway's side call; a review it couldn't run
+    // becomes a `ReviewFailure`, which the policy turns into an ask.
+    const review: ReviewOptions = {
+      settingsFor: reviewSettingsFor,
+      reviewer: async (request) => {
+        const model = resolveAgentApprovals(approvalsConfig, request.session.agent.id).review?.model;
+        const outcome = await transport.review({ ...request, ...(model !== undefined ? { model } : {}) });
+        if ('failed' in outcome) {
+          throw new ReviewFailure(outcome.failed);
+        }
+        // Checked field by field by the policy (`readReviewAnswer`).
+        return outcome.reply as unknown as ReviewAnswer;
+      },
+      secretsFor: (agentId) => transport.secretsFor(agentId),
+      // A shadow review, so the daemon's shutdown waits for it.
+      offPath: (task) => transport.offPath(task),
+    };
     // The standing-grant engine, in the same file again — and the tool's
     // contributor from the gateway, so a grant records which package's
     // tool the operator said yes to and stops applying when that changes.
@@ -729,8 +836,8 @@ const serveHeldHome = async (
       // grant is the only path a scope-less gated tool has to running
       // unattended, and headless is where that matters.
       approvalMode === 'remote'
-        ? { mode: 'remote', request: transport.request, onDecision, commands, origins, grants, destinations, gateExternalContent, openFor }
-        : { mode: 'headless', onDecision, commands, origins, grants, destinations, gateExternalContent, openFor },
+        ? { mode: 'remote', request: transport.request, onDecision, commands, origins, grants, destinations, gateExternalContent, openFor, review }
+        : { mode: 'headless', onDecision, commands, origins, grants, destinations, gateExternalContent, openFor, review },
     );
   };
 
@@ -768,6 +875,9 @@ const serveHeldHome = async (
   }
   if (Object.keys(autoContinue).length > 0) {
     log(`autoContinue: ${Object.entries(autoContinue).map(([agentId, setting]) => `${agentId} ${setting === true ? 'no cap' : `up to ${setting} more`}`).join(', ')} (the codex runtime is not covered and wraps up as before)`);
+  }
+  if (Object.keys(concurrentScheduledTurns).length > 0) {
+    log(`scheduled turns at once: ${Object.entries(concurrentScheduledTurns).map(([agentId, limit]) => `${agentId} ${limit}`).join(', ')}; 1 for the rest (concurrentScheduledTurns; one schedule still never overlaps itself)`);
   }
   if (slackAdapterUp) {
     // Said at startup, because the failure it names is silent otherwise: a
@@ -839,7 +949,16 @@ const serveHeldHome = async (
     ...(gatewayEvents !== undefined ? { events: gatewayEvents } : {}),
     ...(maxTurns !== undefined ? { maxTurns } : {}),
     ...(Object.keys(agentMaxTurns).length > 0 ? { maxTurnsFor: (agentId: string) => agentMaxTurns[agentId] } : {}),
+    ...(turnMinutes !== undefined ? { turnTimeLimitMs: turnMinutes * 60_000 } : {}),
+    ...(Object.keys(agentTurnMinutes).length > 0
+      ? {
+          turnTimeLimitMsFor: (agentId: string) =>
+            (Object.hasOwn(agentTurnMinutes, agentId) ? agentTurnMinutes[agentId]! * 60_000 : undefined),
+        }
+      : {}),
     ...(Object.keys(autoContinue).length > 0 ? { autoContinueFor: (agentId: string) => autoContinue[agentId] } : {}),
+    ...(Object.keys(concurrentScheduledTurns).length > 0 ? { schedules: { maxConcurrentByAgent: concurrentScheduledTurns } } : {}),
+    tasks,
     ...(channels.length > 0 ? { channels } : {}),
     // The Slack adapter is host-wired, so its (agent, kind) claims are
     // declared here; a plugin channel claiming one of them is refused at
@@ -864,6 +983,7 @@ const serveHeldHome = async (
     // restart never re-creates, so an unmapped id falls back to the
     // durable store — which is exactly the case where attribution matters.
     const agentBySession = new Map<string, string>();
+    const turnClock = createTurnClock();
     // EventBus.emit awaits its subscribers, and a streaming provider awaits
     // the delta sink — so anything awaited here lands on the critical path
     // of every streamed token. This handler is deliberately synchronous:
@@ -874,11 +994,15 @@ const serveHeldHome = async (
       if (event.type === 'provider.delta') {
         return;
       }
-      const ts = new Date().toISOString();
+      const at = new Date();
+      const ts = at.toISOString();
       if (event.type === 'session.created') {
         agentBySession.set(event.sessionId, event.agentId);
       }
-      const detail = eventDetail(event);
+      // A turn's end carries how long it took, so `stratus logs` shows
+      // reply times without reading any session.
+      const timing = turnClock.observe(event, at.getTime());
+      const detail = timing ? { ...eventDetail(event), ...timing } : eventDetail(event);
       const base = {
         ts,
         level: 'event' as const,
@@ -935,6 +1059,12 @@ const serveHeldHome = async (
     // for an agent no longer served changes nothing the daemon does.
     const served = gateway.agents().map((agent) => agent.id);
     log(`approvals: ${describePosture(approvalsConfig, approvalMode, served)}`);
+    for (const line of describeReviewPosture(approvalsConfig, approvalMode, served)) {
+      log(`approvals: ${line}`);
+    }
+    for (const line of describeUnmatchableRules(approvalsConfig, gateway.tools(), served)) {
+      warn(`approvals: ${line}`);
+    }
     if (approvalMode === 'remote') {
       // Only agents whose channel actually came up can be asked: tokens on
       // disk with the Slack package missing means nothing renders the

@@ -12,6 +12,7 @@
     "eval:room": "pnpm --filter @stratusagent/cli run eval:room",
     "eval:defaults": "pnpm --filter @stratusagent/cli run eval:defaults",
     "eval:skill": "pnpm --filter @stratusagent/cli run eval:skill",
+    "eval:review": "pnpm --filter @stratusagent/cli run eval:review",
     "smoke:release": "node scripts/release-smoke/run.mjs"
   },
   "license": "Apache-2.0",
@@ -20,6 +21,7 @@
     "url": "git+https://github.com/stratuslabs/agent.git"
   },
   "devDependencies": {
+    "@stratusagent/dashboard": "workspace:stratus-dashboard-fixture@*",
     "stratus-plugin-aliased": "workspace:stratus-plugin-fixture@*",
     "stratus-plugin-fixture": "workspace:*",
     "stratus-plugin-fixture-channel": "workspace:*",

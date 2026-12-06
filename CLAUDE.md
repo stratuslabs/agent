@@ -157,7 +157,7 @@ hand and by review:
   shared, not by line count.** `state` grew `memory.ts` and `gateway`
   grew `schedules.ts` that way; a large `index.ts` that is one coherent
   surface stays one file.
-- **`core`, `egress`, and `dashboard` carry no dependencies on
+- **`core` and `egress` carry no dependencies on
   purpose.** Keep them that way — a dependency added to `core` lands in
   every install of everything.
 - The moment a private rule gets a second consumer, move it to the
@@ -186,6 +186,12 @@ hand and by review:
   object literals (`const provider: ModelProvider = { … }`), named
   `create*`/`fake*`/`stub*` at the top of the test file; reach for
   `t.mock` only to fake timers.
+- **A cli test never reaches the real `~/.stratus`.** Every file in
+  `packages/cli/test/` imports `./home-guard.ts` first. It points `HOME` at a
+  decoy whose `.stratus` is a regular file, so a command that falls back to
+  `os.homedir()` fails instead of running migrations on the contributor's own
+  home. Give such a test a home of its own (`env.homeDir` for `runCli`, `HOME`
+  for a spawned bin). `home-guard.test.ts` fails when a file skips the import.
 - New behavior needs a test that fails without the change. Verify that it
   does; a test that passes both ways is worse than none, because it reads
   as covered.
@@ -301,9 +307,14 @@ These are deliberate. Changing one is a decision, not a refactor.
 - **The daemon log is a trace, not a second transcript.** It records that
   a tool ran and that a session completed. Prompts, replies, and tool
   inputs stay out of it — keep it that way when adding events. The one
-  gap today is `session.failed`, which persists the provider's error text
-  verbatim, and providers quote the failing request; do not document the
-  log as safe to share without qualifying that.
+  gap is `session.failed`, which persists the failure's text. Every stored
+  secret value is masked in it first (the runner's `failureSecrets`, which
+  the gateway fills from the whole credentials file, what the failing
+  agent's credentials resolve to, and its runtime's keys), so the same
+  masked text reaches the log, `lastError` and a channel's failure line.
+  Providers still quote the failing request, so conversation text can be
+  in it, and the fallback warning (`default model failed (…)`) is not
+  masked; do not document the log as safe to share without qualifying that.
 - A stored sign-in is endpoint-bound: a credential saved for one endpoint
   is never sent to an endpoint a project-local config selects.
 - **The control API's token file is `0600`, and so is `~/.stratus/gateway.json`.**

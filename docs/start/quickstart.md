@@ -1,8 +1,17 @@
 # Quickstart
 
 The fastest paths from an installed CLI to something answering. If you ran
-[`stratus setup`](./setup.md), `stratus chat` already works; the paths below
-need no setup at all, or show every setting spelled out.
+[`stratus setup`](./setup.md), `stratus chat` already works: setup made your
+first agent. The paths below need no setup at all, or show every setting
+spelled out.
+
+No agent is defined in code, so without setup the first step is one. Print a
+soul to a file and point the CLI at it; every command below then runs as it:
+
+```bash
+stratus agent new --name Stratus --format soul > stratus.md
+export STRATUS_SOUL="$PWD/stratus.md"
+```
 
 ## 1) Run the demo path — no account needed
 
@@ -26,8 +35,8 @@ stratus dashboard
 
 The dashboard is two optional packages, `@stratusagent/control-api` and
 `@stratusagent/dashboard`. When they are missing, the command says so and
-offers to install them (at the CLI's own version) before it starts
-anything; without a terminal to ask at, it prints the `npm install -g`
+offers to install them (the control API at the CLI's own version, the
+dashboard at its latest release) before it starts anything; without a terminal to ask at, it prints the `npm install -g`
 command instead. If an always-on daemon was already running, restart it
 after the install so it loads the control API.
 
@@ -119,7 +128,9 @@ Starting Stratus Agent local loop with provider=demo
 
 Messages
 [user] say hello
-[assistant] Demo provider ready. Prompt received: say helloNo tool call was needed, so this run stays text-only. Mention "tool" or "echo" to trigger the demo tool.
+[assistant] Demo provider ready. Prompt received: say hello
+
+No tool call was needed, so this run stays text-only. Mention “tool” or “echo” to trigger the demo tool.
 ```
 
 A prompt that mentions `tool` or `echo` runs the full multi-turn loop: the

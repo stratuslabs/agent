@@ -17,6 +17,19 @@ export { BUILTIN_PROVIDER_NAMES, type BuiltinProviderName } from '@stratusagent/
 export { BUILTIN_EXECUTOR_NAME, BUILTIN_MEMORY_STORE_NAME } from '@stratusagent/core';
 
 export { syncDirectory, writeFileSynced } from './durable-write.ts';
+export {
+  CHATGPT_PLAN_SCOPE,
+  CHATGPT_SIGN_IN_LOCK_WAIT_MS,
+  type ChatGPTSignInFile,
+  type ChatGPTSignInLocation,
+  chatgptSignInLocation,
+  chatgptSignInStatus,
+  describeChatGPTSignIn,
+  type ChatGPTSignInSummary,
+  createChatGPTSignInFile,
+  hasChatGPTSignIn,
+  openChatGPTSignInFile,
+} from './chatgpt-sign-in.ts';
 export { createFileMemoryStore, createShardedFileMemoryStore, type FileMemoryStoreOptions } from './memory.ts';
 export {
   MEMORY_PASSES_FILENAME,
@@ -52,7 +65,7 @@ export {
   surveyLegacyWorkspaces,
   workspaceRepairPending,
   type LegacyWorkspaceState,
-} from './workspace-migration.ts';
+} from './migrations/workspaces.ts';
 
 export {
   AGENTS_DIR_ENV,
@@ -64,6 +77,8 @@ export {
   type AgentsHomePlan,
   type MovedHomeLink,
   resolveAgentsHome,
+  REMOVED_AGENTS_DIRNAME,
+  retireSoulFile,
   surfaceAgentsHome,
   visibleAgentDirIn,
   visibleSoulPathIn,
@@ -84,8 +99,11 @@ export {
   stratusHomePath,
   globalConfigPath,
   logsDirPath,
+  backupsDirPath,
   credentialsPath,
   credentialAuditPath,
+  chatgptSignInPath,
+  chatgptSignInLockPath,
   agentsDirPath,
   legacyMemoryFilePath,
   legacyMemoryFileIn,
@@ -114,10 +132,13 @@ export {
   promotedVersionPath,
   gatewayInfoPath,
   grantsLockPath,
+  homeLockPath,
+  updateLockPath,
 } from './paths.ts';
 
 export {
   claimFileLock,
+  fileLockHeld,
   FileLockHeldError,
   type FileLock,
   GRANTS_LOCK_WAIT_MS,
@@ -136,8 +157,10 @@ export {
   type CredentialProviderName,
   DEFAULT_ANTHROPIC_BASE_URL,
   DEFAULT_OPENAI_BASE_URL,
+  DEFAULT_CHATGPT_MODEL,
   DEFAULT_OPENAI_MODEL,
   defaultModelFor,
+  withoutTrailingSlashes,
   parseProviderName,
   defaultApiKeyEnvName,
 } from './provider-names.ts';
@@ -151,6 +174,7 @@ export {
   type ApprovalsConfig,
   type ExternalContentApprovals,
   type ApprovalPosture,
+  type ReviewApprovalConfig,
   type AgentPrincipalsConfig,
   type PrincipalsAdmit,
   type PrincipalsConfig,
@@ -164,6 +188,7 @@ export {
   type PluginConfigBlock,
   type PluginsConfig,
   type StratusConfigFile,
+  type TasksConfig,
   type FallbackRuntime,
   type IgnoredUntrustedConfig,
   type RuntimeConfig,
@@ -206,6 +231,8 @@ export {
   namedCredentialSource,
   resolveDaemonCredential,
   createFileCredentialResolver,
+  credentialValuesFor,
+  storedSecretValues,
   type CredentialEnvBindings,
   type CredentialEnvBinding,
   loadCredentialEnvBindings,
@@ -234,7 +261,9 @@ export {
   runStateMigrations,
   PREDATES_SAFE_TOOLS_FACT,
   unlistedToolsFor,
-} from './migrations.ts';
+} from './migrations/index.ts';
+
+export { type StateBackup, backUpStateBeforeMigrating, describeStateBackup } from './state-backup.ts';
 
 export {
   drainSharedMemory,
@@ -242,13 +271,16 @@ export {
   hasBracketedLegacyStateIn,
   legacyStateHeld,
   legacyStateHeldIn,
-} from './layout-migration.ts';
+} from './migrations/layout.ts';
 
 export {
   ConfigFileError,
   type IgnoredConfigKey,
   ignoredConfigKeys,
   loadConfigFile,
+  bindsLoopback,
+  type HostLookup,
+  isLoopbackAddress,
   normalizePublicUrl,
   validateConfigFile,
   resolveAgentApprovals,
@@ -259,6 +291,9 @@ export {
 
 export {
   type ResolvedConfigLocation,
+  type ConfigDiscovery,
+  type SkippedConfigFile,
+  discoverConfigLocation,
   resolveConfigLocation,
   discoverActiveConfig,
   type TrustedConfigBlock,
@@ -268,7 +303,8 @@ export {
 } from './config-location.ts';
 
 export {
-  DEFAULT_STRATUS_AGENT,
+  LEGACY_DEFAULT_AGENT_ID,
+  stratusPersona,
   EVERY_TOOL,
   resolveSoulPath,
   resolveSoul,
@@ -312,6 +348,8 @@ export {
 export {
   createDemoTool,
   createDemoProvider,
+  DEMO_TOOL_NAME,
+  toolsForRuntime,
   FALLBACK_ACTIVE_METADATA_KEY,
   PROVIDER_STATE_METADATA_KEYS,
   redactProviderReplayState,
@@ -324,6 +362,14 @@ export {
   providerPackagesUsedBy,
   PROVIDER_PACKAGE_NAMES,
   type ProviderPackage,
+  CHATGPT_SIGN_IN_TIMEOUT_MS,
+  listChatGPTSignInModels,
+  runChatGPTSignIn,
+  runChatGPTSignOut,
+  type ChatGPTSignInRequest,
+  type ChatGPTModelChoice,
+  type ChatGPTSignInResult,
+  type ChatGPTSignOutResult,
 } from './provider-runtime.ts';
 
 export {
@@ -345,9 +391,8 @@ export {
   collectAvailableModels,
 } from './models.ts';
 
+export { withLegacyDefaultMemories, createHomeMemoryStore } from './home-memory.ts';
 export {
-  withLegacyDefaultMemories,
-  createHomeMemoryStore,
   declaredAgentIds,
   claimSoulFile,
   personaSnippet,

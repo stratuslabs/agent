@@ -361,6 +361,7 @@ interface SteerableInput {
 }
 
 const STEER_UNTAKEN = 'The Claude Code run ended before it took a message sent while it worked.';
+const STEER_UNANSWERED = 'The Claude Code run ended before it answered a message sent while it worked. Send that message again.';
 
 const createSteerableInput = (first: SDKUserMessage, signal: AbortSignal): SteerableInput => {
   type Entry = { message: SDKUserMessage; taken: () => void; refused: (error: Error) => void };
@@ -743,7 +744,7 @@ export const createClaudeCodeProvider = ({
           // What somebody said since the turn started, which the runner
           // records right after this result, reaches the CLI before the
           // result does, so the CLI folds it into this result in the same
-          // turn (card 958). Asked only while an attempt can deliver it, and
+          // turn. Asked only while an attempt can deliver it, and
           // after the tool's own time: waiting on the SDK to take a message
           // is the SDK's progress, so the idle watchdog covers it, and an
           // SDK that stops reading fails the turn as stalled (its abort
@@ -1000,6 +1001,14 @@ export const createClaudeCodeProvider = ({
             continue;
           }
           throw new Error(`Claude Code run failed${resultFailure(message)}`);
+        }
+        // The last result left a steered message for a turn of its own,
+        // and the stream ended without that turn. The message is already
+        // in the session right after its tool's result, so returning the
+        // first answer would read as an answer to both when the model
+        // never saw it: fail instead.
+        if (answersSteered && (pending?.size ?? 0) > 0) {
+          throw new Error(STEER_UNANSWERED);
         }
       } catch (error) {
         // The SDK does not stop at the out-of-turns result: the CLI then

@@ -69,6 +69,18 @@ Nothing in the file changes. The default is read off `kind` and
 note given a `validUntil` keeps that date instead, longer or shorter. Facts
 of every other kind, and lines with no `kind`, have no default.
 
+Because those older notes all left the prompt at once, the first command
+of an upgraded build says so once, naming each agent and how many it lost:
+
+```
+state migration 0006-task-notes-expiry-notice: task notes over 14 days old no longer read as current: ava 12, blair 3. Nothing was deleted: `stratus memory list <agent>` marks them [expired], and memory.recall still finds them.
+```
+
+It counts the built-in store's files, and leaves out pinned notes and notes
+whose own `validUntil` had already passed. A home that has not yet had the
+per-agent move gets it from the `stratus serve` or `stratus update` that
+makes the move.
+
 Two things do not follow from a note going stale. A **pinned** note stays
 in the pinned core, because pinning is how an agent says a note is still
 current. And a note that **superseded** a fact keeps that fact retired: a
@@ -373,9 +385,13 @@ instead of reading a conversation. The runtime picks what it reads:
   `supersedes` gets no tidy passes (`skipped`, `store-unsupported`).
 
 In `shadow` mode a pass runs the same way but writes what it would have
-saved to `agents/<id>/memory-shadow.jsonl`, and no real fact changes. Shadow
-and write passes keep separate places, so write mode still tidies a group a
-shadow pass looked at.
+saved to `agents/<id>/memory-shadow.jsonl`, and no real fact changes. Within
+one pass, recall sees it as write mode would: the facts the pass would have
+saved are found, the ones it would have replaced are not, and no fact is
+replaced twice. A later pass doesn't see an earlier pass's shadow facts, so
+counts summed across shadow passes can include a fact that write mode would
+have saved once. Shadow and write passes keep separate places, so write mode
+still tidies a group a shadow pass looked at.
 
 ### The ledger
 
@@ -435,8 +451,7 @@ revision travels with it. Forgotten entries stay behind: a tombstone is a
 record, and a file of entries has nowhere to put one, so exporting them
 would resurrect facts the agent dropped.
 
-**Export refuses when one entry id is held twice.** The built-in `stratus`
-agent inherits the memories older builds wrote under `demo-agent`,
+**Export refuses when one entry id is held twice.** The `stratus` agent (built in before, a soul since) inherits the memories older builds wrote under `demo-agent`,
 `anthropic-agent`, and `openai-agent`, and a hand edit — or one corpus
 imported for both — can put the same id under its own id and under an
 inherited one. Every read shows the current copy and hides the inherited

@@ -13,9 +13,14 @@ npm install -g @stratusagent/control-api
 stratus serve                       # binds http://127.0.0.1:4123
 ```
 
-The **web UI is a separate package** (`@stratusagent/dashboard`). This one
-serves `/api/v1` and nothing else, because its other two consumers — the
-macOS app and a headless VM — want the API and not a web page.
+The **web UI is a separate package** (`@stratusagent/dashboard`, which
+releases from [`stratuslabs/plugins`](https://github.com/stratuslabs/plugins/tree/main/dashboard)).
+This one serves `/api/v1` and nothing else, because its other two
+consumers — the macOS app and a headless VM — want the API and not a web
+page. When the dashboard is installed where this package resolves it, the
+API loads it by name and serves it at `/`: the contract is a
+`createDashboardAssets()` export returning `{ serve(pathname, response) }`,
+which answers `true` when it wrote a response.
 
 ## Authentication
 
@@ -89,6 +94,25 @@ from the page making the request, and cannot be made to send another one —
 `Host` is a forbidden header name for `fetch`, `XMLHttpRequest`, forms, and
 WebSockets alike. A page on another port, or another host, still fails.
 
+**Host names.** Bound to loopback (the default), the API answers only to
+`localhost`, `127.0.0.1`, `[::1]`, the address it bound, the name `api.host`
+gave it, and the host of `api.publicUrl`. Whether it is on loopback is read
+from the address `listen` actually bound, not from how `api.host` is spelled,
+so a name that resolves to loopback (`localhost.`, or an `/etc/hosts` alias
+such as `ip6-localhost`) is checked like `127.0.0.1`. Any other `Host`, on any route and on the WebSocket upgrade,
+gets `403 host_not_allowed` before anything else is read. That is the DNS
+rebinding defence: a page on `evil.example` that re-resolves its name to
+`127.0.0.1` reaches this port as its own origin, sending `Host: evil.example`.
+It carries no cookie (the cookie belongs to the name it was set on) and no
+token, so every authenticated route refuses it anyway; the name check is what
+holds for the routes that authenticate themselves, and for any added later.
+A tunnel passes its public name as `Host` too (Tailscale Serve, Cloudflare
+Tunnel and ngrok all do by default), so **a tunnel to a loopback daemon needs
+`api.publicUrl` set to the tunnel's address**. A wildcard or LAN bind checks
+no names, since it is reached on addresses it cannot list; `stratus serve`
+warns at every start that it is bound beyond this machine, and `stratus
+doctor` shows it as a note under Daemon.
+
 Localhost binding is the posture. Remote access is the operator's tunnel
 decision — Tailscale is the pattern we recommend for reaching a machine at
 home. There are no user accounts; that belongs to a hosted deployment.
@@ -107,6 +131,8 @@ log, and an address bar is one that gets noticed when it changes.
 | POST | `/agents` | Create an agent: writes a soul file and reloads the roster |
 | GET | `/agents/:id` | One agent in full: complete instructions, the raw soul markdown, its pins, and its `language` and `effort` when the soul sets them |
 | PUT | `/agents/:id` | Edit a soul, by field (`name`, `instructions`, `tools`, `skills`, `credentials`, `provider`, `model`, `listens` — one of `mentions`, `thread`, `judge`, an empty string clearing it; anything else answers `400 invalid_listens` — `language` — a language tag, an empty string clearing it back to the config's or the default; anything else answers `400 invalid_language`; a field edit that omits it keeps the soul's; a field edit keeps the soul's `effort`, which only a raw edit changes) or as raw markdown |
+| DELETE | `/agents/:id` | Delete an agent, keeping what can be kept → `{ agentId, soulMovedTo, schedulesCancelled: [id…], grantsRevoked }`. The soul moves to `~/.stratus/removed-agents/<id>-<time>.md` (a soul in the agents folder moves out of it and its link goes; a soul linked from elsewhere loses only the link), the roster and channels reload so it stops answering, its schedules are cancelled and its standing grants revoked. Its conversations, memory, workspace and stored tokens stay. `grantsNote` instead of `grantsRevoked` when its grant file can't be read. `404 agent_not_found`; `409 agent_not_removable` for the default soul the config names, or a soul outside the agents directory; `409 agent_busy` while a conversation of its is running or waiting on an approval. See [Deleting an agent](../../docs/concepts/agents.md#deleting-an-agent) |
+| GET | `/grants` | Whose grants exist: `{ agents: [id…] }`, every agent id with a grant file under `~/.stratus/agents` (the current `<id>/whitelist.json` or the older `<id>.whitelist.json`), sorted, whether or not the agent is still on the roster. Ids only; `GET /agents/:id/grants` lists each one's. A linked file or directory is not counted, as a grant read never follows one. `501 grant_owners_unavailable` from a grant store that cannot list them, `501 grants_unavailable` from a daemon with no grant store |
 | GET | `/agents/:id/grants` | What this agent may do unattended beyond the built-in safe list — its command scopes, commands granted by name (`commands`: `{ command, grantedAt, grantedBy? }`), origins, and standing tool grants, from `~/.stratus/agents/<id>/whitelist.json`. A tool grant the engine would not honour carries `stale` saying why (the tool is now contributed by another package, or nothing loads it). The id is validated but not looked up: a grant can outlive its agent, and this is how it is found. `501 grants_unavailable` from a daemon started without a grant store |
 | POST | `/agents/:id/grants/revoke` | Take one back: exactly one of `{ tool }`, `{ scope }` (the listed `description`, such as `git push`, or a command granted by name, such as `grep`), `{ origin }`, or `{ destination }` (every tool granted on that conversation) → `{ revoked: true }`. Through the daemon's own store, so the next call is judged without it — no restart. `404 grant_not_found` when nothing matched; `400 invalid_grant` for none or several; `409 grants_unreadable` when the agent's whitelist file exists but will not parse, since nothing is written over a grant list nobody can read |
 | GET | `/agents/:id/memory/passes` | The agent's memory passes, newest first, from `~/.stratus/agents/<id>/memory-passes.jsonl`: `passId`, `kind`, `mode`, `model`, `claimedAt`, `sessionId` and `slice` (with `cut` when a message was cut to fit), `status` (`done`, `nothing-new`, `skipped`, `failed`, `interrupted`, or `open` while a pass runs or until the next start settles one a crash cut off), `reason`, `saved`, `superseded`, `endedAt`. Only passes that claimed a slice are recorded. Never any content. The id is validated but not looked up, like grants. What `stratus memory passes` shows |
@@ -117,21 +143,25 @@ log, and an address bar is one that gets noticed when it changes.
 | PUT | `/intake` | Pause or resume: `{ paused: true, message? }` or `{ paused: false }`. While paused, turns already running or queued finish; a new message from any channel is answered with `message` (or a default sentence) and runs no turn; `POST /sessions/:id/messages` answers `503 intake_paused`; due recurring schedules are skipped to their next slot and one-time ones wait. Channels stay connected and the daemon stays up. The pause is written to `~/.stratus/intake.json` and survives a restart until resumed. `message` is at most 500 characters. `400 invalid_body` otherwise |
 | POST | `/promote` | End a held start (`stratus serve --held`): connect the remaining channels, start the scheduler, run the recovery sweeps → `200 { held: false }`. A no-op on a daemon that is not held. `409 not_promotable` when a required channel fails to start, and the daemon stays held. `/health` says `"held": true` until then |
 | POST | `/restart` | Announce a restart: `{ reason?, drainTimeoutMs? }` → `202 { restarting, reason?, drainTimeoutMs, inflight }`. New turns are refused from here, in-flight ones get the window, and the daemon comes back. `501 restart_unsupported` from a host that cannot bring it back; `409 not_restartable` while the daemon is still starting or already stopping, or when its host refuses before anything is announced — `stratus serve` does while the trusted config will not load, since the replacement would refuse to start on it |
-| GET | `/sessions?agent=&limit=` | Durable sessions, newest first. `limit` bounds the result — the table grows for the life of an install. A row whose latest message ran out of steps and wrapped up carries `stoppedEarly: { reason, continuations, at }` (`reason` is `turn-limit` or `repeated-failure`); its `status` is still `completed` |
+| GET | `/sessions?agent=&limit=&q=` | Durable sessions, newest first. `limit` bounds the result — the table grows for the life of an install. Each row carries `title` when the conversation has one: the first line of the first message said to the agent (an overheard one only when nothing was said to it), whitespace collapsed, at most 120 characters. `q` keeps the rows whose title contains it, case-insensitively for ASCII, with `agent` or across every agent; it is a title search, not a search of the transcript, and at most 200 characters (`400 invalid_query`). The first search on a home from before titles fills in each old conversation's title once. A row whose latest message ran out of steps and wrapped up carries `stoppedEarly: { reason, continuations, at }` (`reason` is `turn-limit` or `repeated-failure`); its `status` is still `completed` |
 | GET | `/sessions/:id` | One session, provider replay state stripped — including `usage`, the token records of every provider call it has made |
 | POST | `/sessions/:id/messages` | Dispatch a message; returns `202 { sessionId, turnId }`. A `schedule:`-prefixed id answers `400 session_id_reserved` — those belong to scheduled firings. An optional `metadata` object is attached to a new session as given, except the keys the daemon writes for itself (`pendingApproval`, `fallbackActive`, `delegatedBy`, `rootSessionId`, `delegationDepth`, `scheduled`, `scheduleId`, `sessionTrust`, `sessionTaintedBy`, `rolledOverFrom`, `rolledOverTo`, `executor`, `contextFloor`, `subAgent`), which answer `400 metadata_reserved`. `senderTrust` may be set to `unknown` to say the message is from someone the operator has not vouched for; it is read for the turn and never stored. Omitted, the sender is the operator; present with any value but a trust label, the sender reads `unknown` — a misspelled authorization is not one. An existing session whose agent has since left the roster answers `404 agent_not_found` |
+| POST | `/sessions/:id/stop` | Stop the turn running on a session, the way "stop" does in Slack: every turn running there is aborted and fails with a reason naming who stopped it (`Stopped from the dashboard.` for a browser session, `Stopped through the control API.` for a bearer token), its session saved, and the background tasks the conversation started are stopped too → `200 { sessionId, stopped, tasks, reason }`: the counts of turns and tasks now stopping, and the reason the stopped turns fail with, which their `session.failed` carries. A message sent through this API that is still queued or not yet started is stopped too, so it never runs; one another caller queued (a Slack thread) is left to that caller. Nothing running or waiting answers `stopped: 0`, not an error. `404 session_not_found` for an unknown id |
 | POST | `/sessions/:id/rollover` | Start the conversation over under the same id: the transcript so far is saved as a new session (`<id>:rolledover:<time>-<suffix>`) and the live row is emptied, keeping only the routing metadata a channel needs → `200 { sessionId, archivedAs }`. The remedy for a session from before trust labels existed, which reads `unknown` for as long as it lasts. `409 session_busy` while a turn is running or parked, `409 session_archived` for an archive, `404` for an unknown id |
-| GET | `/approvals` | Calls parked on a human right now |
-| POST | `/approvals` | Resolve one: `{ requestId, answer, actor? }`, where `answer` is `once`, `always`, or `deny` — see [below](#always-means-one-thing-and-the-request-says-which) |
+| GET | `/approvals` | Calls parked on a human right now. A background task's call carries `taskId` |
+| POST | `/approvals` | Resolve one: `{ requestId, answer, actor?, shownInFull? }`, where `answer` is `once`, `always`, or `deny` — see [below](#always-means-one-thing-and-the-request-says-which) |
 | GET | `/schedules` | Every schedule the fleet has set — cadence, prompt, pre-authorized destination, next firing, last firing. An event trigger has no next firing and carries `event` (`source`, `filter`, and `quietHours` / `maxPerHour` when set); its last firing is when its newest batch went out. The audit list: each row with a destination is a standing permission to speak |
 | DELETE | `/schedules/:id` | Cancel a schedule. Also revokes the destination grant riding on the row — a still-running firing's next send is gated normally. 404 when no such schedule exists |
+| GET | `/tasks` | Background tasks (`tasks` in the config): every one running or whose outcome isn't in its conversation yet, newest first, then the 20 most recently finished. Each carries `id`, `agentId` (who started it), `workerAgentId`, `originSessionId`, `workerSessionId`, `status` (`running`, `waiting_approval`, `completed`, `failed`, `cancelled`, `interrupted`, read live from the worker session), `delivery` (`pending`, `delivered`, `dropped`), `stoppedBy` once someone asked for a stop, `steps`, `createdAt`, `updatedAt`, `endedAt`. Never a prompt or a result. `?agent=<id>` for the tasks one agent started. Listed whether or not tasks are on |
+| POST | `/tasks/:id/cancel` | Stop a task: the stop is written on the task before anything is aborted, and its conversation gets a notice that it was cancelled, naming who stopped it: `cli` for a bearer token, `dashboard` for a browser session. `{ task, stopped: true }`, with `already: true` and `stoppedBy` when an earlier cancel had stopped it; `{ task, stopped: false, status }` when it had already ended, and nothing is written. 404 `task_not_found` when no such task exists |
 | GET | `/events/sources` | Per event source, configured or fed by a plugin (whose package is `plugin`): `lastDelivery`, `lastRefusal` (the newest of a refused delivery and a request refused before it left a row), `deliveries` and `firings` by status since `since` (24 hours ago; waiting firings always count), and `refusedBeforeRow` (`badSignature`, `tooLarge`, `rateLimited`, `notReady`) since the daemon started, plus `unknownSource`. `sources` is `{}` when none is configured and no plugin feeds one. What `stratus events` shows |
 | GET | `/events/deliveries` | Delivery rows, newest first: `seq`, `source`, `eventId`, `type`, `subject`, `status`, `reason`, `receivedAt`. Never a body. `?source=`, `?limit=` (1 to 1000, default 100) |
-| GET | `/catalog/models` | Models the stored sign-ins can actually reach, listed live |
+| GET | `/catalog/models` | Models the stored sign-ins can actually reach, listed live, as `{ provider, id }`. When the install is signed in with ChatGPT (`~/.stratus/chatgpt-sign-in.json`, plan usage allowed), the account's own models come first as provider `chatgpt`; a list OpenAI refuses or doesn't answer leaves them out |
 | GET | `/catalog/tools` | Every registered tool with the risk a call will face, every skill a soul's `skills:` can name, the plugins that contributed them (with the providers, channels, memory stores, and executors each registered), and `providers` — every name a soul's `provider:` can select on this daemon, built-ins and plugin-registered alike |
 | GET | `/credentials` | Which sign-ins exist — presence and endpoint, never a value — `channels`: which agents have transport secrets stored on each channel kind, ids only, and `named`: `{ shared: [name…], agents: { id: [name…] } }`, names only |
 | POST | `/credentials/verify` | Live-check a key before storing it: `{ provider, key, type?, baseUrl? }` |
 | PUT | `/credentials/:provider` | Store an `api_key`, or an `oauth_token` for Anthropic (a Claude setup token) or Codex (a marker that the machine's `codex login` sign-in serves runs — the value is never read). A codex key refuses a `baseUrl`: the harness owns its endpoints, so a bound key could never be honored there |
+| DELETE | `/credentials/:provider` | Remove the shared sign-in for `anthropic`, `openai` or `codex` → `{ provider, stored: false }`. The next turn runs without it; a turn already running finishes on the old one. An agent's own sign-in (`stratus signin`), channel tokens and named credentials are untouched, and a key the daemon's environment supplies (`ANTHROPIC_API_KEY` and the like) keeps working, since it was never in the file. `404 credential_not_found` when none is stored, `400 unknown_provider` for any other name |
 | PUT | `/credentials/channels/:channel` | Store one agent's transport secrets for a channel kind, under `channels.<kind>.<agentId>`. `slack` takes `{ agentId, appToken, botToken }`; any other kind — one a [channel plugin](../../docs/guides/extending.md#channels) declares — takes `{ agentId, secrets: { name: value, … } }`, the names its README documents. A kind that is not a contribution name answers `400 unknown_channel`; an agent not on the roster `404 agent_not_found`. Saving one kind never disturbs another's. The save then reloads the roster and the channels, and answers `reloaded: true` when that kind's channel picked the secrets up (Slack does), or `reloaded: false`, with a `reason` sentence when it tried and failed, when they wait for the next start |
 
 | POST | `/credentials/named` | Add a named credential — the `search.apiKey` kind an agent resolves through its soul's `credentials:` list: `{ name, value, agentId? }`, the fleet's shared entry without `agentId`, that agent's own with it. **Add-only**: a name already stored answers `409 credential_exists`, and so does an agent's own over a shared one of that name, since the agent's entry is read first, and so does a name the daemon's environment already supplies, since a stored one would replace it. A name outside the credential-name rule answers `400 invalid_credential_name`; an `agentId` not on the roster `404 agent_not_found` |
@@ -288,6 +318,14 @@ deleted or momentarily unparseable, and that soul may pin a provider, so the
 daemon is still billing somewhere it can no longer name. A default of `demo`
 there would be a false statement about money, made exactly when someone is
 looking to find out what is running.
+
+### `front` is the soul's, as written
+
+An agent whose soul has a `front:` block carries it in `GET /agents` as
+`front: { model, provider?, tools? }`, verbatim: the model its conversation
+turns run on (see [Front](../../docs/concepts/agents.md#front)). `runsOn` is
+still the agent's own runtime, which everything else runs on. Absent for a
+soul with no block. It is set by editing the soul.
 
 ### The listing summarises; the single read does not
 
@@ -451,6 +489,15 @@ actor bare, so a request cannot spell a Slack approver's id and read as that
 approver's decision. A request that has already been decided, has expired,
 or whose turn was cancelled answers `409 approval_not_pending` rather than
 silently doing nothing twice.
+
+`shownInFull: true` is the client's word that it showed the person the call's
+whole input, nothing cut or left out (the dashboard sends it for every card
+but a shell call's, which shows only the command). Only then is the yes
+recorded as that person's for the call, which is what lets a schedule set
+after the conversation read outside content have its prompt reviewed as their
+request. Leave it off when your client truncates or hides any argument; the
+call still runs on `once` or `always`. Anything but a boolean is
+`400 invalid_body`.
 
 `once` and `deny` mean what they say, for this call. **`always` is a grant to
 the agent, and it lasts until an operator revokes it** — for every tool but
@@ -636,6 +683,19 @@ retry, a compaction, a message boundary — so a client draws nothing for it.
 message ended in a wrap-up instead of finishing, sent just before its
 `session.completed`, with `reason` and `continuations` and no content. The
 session's `stoppedEarly` says the same until its next message starts.
+`task.started`, `task.completed`, `task.failed`, `task.cancelled` and
+`task.interrupted` joined it with background tasks: a task started, or
+ended, on the conversation that started it (`sessionId`, `agentId`), with
+`taskId`, `workerSessionId` and `workerAgentId` and never what the task was
+asked or answered. A task outlives the turn that started it, so these carry
+no `turnId`. Its end goes out before its outcome is added to the
+conversation, and once: only a restored home that finds a task it had
+called finished was cut off sends `task.interrupted` after it.
+`task.waiting-approval` joined them when a task's worker asks a person to
+approve a call: sent just before the `tool.approval-requested` that
+carries the same `taskId`, and again for a later question once the earlier
+ones are answered. Nothing is sent when one is answered; the task is
+running again.
 `permission.decided` joined it with decisions you can see: why a call was
 allowed or refused, sent just before that call's `tool.called` or
 `tool.denied` with the same `callId`: `toolName`, `risk`, `allowed`,
@@ -647,6 +707,14 @@ daemon's does. A call judged again because what it may read became less
 trusted during its approval can have more than one; the last stands, and
 it is the runner's own, with layer `trust`, when that happened twice and
 the call was refused.)
+A side run sends nothing but its `session.usage`: the review posture's
+reviewer call (`review:…`) and a memory pass (`memory-pass:…`) are model
+calls the daemon makes for an agent, not conversations, so their
+`session.created`, deltas and `session.completed` stay off the stream, and a
+reviewer's words never reach it. Their usage does, to unfiltered clients
+and to that agent's subscribers, so a client that meters counts them; it
+carries no `turnId`. `memory.pass-completed`, sent once a pass has ended,
+comes through as before, to that agent's subscribers too.
 The **turn id lives on the envelope** because `StratusEvent`
 carries none and should not grow one: a session processes several messages in
 sequence, and without this a client that queued one has no way to tell its own
@@ -687,7 +755,7 @@ reason to send comes near either.
     "enabled": true,        // false, or `stratus serve --no-api`, to turn it off
     "host": "127.0.0.1",
     "port": 4123,
-    "publicUrl": "https://mac-mini.example.ts.net"  // optional: what credential links are built on
+    "publicUrl": "https://mac-mini.example.ts.net"  // optional: your tunnel's address; credential links are built on it, and a loopback bind answers to its host
   }
 }
 ```

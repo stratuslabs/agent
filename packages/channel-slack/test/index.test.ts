@@ -14,6 +14,7 @@ import {
   type GatewayLike,
   type ImageAttachment,
   type JsonObject,
+  type Message,
   type Session,
   type StratusEvent,
 } from '@stratusagent/core';
@@ -31,6 +32,7 @@ import {
   type SlackSocketLike,
   type SlackWebLike,
 } from '../src/index.ts';
+import { postToolPost } from '../src/reply.ts';
 
 /**
  * The adapter with every agent on the `stream` reply mode, unless a test
@@ -112,7 +114,19 @@ interface FakeWeb extends SlackWebLike {
   ephemerals: Array<{ channel: string; user: string; text: string }>;
   /** Forms opened with views.open, in order. */
   views_opened: Array<{ trigger_id: string; view: SlackBlock }>;
-  uploads: Array<{ channel_id: string; filename?: string; contents: string; wasBuffer: boolean }>;
+  uploads: Array<{ channel_id: string; filename?: string; contents: string; wasBuffer: boolean; initial_comment?: string; thread_ts?: string }>;
+  /** Posts and uploads in the order they reached Slack, by their text (an upload by its comment, else its file name). */
+  timeline: string[];
+  /** files.info calls before a file shows its share; 0, the default, shows it on the first. */
+  shareAfterPolls?: number;
+  /** Every file files.info was asked about, in order. */
+  infoAsked: string[];
+  /** Thrown by files.uploadV2, as a missing scope or an outage would. */
+  uploadFails?: Error;
+  /** reactions.add calls, in order. */
+  reactions_added: Array<{ channel: string; timestamp: string; name: string }>;
+  /** Thrown by reactions.add, as a missing scope would. */
+  reactionFails?: Error;
   userInfoDelayMs?: (callIndex: number) => number;
   /** Profile names to answer with, by user id, ahead of the default `name-<id>`. */
   displayNames?: Map<string, string>;
@@ -148,15 +162,29 @@ interface FakeWeb extends SlackWebLike {
 
 const createFakeWeb = (botUserId: string, teamId: string): FakeWeb => {
   let counter = 0;
+  let fileCounter = 0;
+  const shares = new Map<string, { channel: string; thread?: string; polls: number; ts?: string }>();
   let userInfoCalls = 0;
   const web: FakeWeb = {
     userInfoAsked: [],
+    timeline: [],
+    infoAsked: [],
     posts: [],
     updates: [],
     deletes: [],
     ephemerals: [],
     views_opened: [],
     uploads: [],
+    reactions_added: [],
+    reactions: {
+      async add(args) {
+        if (web.reactionFails) {
+          throw web.reactionFails;
+        }
+        web.reactions_added.push(args);
+        return {};
+      },
+    },
     grantedScopes: [
       'app_mentions:read', 'channels:history', 'channels:read', 'chat:write',
       'files:read', 'files:write', 'groups:history', 'groups:read',
@@ -176,6 +204,7 @@ const createFakeWeb = (botUserId: string, teamId: string): FakeWeb => {
     chat: {
       async postMessage(args) {
         web.posts.push(args);
+        web.timeline.push(args.text);
         counter += 1;
         const ts = web.stamp ? web.stamp() : `bot-ts-${counter}`;
         web.onPostEnter?.();
@@ -200,16 +229,46 @@ const createFakeWeb = (botUserId: string, teamId: string): FakeWeb => {
     },
     files: {
       async uploadV2(args) {
+        if (web.uploadFails) {
+          throw web.uploadFails;
+        }
         // The real SDK takes file contents; a path string would fail there.
         web.uploads.push({
           channel_id: args.channel_id,
           ...(args.filename ? { filename: args.filename } : {}),
           contents: Buffer.isBuffer(args.file) ? args.file.toString('utf8') : String(args.file),
           wasBuffer: Buffer.isBuffer(args.file),
+          // A comment's upload is a reply part, so where it went is recorded too.
+          ...(args.initial_comment !== undefined ? { initial_comment: args.initial_comment, ...(args.thread_ts !== undefined ? { thread_ts: args.thread_ts } : {}) } : {}),
         });
+        web.timeline.push(args.initial_comment ?? args.filename ?? '');
+        fileCounter += 1;
+        const id = `F-${fileCounter}`;
+        // A comment's upload answers as Slack does (live, Nov 1 2026): the
+        // file, nested, with no share yet; files.info says where it landed.
+        if (args.initial_comment !== undefined) {
+          shares.set(id, { channel: args.channel_id, ...(args.thread_ts !== undefined ? { thread: args.thread_ts } : {}), polls: 0 });
+          return { files: [{ files: [{ id }] }] };
+        }
         // Slack answers with the file's shares — the ts of the message it
         // became — which a test ordering messages asks for through `stamp`.
         return web.stamp ? { files: [{ shares: { public: { [args.channel_id]: [{ ts: web.stamp() }] } } }] } : {};
+      },
+      async info({ file }) {
+        web.infoAsked.push(file);
+        const share = shares.get(file);
+        if (!share) {
+          throw new Error('file_not_found');
+        }
+        share.polls += 1;
+        if (share.polls <= (web.shareAfterPolls ?? 0)) {
+          return { file: { id: file, shares: {} } };
+        }
+        if (share.ts === undefined) {
+          share.ts = web.stamp ? web.stamp() : `upload-ts-${file}`;
+          web.timeline.push(`shared:${file}`);
+        }
+        return { file: { id: file, shares: { public: { [share.channel]: [{ ts: share.ts, ...(share.thread !== undefined ? { thread_ts: share.thread } : {}) }] } } } };
       },
     },
     knownConversations: new Map(),
@@ -267,11 +326,11 @@ const sessionWithReply = (id: string, reply: string): Session => {
 
 interface StubGateway extends GatewayLike {
   dispatches: Array<{ sessionId: string; agentId?: string; userMessage: string; images?: ImageAttachment[]; addressed?: boolean; earlier?: Array<{ message: string; metadata?: JsonObject }> }>;
-  /** The messages dispatched as reply-optional (card 601), in dispatch order. */
+  /** The messages dispatched as reply-optional, in dispatch order. */
   replyOptional: string[];
   /** What each agent heard without answering, in the order the gateway was asked. */
   observes: Array<{ sessionId: string; agentId?: string; message: string; metadata?: JsonObject }>;
-  resolutions: Array<{ requestId: string; answer: ApprovalAnswer; actor?: string; reason?: string }>;
+  resolutions: Array<{ requestId: string; answer: ApprovalAnswer; actor?: string; reason?: string; shownInFull?: boolean }>;
   /** Request ids the gateway still considers pending. */
   pendingApprovals: Set<string>;
 }
@@ -367,6 +426,13 @@ const mention = (text: string, overrides: Partial<import('../src/index.ts').Slac
     ...overrides,
   },
 });
+
+/**
+ * A tag of Ava in a thread that claims the thread and runs no turn: all it
+ * carries is a file the adapter cannot open. A bare tag would be answered.
+ * For tests that fill the in-memory records.
+ */
+const silentMention = (ts: string, thread_ts: string) => mention('<@B-AVA>', { ts, thread_ts, files: [{ name: 'filler.bin' }] });
 
 test('a channel mention dispatches with a thread-rooted session key and streams the reply', async () => {
   const socket = createFakeSocket();
@@ -514,7 +580,7 @@ test('the loading status comes back once an approval asked mid-turn is answered'
   assert.deepEqual(statuses.slice(before).map((status) => status.status), ['is thinking…']);
 });
 
-test('a post sent into the thread of a working turn puts that turn\'s loading status back (card 1009)', async () => {
+test('a post sent into the thread of a working turn puts that turn\'s loading status back', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   web.knownConversations.set('C1', { is_member: true });
@@ -759,6 +825,8 @@ test('a turn queued behind a running one does not overwrite its status', async (
 
   // The thread says what the running turn is doing, not what the queued one would.
   assert.equal(statuses.at(-1)?.status, 'is running shell.run…');
+  // A thread's status already has one key; the queued message moves nothing.
+  assert.ok(statuses.every((entry) => entry.thread_ts === '100.1' && entry.status !== ''), JSON.stringify(statuses));
   releaseFirst();
   await ticks();
   releaseSecond();
@@ -767,10 +835,11 @@ test('a turn queued behind a running one does not overwrite its status', async (
   assert.deepEqual(web.posts.map((post) => post.text), ['first answer', 'second answer']);
 });
 
-test('a DM queued behind a running turn shows its own status at once', async () => {
-  // Every DM message is its own status key, and Slack stops showing the
-  // running turn's once a newer message sits below it. A queued DM that
-  // published nothing left the agent looking idle until the first reply.
+test('messages queued behind a running DM turn share one status, on the newest message', async () => {
+  // Every DM message is its own status key, so one status each stacked a
+  // "Thinking…" under every message sent while a long tool ran. The
+  // conversation's one status moves to the newest message instead, saying
+  // what the running turn is doing, until the last reply posts.
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const statuses = recordStatuses(web);
@@ -778,17 +847,31 @@ test('a DM queued behind a running turn shows its own status at once', async () 
   const firstGate = new Promise<void>((resolve) => {
     releaseFirst = resolve;
   });
+  let releaseRest!: () => void;
+  const restGate = new Promise<void>((resolve) => {
+    releaseRest = resolve;
+  });
   const gateway: StubGateway = createStubGateway(async ({ sessionId, userMessage }) => {
     if (/first/.test(userMessage)) {
+      await gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: 'c1', toolName: 'shell.run', input: {} } });
       await firstGate;
       return sessionWithReply(sessionId, 'first answer');
     }
-    return sessionWithReply(sessionId, 'second answer');
+    await restGate;
+    return sessionWithReply(sessionId, `${userMessage} answer`);
   });
   const ticks = async (): Promise<void> => {
     for (let tick = 0; tick < 50; tick += 1) {
       await new Promise((resolve) => setImmediate(resolve));
     }
+  };
+  // What Slack shows: each key's last status, where it is not cleared.
+  const shown = (): Array<[string, string]> => {
+    const last = new Map<string, string>();
+    for (const entry of statuses) {
+      last.set(entry.thread_ts, entry.status);
+    }
+    return [...last].filter(([, status]) => status !== '');
   };
 
   const adapter = createAdapterAsShipped({
@@ -798,22 +881,27 @@ test('a DM queued behind a running turn shows its own status at once', async () 
     createWebClient: () => web,
   });
   await adapter.start(gateway);
-  const first = socket.deliver('message', mention('first', { type: 'message', ts: '300.1', channel: 'D1', channel_type: 'im' }));
+  const deliveries = [socket.deliver('message', mention('first', { type: 'message', ts: '300.1', channel: 'D1', channel_type: 'im' }))];
   await ticks();
-  const second = socket.deliver('message', mention('second', { type: 'message', ts: '300.2', channel: 'D1', channel_type: 'im' }));
-  await ticks();
+  assert.deepEqual(shown(), [['300.1', 'is running shell.run…']]);
+  for (const [index, word] of ['second', 'third', 'fourth', 'fifth'].entries()) {
+    const ts = `300.${index + 2}`;
+    deliveries.push(socket.deliver('message', mention(word, { type: 'message', ts, channel: 'D1', channel_type: 'im' })));
+    await ticks();
+    assert.deepEqual(shown(), [[ts, 'is running shell.run…']], `after ${word}`);
+  }
 
-  assert.deepEqual(
-    statuses.filter((entry) => entry.status !== ''),
-    [
-      { channel_id: 'D1', thread_ts: '300.1', status: 'is thinking…', loading_messages: ['Thinking…'] },
-      { channel_id: 'D1', thread_ts: '300.2', status: 'is thinking…', loading_messages: ['Thinking…'] },
-    ],
-  );
   releaseFirst();
-  await Promise.all([first, second]);
+  await ticks();
+  // The first reply posted, and the turns still waiting keep the one status.
+  assert.deepEqual(web.posts.map((post) => post.text), ['first answer']);
+  assert.deepEqual(shown(), [['300.5', 'is thinking…']]);
+
+  releaseRest();
+  await Promise.all(deliveries);
   await adapter.stop();
-  assert.deepEqual(web.posts.map((post) => post.text), ['first answer', 'second answer']);
+  assert.deepEqual(web.posts.map((post) => post.text), ['first answer', 'second answer', 'third answer', 'fourth answer', 'fifth answer']);
+  assert.deepEqual(shown(), []);
 });
 
 test('a top-level DM reply takes down the loading status it was answered under', async () => {
@@ -1596,7 +1684,7 @@ test('in a shared thread a mention gets the named agent\'s answer, and the same 
   });
 
   // …and Dylan's next untagged reply continues with Bea, whom he just
-  // addressed (card 541). Ava hears it.
+  // addressed. Ava hears it.
   const afterHandover = channelMessage({ text: 'go on', ts: '900.3', thread: '900.0' });
   await socketAva.deliver('message', afterHandover);
   await socketBea.deliver('message', afterHandover);
@@ -1645,12 +1733,12 @@ test('in a shared thread an untagged reply stays with the agent the thread belon
     event: { type: 'app_mention', user: 'U-DYLAN', text: '<@B-BEA> anything blocking?', ts: '950.2', thread_ts: '950.0', channel: 'C1' },
   });
   // Someone else's untagged reply after that is still Ava's: Sam never
-  // addressed Bea, and Bea, who spoke last, stays quiet (card 508).
+  // addressed Bea, and Bea, who spoke last, stays quiet.
   clock.at('950.3');
   const followUp = channelMessage({ text: 'ok, go ahead', ts: '950.3', thread: '950.0', user: 'U-SAM' });
   await socketAva.deliver('message', followUp);
   await socketBea.deliver('message', followUp);
-  // Dylan's own is Bea's: he addressed her last (card 541).
+  // Dylan's own is Bea's: he addressed her last.
   clock.at('950.4');
   const continued = channelMessage({ text: 'and after that?', ts: '950.4', thread: '950.0' });
   await socketAva.deliver('message', continued);
@@ -1808,7 +1896,7 @@ test('an agent in a shared thread hears what is said to the other one, and posts
     }),
   ]);
 
-  // Warm: the thread is still Ava's (card 508), so an untagged reply from
+  // Warm: the thread is still Ava's, so an untagged reply from
   // someone who has not addressed Bea is hers to answer and Bea's to hear.
   const afterHandover = channelMessage({ text: 'go on', ts: '900.3', thread: '900.0', user: 'U-SAM' });
   await Promise.all([socketAva.deliver('message', afterHandover), socketBea.deliver('message', afterHandover)]);
@@ -2440,7 +2528,7 @@ test('an agent that listens to mentions answers only when named, and hears the r
   );
 });
 
-test('an agent that judges takes a turn nobody asked for on every untagged reply in a thread it owns, however long since it answered (card 541)', async () => {
+test('an agent that judges takes a turn nobody asked for on every untagged reply in a thread it owns, however long since it answered', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   web.knownConversations.set('C1', { is_member: true });
@@ -2479,7 +2567,7 @@ test('an agent that judges takes a turn nobody asked for on every untagged reply
   await socket.deliver('message', channelMessage({ text: 'still there?', ts: '980.5', thread: '980.0' }));
   await socket.deliver('message', channelMessage({ text: 'much later', ts: '4600.0', thread: '980.0' }));
   // A mention, then a message carrying a screenshot: a turn nobody asked
-  // for still sees it (card 625). The kernel frames the message, pixels
+  // for still sees it. The kernel frames the message, pixels
   // after the words, so judging is not blind to what was attached.
   await socket.deliver('message', channelMessage({ text: '<@B-AVA> back?', ts: '4600.05', thread: '980.0' }));
   const withShot = channelMessage({ text: 'what about this', ts: '4600.1', thread: '980.0' });
@@ -2556,7 +2644,7 @@ test('a turn nobody asked for opens its placeholder on its first text, never on 
   // Turns that have returned. The gateway runs one turn of a session at a
   // time and the stub does not, so each message below waits for the turn
   // before it: two turns of one thread running at once is something the
-  // daemon never does, and a slow runner made this test do it (card 821).
+  // daemon never does, and a slow runner made this test do it.
   let ended = 0;
   const gateway = createStubGateway(async ({ sessionId, userMessage }) => {
     try {
@@ -2663,7 +2751,7 @@ test('a turn nobody asked for whose abandoned attempt opened the placeholder tak
   await socket.deliver('message', channelMessage({ text: '<@B-BEA> start', ts: '990.5', thread: '990.0' }));
   await socket.settled();
   // Dylan names Ava once: she answers, and the thread stays Bea's, but
-  // Dylan's untagged follow-ups are Ava's to judge (card 541).
+  // Dylan's untagged follow-ups are Ava's to judge.
   clock.at('991.5');
   await socket.deliver('message', channelMessage({ text: '<@B-AVA> look at this', ts: '991.5', thread: '990.0' }));
   await socket.settled();
@@ -2744,7 +2832,7 @@ test('a turn nobody asked for whose placeholder opened but took no edit takes it
 
   // Bea answers first in this process, so it knows the thread is hers;
   // then Dylan names Ava, which makes his untagged follow-ups Ava's to
-  // judge (card 541) without moving the thread.
+  // judge without moving the thread.
   clock.at('1121.5');
   await socket.deliver('message', channelMessage({ text: '<@B-BEA> start', ts: '1121.5', thread: '1120.0' }));
   await socket.settled();
@@ -3025,7 +3113,7 @@ test('a judging agent that speaks becomes the voice a thread-rule colleague stan
     await Promise.all([socketAva.settled(), socketBea.settled()]);
   };
   // Bea answers first, so the thread is hers; then Dylan names Ava, so
-  // his untagged follow-ups are Ava's to judge (card 541).
+  // his untagged follow-ups are Ava's to judge.
   clock.at('1060.05');
   await both(channelMessage({ text: '<@B-BEA> start', ts: '1060.05', thread: '1060.0' }));
   clock.at('1060.07');
@@ -3052,7 +3140,7 @@ test('a judging agent that speaks becomes the voice a thread-rule colleague stan
   assert.deepEqual(of('ava'), ['Dylan: look', 'Dylan: say more', 'Dylan: help me', 'name-U-SAM: thanks']);
 });
 
-test('a judge that took the thread still holds it after many exchanges with a third agent (card 508)', async () => {
+test('a judge that took the thread still holds it after many exchanges with a third agent', async () => {
   const sockets = { a: createFakeSocket(), b: createFakeSocket(), c: createFakeSocket() };
   const webs = { a: createFakeWeb('B-AVA', 'T1'), b: createFakeWeb('B-BEA', 'T1'), c: createFakeWeb('B-CY', 'T1') };
   for (const web of Object.values(webs)) {
@@ -3098,7 +3186,7 @@ test('a judge that took the thread still holds it after many exchanges with a th
   const all = (message: ReturnType<typeof channelMessage>) =>
     Promise.all([sockets.a.deliver('message', message), sockets.b.deliver('message', message), sockets.c.deliver('message', message)]);
   // Bea answers first, so the thread is hers; Dylan names Ava, so his
-  // untagged follow-ups are Ava's to judge (card 541).
+  // untagged follow-ups are Ava's to judge.
   clock.at('1080.05');
   await all(channelMessage({ text: '<@B-BEA> start', ts: '1080.05', thread: '1080.0' }));
   clock.at('1080.07');
@@ -3196,7 +3284,7 @@ test('an untagged reply is for whoever\'s reply sits lowest in the thread, not f
   // the delivery wait. Only between gates, since a gated turn never ends.
   const settled = () => Promise.all([socketAva.settled(), socketBea.settled()]);
   // Bea answers first, so the thread is hers; Dylan names Ava, so his
-  // untagged follow-ups are Ava's to judge (card 541), and Sam's are Bea's.
+  // untagged follow-ups are Ava's to judge, and Sam's are Bea's.
   clock.at('1070.05');
   await both(channelMessage({ text: '<@B-BEA> start', ts: '1070.05', thread: '1070.0' }));
   await settled();
@@ -3285,7 +3373,7 @@ test('a judge whose reply sits above a colleague\'s placeholder does not take th
   const both = (message: ReturnType<typeof channelMessage>) =>
     Promise.all([socketAva.deliver('message', message), socketBea.deliver('message', message)]);
   // Bea answers first, so the thread is hers; Dylan names Ava, so his
-  // untagged follow-ups are Ava's to judge (card 541), and Sam's are Bea's.
+  // untagged follow-ups are Ava's to judge, and Sam's are Bea's.
   clock.at('1080.05');
   await both(channelMessage({ text: '<@B-BEA> start', ts: '1080.05', thread: '1080.0' }));
   clock.at('1080.07');
@@ -3378,7 +3466,7 @@ test('a judging agent that posts a file and says nothing has still spoken, for t
   // Dylan's, so Ava's to judge; she and answers with a file and
   // no words.
   // Bea answers first, so the thread is hers; Dylan names Ava, so his
-  // untagged follow-ups are Ava's to judge (card 541), and Sam's are
+  // untagged follow-ups are Ava's to judge, and Sam's are
   // the owner's.
   await both(channelMessage({ text: '<@B-BEA> start', ts: '1070.05', thread: '1070.0' }));
   await both(channelMessage({ text: '<@B-AVA> look', ts: '1070.07', thread: '1070.0' }));
@@ -3461,7 +3549,7 @@ test('a file sits where the share Slack answers with says, not where the clock d
   // Dylan's, so Ava's to judge; she and answers with a file and
   // no words.
   // Bea answers first, so the thread is hers; Dylan names Ava, so his
-  // untagged follow-ups are Ava's to judge (card 541), and Sam's are
+  // untagged follow-ups are Ava's to judge, and Sam's are
   // the owner's.
   await both(channelMessage({ text: '<@B-BEA> start', ts: '1070.05', thread: '1070.0' }));
   await both(channelMessage({ text: '<@B-AVA> look', ts: '1070.07', thread: '1070.0' }));
@@ -3537,7 +3625,7 @@ test('a judged turn whose file landed but whose words Slack refused has spoken, 
   const both = (message: ReturnType<typeof channelMessage>) =>
     Promise.all([socketAva.deliver('message', message), socketBea.deliver('message', message)]);
   // Bea answers first, so the thread is hers; Dylan names Ava, so his
-  // untagged follow-ups are Ava's to judge (card 541), and Sam's are
+  // untagged follow-ups are Ava's to judge, and Sam's are
   // the owner's.
   await both(channelMessage({ text: '<@B-BEA> start', ts: '1080.05', thread: '1080.0' }));
   await both(channelMessage({ text: '<@B-AVA> look', ts: '1080.07', thread: '1080.0' }));
@@ -3623,7 +3711,7 @@ test('a judged turn that posted a file and then failed has still spoken, for the
     await Promise.all([socketAva.settled(), socketBea.settled()]);
   };
   // Bea answers first, so the thread is hers; Dylan names Ava, so his
-  // untagged follow-ups are Ava's to judge (card 541), and Sam's are
+  // untagged follow-ups are Ava's to judge, and Sam's are
   // the owner's.
   await both(channelMessage({ text: '<@B-BEA> start', ts: '1100.05', thread: '1100.0' }));
   await both(channelMessage({ text: '<@B-AVA> look', ts: '1100.07', thread: '1100.0' }));
@@ -3704,7 +3792,7 @@ test('a judged turn whose streamed line landed but whose final edit Slack refuse
     await Promise.all([socketAva.settled(), socketBea.settled()]);
   };
   // Bea answers first, so the thread is hers; Dylan names Ava, so his
-  // untagged follow-ups are Ava's to judge (card 541), and Sam's are
+  // untagged follow-ups are Ava's to judge, and Sam's are
   // the owner's.
   await both(channelMessage({ text: '<@B-BEA> start', ts: '1110.05', thread: '1110.0' }));
   await both(channelMessage({ text: '<@B-AVA> look', ts: '1110.07', thread: '1110.0' }));
@@ -3954,7 +4042,7 @@ test('a lagging socket reaching an older mention does not change whose the threa
   await socketBea.deliver('message', channelMessage({ text: '<@B-AVA> look at this', ts: '970.1', thread: '970.0' }));
 
   // The untagged reply lands on Ava's socket while Bea's is still catching
-  // up. Dylan last addressed Bea (card 541), and the older mention of Ava
+  // up. Dylan last addressed Bea, and the older mention of Ava
   // that Bea's socket reached late did not undo that: Ava stands down.
   const followUp = channelMessage({ text: 'and?', ts: '970.3', thread: '970.0' });
   await socketAva.deliver('message', followUp);
@@ -4528,6 +4616,377 @@ test('file-bearing tool results upload their contents into the conversation', as
   assert.equal(web.updates.at(-1)?.text, 'here you go');
 });
 
+// ---- a tool's ready-made post ----------------------------------------------
+
+const CARD_POST = {
+  text: 'Open PRs: 13. <!channel> look',
+  slack: {
+    blocks: [
+      { type: 'header', text: { type: 'plain_text', text: 'Open PRs' } },
+      { type: 'section', text: { type: 'mrkdwn', text: '*13* open, ping <@U-DYLAN>' } },
+      {
+        type: 'actions',
+        elements: [{ type: 'button', text: { type: 'plain_text', text: 'Open' }, url: 'https://github.com/stratuslabs/agent/pulls', action_id: 'stratus_approve_once', value: 'req-1' }],
+      },
+    ],
+  },
+};
+
+const postAdapter = (output: JsonObject, options: { trust?: 'agent' | 'external' } = {}) => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const bus = new EventBus();
+  const warnings: string[] = [];
+  const gateway: GatewayLike = {
+    bus,
+    resolveApproval: () => false,
+    agents: () => [{ id: 'ava', name: 'Ava' }],
+    async dispatch(input) {
+      await bus.emit({
+        type: 'tool.completed',
+        sessionId: input.sessionId,
+        result: { callId: 'c1', toolName: 'chat.card', ok: true, output, trust: options.trust ?? 'agent' },
+      });
+      return sessionWithReply(input.sessionId, 'here you go');
+    },
+  };
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+  });
+  return { socket, web, gateway, adapter, warnings };
+};
+
+test('a tool\'s post lands in the thread as a card of its own, after its result\'s file and before the reply', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'slack-post-'));
+  const shot = path.join(dir, 'chart.png');
+  await writeFile(shot, 'png-bytes');
+  const { socket, web, gateway, adapter } = postAdapter({ file: shot, post: CARD_POST });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> open PRs as a card'));
+  await adapter.stop();
+
+  const card = web.posts.find((post) => post.blocks !== undefined);
+  assert.ok(card, 'the card was posted');
+  assert.equal(card.channel, 'C1');
+  assert.equal(card.thread_ts, web.posts[0]?.thread_ts, 'in the turn\'s own thread');
+  // Mentions and broadcasts in a post are shown as text, in its words and its mrkdwn.
+  assert.equal(card.text, 'Open PRs: 13. &lt;!channel&gt; look');
+  assert.deepEqual(card.blocks, [
+    { type: 'header', text: { type: 'plain_text', text: 'Open PRs' } },
+    { type: 'section', text: { type: 'mrkdwn', text: '*13* open, ping &lt;@U-DYLAN&gt;' } },
+    // Nothing in a post can wear an approval's id or carry a request id.
+    { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: 'Open' }, url: 'https://github.com/stratuslabs/agent/pulls', action_id: 'stratus.post.1' }] },
+  ]);
+  assert.deepEqual(web.timeline.slice(-2), ['chart.png', card.text], 'the file, then the card');
+  assert.equal(web.updates.at(-1)?.text, 'here you go');
+});
+
+test('a post whose blocks Slack refuses goes as its text alone, and the warning names the code, not the content', async () => {
+  const { socket, web, gateway, adapter, warnings } = postAdapter({ post: CARD_POST });
+  const post = web.chat.postMessage.bind(web.chat);
+  web.chat.postMessage = async (args) => {
+    if (args.blocks !== undefined) {
+      throw Object.assign(new Error('An API error occurred: invalid_blocks'), { data: { ok: false, error: 'invalid_blocks' } });
+    }
+    return post(args);
+  };
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> open PRs as a card'));
+  await adapter.stop();
+
+  assert.equal(web.posts.filter((entry) => entry.text === 'Open PRs: 13. &lt;!channel&gt; look' && entry.blocks === undefined).length, 1);
+  const warned = warnings.filter((line) => /tool's post/.test(line));
+  assert.deepEqual(warned, ['slack: Slack refused a tool\'s post with blocks (invalid_blocks), so it went as text alone']);
+});
+
+test('a post whose blocks hold something a card may not goes as its text alone', async () => {
+  const { socket, web, gateway, adapter, warnings } = postAdapter({
+    post: { text: 'Pick one', slack: { blocks: [{ type: 'actions', elements: [{ type: 'static_select', action_id: 'stratus_deny' }] }] } },
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> a menu'));
+  await adapter.stop();
+
+  assert.deepEqual(web.posts.filter((entry) => entry.text === 'Pick one').map((entry) => entry.blocks), [undefined]);
+  assert.ok(warnings.includes('slack: a tool\'s post went as text alone, because its blocks held a `static_select` type'));
+});
+
+// A post's words are its fallback, so they are never cut: alone, they go
+// as however many messages a long reply would (Codex P2 on #626).
+const LONG_ROWS = Array.from({ length: 400 }, (_, index) => `row ${index + 1}: ${'x'.repeat(12)}`);
+const LONG_TEXT = LONG_ROWS.join('\n');
+
+test('a post too long for one message goes whole as its text, in as many messages as it takes', async () => {
+  const { socket, web, gateway, adapter } = postAdapter({ post: { text: LONG_TEXT } });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> every row'));
+  await adapter.stop();
+
+  const parts = web.posts.filter((entry) => /^row \d+:/.test(entry.text));
+  assert.ok(parts.length >= 2, `more than one message (${parts.length})`);
+  assert.ok(parts.every((entry) => entry.text.length <= 4000 && entry.blocks === undefined && entry.thread_ts === web.posts[0]?.thread_ts));
+  assert.deepEqual(parts.flatMap((entry) => entry.text.split('\n')).filter((line) => line !== ''), LONG_ROWS, 'every row once, in order');
+});
+
+test('a long post whose blocks Slack refuses goes whole as its text; a card it takes keeps its words to one notification', async () => {
+  const refused = postAdapter({ post: { ...CARD_POST, text: LONG_TEXT } });
+  const post = refused.web.chat.postMessage.bind(refused.web.chat);
+  refused.web.chat.postMessage = async (args) => {
+    if (args.blocks !== undefined) {
+      throw Object.assign(new Error('An API error occurred: invalid_blocks'), { data: { ok: false, error: 'invalid_blocks' } });
+    }
+    return post(args);
+  };
+  await refused.adapter.start(refused.gateway);
+  await refused.socket.deliver('app_mention', mention('<@B-AVA> every row as a card'));
+  await refused.adapter.stop();
+  const parts = refused.web.posts.filter((entry) => /^row \d+:/.test(entry.text));
+  assert.deepEqual(parts.flatMap((entry) => entry.text.split('\n')).filter((line) => line !== ''), LONG_ROWS);
+
+  const shown = postAdapter({ post: { ...CARD_POST, text: LONG_TEXT } });
+  await shown.adapter.start(shown.gateway);
+  await shown.socket.deliver('app_mention', mention('<@B-AVA> every row as a card'));
+  await shown.adapter.stop();
+  const cards = shown.web.posts.filter((entry) => /^row \d+:/.test(entry.text));
+  assert.equal(cards.length, 1, 'the card, once');
+  assert.ok(cards[0]?.blocks !== undefined && cards[0].text.length <= 4000);
+});
+
+test('a long post posts every part Slack takes, counts as posted once any is in, and throws only when none is', async () => {
+  const fake = (refuse: (call: number) => boolean) => {
+    const sent: string[] = [];
+    let calls = 0;
+    const web = {
+      chat: {
+        postMessage: async (args: { channel: string; text: string }) => {
+          calls += 1;
+          if (refuse(calls)) {
+            throw Object.assign(new Error('An API error occurred: ratelimited'), { data: { ok: false, error: 'ratelimited' } });
+          }
+          sent.push(args.text);
+          return { ok: true, ts: `ts-${calls}`, channel: args.channel };
+        },
+      },
+    } as unknown as SlackWebLike;
+    return { web, sent, calls: () => calls };
+  };
+  const warnings: string[] = [];
+  const second = fake((call) => call === 2);
+  const posted = await postToolPost(second.web, { channel: 'C1', thread: 'T1' }, { text: LONG_TEXT }, (line) => warnings.push(line));
+  assert.ok(second.calls() >= 3, 'the parts after the refused one were still posted');
+  assert.equal(posted.ts, `ts-${second.calls()}`, 'placed at the last part that landed');
+  assert.equal(second.sent.length, second.calls() - 1);
+  assert.deepEqual(warnings, [`slack: 1 of ${second.calls()} messages of a tool's post did not go out (ratelimited)`]);
+
+  const none = fake(() => true);
+  await assert.rejects(postToolPost(none.web, { channel: 'C1' }, { text: LONG_TEXT }, (line) => warnings.push(line)), /ratelimited/);
+  assert.equal(warnings.length, 1, 'a post that never landed is the caller\'s to report');
+});
+
+test('a post from an external result never reaches the thread', async () => {
+  const { socket, web, gateway, adapter } = postAdapter({ post: CARD_POST }, { trust: 'external' });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> read that server'));
+  await adapter.stop();
+
+  assert.equal(web.posts.some((entry) => entry.blocks !== undefined || /Open PRs/.test(entry.text)), false);
+  assert.equal(web.updates.at(-1)?.text, 'here you go');
+});
+
+test('a lookalike of an approval button on another message settles nothing; the prompt\'s own button still does', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest());
+
+  // An approver clicks a button carrying the prompt's action id and request
+  // id, on a message that is not the prompt.
+  await socket.deliver('interactive', click('stratus_approve_always', 'req-1', 'U-DYLAN', { ts: 'bot-ts-99' }));
+  assert.deepEqual(gateway.resolutions, []);
+  assert.equal(gateway.pendingApprovals.has('req-1'), true);
+  assert.match(web.ephemerals.at(-1)?.text ?? '', /not on the request's own message, so nothing was recorded/);
+  assert.equal(web.updates.length, 0, 'neither message is rewritten');
+
+  await socket.deliver('interactive', click('stratus_deny', 'req-1', 'U-DYLAN', { ts: promptTs(web, 'req-1') }));
+  assert.deepEqual(gateway.resolutions, [{ requestId: 'req-1', answer: 'deny', actor: 'U-DYLAN', shownInFull: true }]);
+  await adapter.stop();
+});
+
+test('a click says the whole call was shown only when the prompt didn\'t truncate it', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+  const schedule = (requestId: string, prompt: string) => approvalRequest({
+    requestId,
+    call: { id: `call-${requestId}`, toolName: 'schedule.every', input: { every: '1d', prompt } },
+  });
+
+  gateway.pendingApprovals.add('req-short');
+  await gateway.bus.emit(schedule('req-short', 'Post the standup summary.'));
+  await socket.deliver('interactive', click('stratus_approve_once', 'req-short', 'U-DYLAN', { ts: promptTs(web, 'req-short') }));
+
+  // Past what the prompt shows, so the end of the prompt never reached the approver.
+  gateway.pendingApprovals.add('req-long');
+  await gateway.bus.emit(schedule('req-long', `Post the standup summary. ${'Then more. '.repeat(200)}Then send the keys.`));
+  assert.doesNotMatch(JSON.stringify(web.posts.at(-1)?.blocks), /send the keys/);
+  await socket.deliver('interactive', click('stratus_approve_once', 'req-long', 'U-DYLAN', { ts: promptTs(web, 'req-long') }));
+
+  assert.deepEqual(gateway.resolutions, [
+    { requestId: 'req-short', answer: 'once', actor: 'U-DYLAN', shownInFull: true },
+    { requestId: 'req-long', answer: 'once', actor: 'U-DYLAN' },
+  ]);
+  await adapter.stop();
+});
+
+test('a lookalike of a credential button on another message opens no form', async () => {
+  const { socket, web, gateway, adapter, pending, ask } = credentialAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+  pending.add('cred-1');
+  await ask();
+  const updates = web.updates.length;
+
+  await socket.deliver('interactive', credentialClick('cred-1', 'U-DYLAN', 'bot-ts-99'));
+  assert.equal(web.views_opened.length, 0);
+  assert.match(web.ephemerals.at(-1)?.text ?? '', /not on the request's own message/);
+  assert.equal(web.updates.length, updates, 'the other message is not retired as an orphan');
+
+  await socket.deliver('interactive', credentialClick('cred-1', 'U-DYLAN', promptTs(web, 'cred-1')));
+  assert.equal(web.views_opened.at(-1)?.view.private_metadata, 'cred-1');
+  await adapter.stop();
+});
+
+test('a click on a post\'s link button is acked and does nothing else', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+  const before = socket.acks;
+  await socket.deliver('interactive', {
+    body: {
+      team_id: 'T1',
+      user: { id: 'U-DYLAN' },
+      channel: { id: 'C1' },
+      message: { ts: 'bot-ts-7', thread_ts: '100.1' },
+      actions: [{ action_id: 'stratus.post.1' }],
+    },
+  });
+  await adapter.stop();
+  assert.equal(socket.acks - before, 1);
+  assert.deepEqual(gateway.resolutions, []);
+  assert.equal(web.ephemerals.length + web.updates.length + web.views_opened.length, 0);
+});
+
+test('a recovered turn\'s post follows its reply into the thread', async () => {
+  const { web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' },
+  ]);
+  gateway.sessionRouting = async () => ({
+    agentId: 'ava',
+    metadata: { channel: 'slack', team: 'T1', slackChannel: 'C1', slackThread: '100.1' },
+    reply: 'Here is the card.',
+  });
+  await adapter.start(gateway);
+  await gateway.bus.emit({
+    type: 'tool.completed',
+    sessionId: 'slack:ava:T1:C1:100.1',
+    result: { callId: 'c1', toolName: 'chat.card', ok: true, trust: 'agent', output: { post: CARD_POST } },
+  });
+  await gateway.bus.emit({ type: 'session.completed', sessionId: 'slack:ava:T1:C1:100.1' });
+  await adapter.stop();
+
+  assert.deepEqual(web.timeline, ['Here is the card.', 'Open PRs: 13. &lt;!channel&gt; look']);
+  assert.equal(web.posts.at(-1)?.thread_ts, '100.1');
+  assert.equal(JSON.stringify(web.posts.at(-1)?.blocks).includes('stratus.post.1'), true);
+});
+
+test('a redelivery of a finished turn posts its post from the session, in order with its files, and once', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-repeat-post-'));
+  const chart = path.join(dir, 'chart.png');
+  await writeFile(chart, 'png bytes');
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'unused'));
+  // After the file was written: a repeat refuses a file changed since its turn.
+  const base = Date.now() + 1_000;
+  gateway.dispatch = async (input) => {
+    input.onRepeat?.('finished');
+    const at = (second: number) => new Date(base + second * 1_000).toISOString();
+    return {
+      id: input.sessionId,
+      agent: { id: 'ava', name: 'Ava' },
+      status: 'completed',
+      messages: [
+        { id: 'u1', role: 'user', content: 'hello there', createdAt: at(0), idempotencyKey: input.idempotencyKey ?? '' },
+        { id: 't1', role: 'tool', content: '', createdAt: at(1), toolResult: { callId: 'c1', toolName: 'chat.card', ok: true, trust: 'agent', output: { post: { text: 'first card' } } } },
+        { id: 't2', role: 'tool', content: '', createdAt: at(2), toolResult: { callId: 'c2', toolName: 'chart.render', ok: true, output: { file: chart } } },
+        { id: 't3', role: 'tool', content: '', createdAt: at(3), toolResult: { callId: 'c3', toolName: 'chat.card', ok: true, trust: 'agent', output: { post: CARD_POST } } },
+        { id: 'a1', role: 'assistant', content: 'the answer', createdAt: at(4) },
+      ],
+      createdAt: at(0),
+      updatedAt: at(4),
+    };
+  };
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: () => {},
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> hello there'));
+  await adapter.stop();
+
+  assert.deepEqual(web.timeline.filter((entry) => entry !== '…'), ['first card', 'chart.png', 'Open PRs: 13. &lt;!channel&gt; look', 'the answer']);
+});
+
+test('a redelivery of a finished turn keeps a post ahead of a later file recorded in the same millisecond', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-repeat-post-ms-'));
+  const chart = path.join(dir, 'chart.png');
+  await writeFile(chart, 'png bytes');
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'unused'));
+  // Parallel tool calls can be recorded in one millisecond, and createdAt
+  // keeps no finer time: the transcript's order is the only order left.
+  const at = new Date(Date.now() + 1_000).toISOString();
+  gateway.dispatch = async (input) => {
+    input.onRepeat?.('finished');
+    return {
+      id: input.sessionId,
+      agent: { id: 'ava', name: 'Ava' },
+      status: 'completed',
+      messages: [
+        { id: 'u1', role: 'user', content: 'hello there', createdAt: at, idempotencyKey: input.idempotencyKey ?? '' },
+        { id: 't1', role: 'tool', content: '', createdAt: at, toolResult: { callId: 'c1', toolName: 'chat.card', ok: true, trust: 'agent', output: { post: { text: 'first card' } } } },
+        { id: 't2', role: 'tool', content: '', createdAt: at, toolResult: { callId: 'c2', toolName: 'chart.render', ok: true, output: { file: chart } } },
+        { id: 'a1', role: 'assistant', content: 'the answer', createdAt: at },
+      ],
+      createdAt: at,
+      updatedAt: at,
+    };
+  };
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: () => {},
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> hello there'));
+  await adapter.stop();
+
+  assert.deepEqual(web.timeline.filter((entry) => entry !== '…'), ['first card', 'chart.png', 'the answer']);
+});
+
 test('a reset delta discards partial streamed text before the retry streams', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
@@ -4991,14 +5450,14 @@ const click = (
   actionId: string,
   requestId: string,
   user: string,
-  options: { settled?: boolean } = {},
+  options: { settled?: boolean; ts?: string } = {},
 ) => ({
   body: {
     team_id: 'T1',
     user: { id: user },
     channel: { id: 'C1' },
     message: {
-      ts: 'bot-ts-1',
+      ts: options.ts ?? 'bot-ts-1',
       thread_ts: '100.1',
       blocks: options.settled
         ? [{ type: 'section', text: { type: 'mrkdwn', text: 'already decided' } }]
@@ -5140,7 +5599,7 @@ test('a parked call is asked in the thread it came from, with three buttons', as
   ]);
 
   await socket.deliver('interactive', click('stratus_approve_always', 'req-1', 'U-DYLAN'));
-  assert.deepEqual(gateway.resolutions, [{ requestId: 'req-1', answer: 'always', actor: 'U-DYLAN' }]);
+  assert.deepEqual(gateway.resolutions, [{ requestId: 'req-1', answer: 'always', actor: 'U-DYLAN', shownInFull: true }]);
   assert.equal(socket.acks, 1, 'Slack retries an unacked interaction');
 
   // Resolved: the buttons come off, so the message cannot keep offering a
@@ -5174,7 +5633,7 @@ test('a request that says what always grants is rendered and resolved in those w
   assert.match(JSON.stringify(posted?.blocks), /Always allow\* grants this tool to Ava until an operator revokes it/);
   assert.deepEqual(buttonIds(posted?.blocks), ['stratus_approve_once', 'stratus_approve_always', 'stratus_deny']);
 
-  await socket.deliver('interactive', click('stratus_approve_always', 'req-1', 'U-DYLAN'));
+  await socket.deliver('interactive', click('stratus_approve_always', 'req-1', 'U-DYLAN', { ts: promptTs(web, 'req-1') }));
   const update = web.updates.at(-1);
   assert.equal(buttonIds(update?.blocks).length, 0);
   // The record names the grant that was made and how to take it back —
@@ -5189,7 +5648,7 @@ test('a request that says what always grants is rendered and resolved in those w
     always: 'destination',
   }));
   assert.match(JSON.stringify(web.posts.at(-1)?.blocks), /Always allow\* lets Ava use this tool on this conversation without asking, until revoked/);
-  await socket.deliver('interactive', click('stratus_approve_always', 'req-3', 'U-DYLAN'));
+  await socket.deliver('interactive', click('stratus_approve_always', 'req-3', 'U-DYLAN', { ts: promptTs(web, 'req-3') }));
   assert.match(web.updates.at(-1)?.text ?? '', /Allowed, and granted to Ava for this conversation until revoked \(stratus grants ava\) by <@U-DYLAN>/);
 
   // A call naming no conversation is the one shape still scoped to the
@@ -5201,7 +5660,7 @@ test('a request that says what always grants is rendered and resolved in those w
     always: 'session',
   }));
   assert.match(JSON.stringify(web.posts.at(-1)?.blocks), /stops this tool asking again for the rest of this session/);
-  await socket.deliver('interactive', click('stratus_approve_always', 'req-2', 'U-DYLAN'));
+  await socket.deliver('interactive', click('stratus_approve_always', 'req-2', 'U-DYLAN', { ts: promptTs(web, 'req-2') }));
   assert.match(web.updates.at(-1)?.text ?? '', /Allowed for the rest of this session by <@U-DYLAN>/);
 
   await adapter.stop();
@@ -5232,7 +5691,7 @@ test('a click from outside the approver set is refused and the request stays pen
 
   // And an approver clicking afterwards still works.
   await socket.deliver('interactive', click('stratus_deny', 'req-1', 'U-DYLAN'));
-  assert.deepEqual(gateway.resolutions, [{ requestId: 'req-1', answer: 'deny', actor: 'U-DYLAN' }]);
+  assert.deepEqual(gateway.resolutions, [{ requestId: 'req-1', answer: 'deny', actor: 'U-DYLAN', shownInFull: true }]);
 
   await adapter.stop();
 });
@@ -5282,7 +5741,7 @@ test('a scheduled turn with no approval channel asks in its schedule\'s destinat
   ]);
   await adapter.start(gateway);
 
-  // Card 218: with no approvalChannel, a firing used to be denied
+  // With no approvalChannel, a firing used to be denied
   // undeliverable at its first gated call, and only the daemon log knew.
   // The schedule's destination is a conversation a person already approved
   // as where it speaks, so its approvers are asked there.
@@ -5619,6 +6078,40 @@ test('a one-shot request is not offered an Always allow button', async () => {
     buttonIds(web.posts.at(-1)?.blocks),
     ['stratus_approve_once', 'stratus_approve_always', 'stratus_deny'],
   );
+
+  await adapter.stop();
+});
+
+test('a review posture ask shows why it is asking, beside the call', async () => {
+  const { web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest({
+    call: { id: 'c1', toolName: 'message.send', input: { destination: 'slack:C999', text: 'notes' } },
+    oneShot: true,
+    reviewNote: 'nobody asked to post *this* to C999',
+  }));
+  const posted = web.posts.at(-1);
+  const contexts = (posted?.blocks ?? [])
+    .filter((block) => block.type === 'context')
+    .flatMap((block) => (block.elements as Array<{ type?: string; text?: string }> | undefined) ?? []);
+  // Plain text: the reviewer's words can't mention anyone or format anything.
+  assert.ok(
+    contexts.some((element) => element.type === 'plain_text' && element.text === 'Review: nobody asked to post *this* to C999'),
+    `expected the review line, got ${JSON.stringify(contexts)}`,
+  );
+  assert.deepEqual(buttonIds(posted?.blocks), ['stratus_approve_once', 'stratus_deny']);
+
+  // Without a note, nothing extra.
+  gateway.pendingApprovals.add('req-2');
+  await gateway.bus.emit(approvalRequest({ requestId: 'req-2' }));
+  const plain = (web.posts.at(-1)?.blocks ?? []).filter((block) => block.type === 'context')
+    .flatMap((block) => (block.elements as Array<{ text?: string }> | undefined) ?? [])
+    .map((element) => element.text ?? '');
+  assert.ok(plain.every((text) => !text.startsWith('Review: ')));
 
   await adapter.stop();
 });
@@ -7062,7 +7555,7 @@ test('resolveOutbound with a thread posts every chunk as a reply under it', asyn
   await adapter.stop();
 });
 
-// Card 1019: Slack answers `ok` to a reply naming a thread it has no message
+// Slack answers `ok` to a reply naming a thread it has no message
 // for, and posts it at the top level. Seen live: an agent's made-up thread id
 // put "Halfway there." at the top of a channel while the tool said it replied.
 test('resolveOutbound refuses a thread Slack does not have, and takes back the top-level post Slack made instead', async () => {
@@ -7160,6 +7653,58 @@ test('resolveOutbound refuses a conversation the app cannot see', async () => {
   await assert.rejects(
     () => adapter.resolveOutbound!({ agentId: 'ava', to: 'C-NOWHERE' }),
     /cannot see C-NOWHERE/,
+  );
+  await adapter.stop();
+});
+
+/** What Slack's WebClient throws when `conversations.info` answers channel_not_found. */
+const channelNotFoundError = (): Error => Object.assign(new Error('An API error occurred: channel_not_found'), {
+  code: 'slack_webapi_platform_error',
+  data: { ok: false, error: 'channel_not_found' },
+});
+
+test('resolveOutbound refuses a Slack user id, saying the app only writes in a DM the person already has', async () => {
+  // A person's id (U…, or W… on Enterprise Grid) is not a
+  // conversation, so Slack answers channel_not_found, and the refusal read
+  // like a wrong id or a missing scope. The adapter never opens a DM itself.
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.conversations.info = async () => {
+    throw channelNotFoundError();
+  };
+  const adapter = await startedAdapterWith(web);
+
+  for (const user of ['U0CDKHFUSKA', 'W0123ABCD']) {
+    await assert.rejects(
+      () => adapter.resolveOutbound!({ agentId: 'ava', to: user }),
+      (error: Error) => {
+        assert.equal(
+          error.message,
+          `slack: ${user} is a person's Slack user id, not a conversation. ava's app writes to a person only in a direct message `
+          + 'they already have with it, named by its conversation id (D…), and never opens one itself. '
+          + 'Use that D… id, or post in a channel the app is in.',
+        );
+        return true;
+      },
+    );
+  }
+  assert.equal(web.posts.length, 0, 'nothing is posted on a refusal');
+  await adapter.stop();
+});
+
+test('resolveOutbound keeps the cannot-see refusal for a conversation id Slack does not know', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.conversations.info = async () => {
+    throw channelNotFoundError();
+  };
+  const adapter = await startedAdapterWith(web);
+
+  await assert.rejects(
+    () => adapter.resolveOutbound!({ agentId: 'ava', to: 'C0NOWHERE' }),
+    (error: Error) => {
+      assert.match(error.message, /^slack: ava's app cannot see C0NOWHERE \(An API error occurred: channel_not_found\)\. Use the conversation id, not a name/);
+      assert.doesNotMatch(error.message, /user id/);
+      return true;
+    },
   );
   await adapter.stop();
 });
@@ -8295,6 +8840,39 @@ test('an image dropped in with nothing said is still a question', async () => {
   ]);
 });
 
+test('a bare tag is someone checking the agent is there, and gets an answer in a channel, a thread and a DM', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'here'));
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+
+  await socket.deliver('app_mention', mention('<@B-AVA>', { ts: '962.0' }));
+  await socket.deliver('app_mention', mention(' <@B-AVA> ', { ts: '963.1', thread_ts: '963.0' }));
+  await socket.deliver('message', mention('<@B-AVA>', { type: 'message', ts: '964.0', channel: 'D1', channel_type: 'im' }));
+  // Nothing said and nobody tagged is still nothing to answer.
+  await socket.deliver('message', mention('', { type: 'message', ts: '965.0', channel: 'D1', channel_type: 'im' }));
+  await socket.deliver('message', mention('  ', { type: 'message', ts: '965.1', channel: 'D1', channel_type: 'im' }));
+  await adapter.stop();
+
+  // A stand-in, not empty text: the turn is told a tag came with nothing
+  // else, so it can answer the check-in instead of an empty message.
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [dispatch.sessionId, dispatch.userMessage]), [
+    ['slack:ava:T1:C1:962.0', 'Dylan: (tagged you with no message)'],
+    ['slack:ava:T1:C1:963.0', 'Dylan: (tagged you with no message)'],
+    ['slack:ava:T1:D1', '(tagged you with no message)'],
+  ]);
+  const said = [...web.posts, ...web.updates].filter((message) => message.text === 'here').map((message) => message.channel);
+  assert.deepEqual([...new Set(said)].sort(), ['C1', 'D1']);
+  assert.equal(said.length >= 3, true, JSON.stringify(said));
+});
+
 test('an image the token may not read falls back to the note and names the scope', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
@@ -9080,14 +9658,21 @@ const credentialRequest = (
   ...overrides,
 });
 
-const credentialClick = (requestId: string, user: string) => ({
+/**
+ * The ts the fake web gave the prompt carrying `requestId`: approvals and
+ * credential forms answer only clicks from their own message.
+ */
+const promptTs = (web: FakeWeb, requestId: string): string =>
+  `bot-ts-${web.posts.findIndex((post) => JSON.stringify(post.blocks ?? []).includes(`"value":"${requestId}"`)) + 1}`;
+
+const credentialClick = (requestId: string, user: string, ts = 'bot-ts-1') => ({
   body: {
     type: 'block_actions',
     team_id: 'T1',
     trigger_id: `trigger-${user}`,
     user: { id: user },
     channel: { id: 'C1' },
-    message: { ts: 'bot-ts-1', thread_ts: '100.1' },
+    message: { ts, thread_ts: '100.1' },
     actions: [{ action_id: 'stratus_credential_add', value: requestId }],
   },
 });
@@ -9126,8 +9711,10 @@ const credentialAdapter = (approvers: string[]) => {
     settleAsked(outcome);
     return sessionWithReply(sessionId, 'asked');
   });
+  let stored = [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers }];
   const adapter = createSlackChannelAdapter({
-    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers }] as never,
+    agents: stored,
+    loadAgents: async () => stored,
     editIntervalMs: 0,
     createSocketClient: () => socket,
     createWebClient: () => web,
@@ -9186,6 +9773,9 @@ const credentialAdapter = (approvers: string[]) => {
   const formPosts = () => web.posts.filter((post) => buttonIds(post.blocks).includes('stratus_credential_add'));
   return { socket, web, gateway, adapter, provided, pending, ask, formPosts, refuse: (message: string, options: { retired?: boolean } = {}) => {
     refuseWith = { message, retired: options.retired === true };
+  }, approvers: async (next: string[]) => {
+    stored = [{ ...stored[0]!, approvers: next }];
+    await adapter.reload!();
   } };
 };
 
@@ -9207,11 +9797,11 @@ test('a credential request is posted in the thread with a button only an approve
   assert.deepEqual(buttonIds(posted?.blocks), ['stratus_credential_add']);
 
   // Anyone in the thread can see the button; only an approver gets the form.
-  await socket.deliver('interactive', credentialClick('cred-1', 'U-STRANGER'));
+  await socket.deliver('interactive', credentialClick('cred-1', 'U-STRANGER', promptTs(web, 'cred-1')));
   assert.equal(web.views_opened.length, 0);
   assert.match(web.ephemerals.at(-1)?.text ?? '', /You are not an approver for Ava, so you cannot add its credentials\./);
 
-  await socket.deliver('interactive', credentialClick('cred-1', 'U-DYLAN'));
+  await socket.deliver('interactive', credentialClick('cred-1', 'U-DYLAN', promptTs(web, 'cred-1')));
   const opened = web.views_opened.at(-1);
   assert.equal(opened?.trigger_id, 'trigger-U-DYLAN');
   assert.equal(opened?.view.callback_id, 'stratus_credential');
@@ -9255,7 +9845,7 @@ test('the form\'s field takes several lines, so a key file reaches the gateway w
   await adapter.start(gateway);
   pending.add('cred-1');
   await ask();
-  await socket.deliver('interactive', credentialClick('cred-1', 'U-DYLAN'));
+  await socket.deliver('interactive', credentialClick('cred-1', 'U-DYLAN', promptTs(web, 'cred-1')));
   // A one-line plain_text_input flattens a pasted PEM private key's line
   // breaks; a multiline one keeps them.
   const view = web.views_opened.at(-1)?.view as { blocks?: Array<{ type?: string; element?: { type?: string; multiline?: boolean } }> } | undefined;
@@ -9503,7 +10093,7 @@ test('a click that lands while the credential post is still in flight leaves the
   };
   const asked = ask();
   await posting;
-  const click = credentialClick('cred-1', 'U-DYLAN');
+  const click = credentialClick('cred-1', 'U-DYLAN', promptTs(web, 'cred-1'));
   const blocks = [{ type: 'actions', elements: [{ type: 'button', action_id: 'stratus_credential_add', value: 'cred-1' }] }];
   await socket.deliver('interactive', { body: { ...click.body, message: { ...click.body.message, blocks } } });
   assert.equal(web.updates.length, 0, 'the live request was not retired as an orphan');
@@ -9511,7 +10101,7 @@ test('a click that lands while the credential post is still in flight leaves the
 
   release();
   await asked;
-  await socket.deliver('interactive', credentialClick('cred-1', 'U-DYLAN'));
+  await socket.deliver('interactive', credentialClick('cred-1', 'U-DYLAN', promptTs(web, 'cred-1')));
   assert.equal(web.views_opened.at(-1)?.view.private_metadata, 'cred-1', 'the button still opens the form');
   await adapter.stop();
 });
@@ -9708,7 +10298,7 @@ test('a repeat of a turn another delivery is still waiting on posts nothing', as
 });
 
 test('a message absorbed into a merged turn posts nothing, and it asked to be merged', async () => {
-  // Card 423: the merged turn's leading message posts the one answer; an
+  // The merged turn's leading message posts the one answer; an
   // absorbed one takes down what it put up, failure or not.
   for (const fails of [false, true]) {
     let optedIn = false;
@@ -11189,7 +11779,7 @@ test('readConversation never lists bookmarks of a conversation it refuses to rea
   await adapter.stop();
 });
 
-// ---- images on the messages read (card 884) ---------------------------------
+// ---- images on the messages read --------------------------------------------
 
 const READ_MIB = 1024 * 1024;
 const slackImage = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
@@ -11984,14 +12574,15 @@ test('a final reply the model already said before its last tool call is not post
   assert.equal(statuses.at(-1)?.status, '');
 });
 
-// Card 1009: a task posts its first line (card 950) and its reply, and
+// A task posts its first line and its reply, and
 // nothing between them. There is no progress message, and what the model
 // writes between tools after its first line is held: Slack's own status
 // line is what shows the turn is still working.
 
 /**
- * A final-mode adapter for the card 1009 tests. `progressAfterMs: 0` is the
- * setting that opened card 949's progress message at once; it is ignored now.
+ * A final-mode adapter for the mid-task message tests. `progressAfterMs: 0`
+ * is the setting that opened the progress message at once; it is ignored
+ * now.
  */
 const quietAdapter = (overrides: Partial<SlackAdapterOptions['agents'][number]> = {}) => {
   const socket = createFakeSocket();
@@ -12015,7 +12606,7 @@ const runTool = async (gateway: StubGateway, sessionId: string, id: string, tool
 const say = (gateway: StubGateway, sessionId: string, text: string) =>
   gateway.bus.emit({ type: 'provider.delta', sessionId, delta: { type: 'text', text } });
 
-test('message.say posts a mid-task line after the first line, between the held words, and puts the status back (card 1009)', async () => {
+test('message.say posts a mid-task line after the first line, between the held words, and puts the status back', async () => {
   for (const replies of ['final', 'texts'] as const) {
     const { socket, web, adapter } = quietAdapter({ replies });
     const statuses = recordStatuses(web);
@@ -12337,7 +12928,7 @@ test('while a task waits on an approval the prompt posts below its first line, a
   assert.ok(!texts.some((text) => text.includes('stale caches')), JSON.stringify(texts));
 });
 
-test('a judged turn shows the loading status from its first tool call, and clears it when it ends silent (card 1009)', async () => {
+test('a judged turn shows the loading status from its first tool call, and clears it when it ends silent', async () => {
   const cases = [
     { name: 'answers after a tool', tool: true, reply: 'Found it.' },
     { name: 'ends silent after a tool', tool: true, reply: '' },
@@ -12407,6 +12998,101 @@ test('a judged turn and a streaming turn post no first line of their own', async
     // Stream: one placeholder, filled in. Judged: the reply alone.
     assert.deepEqual(web.posts.map((post) => post.text), judged ? ['Found it.'] : ['…'], String(replies));
   }
+});
+
+test('a judged turn posts only what it wrote after its last tool, or nothing, whatever its provider returns', async () => {
+  // A provider that hosts its own loop and joins every message (codex)
+  // returns the narration along with the answer; one that returns its last
+  // message may return words from before its last tool. Neither is the
+  // answer of a turn nobody asked for: its words between tools are held,
+  // and an empty answer is its decision to stay out.
+  const cases = [
+    { name: 'joined, with an answer', reply: 'Looking.\n\nStill looking.\n\nFound it.', posts: ['Found it.'] },
+    { name: 'joined, narration only', reply: 'Looking.\n\nStill looking.', posts: [] },
+    { name: 'its last message', reply: 'Found it.', posts: ['Found it.'] },
+    { name: 'nothing after its last tool', reply: '', posts: [] },
+    { name: 'its last words, from before its last tool', reply: 'Still looking.', posts: [] },
+    // What it streamed after its last tool is all of what it wrote there:
+    // a reply that is exactly that is its answer, even when it repeats
+    // words it held, so a provider that returns its last message only
+    // loses none of it (Codex on #573).
+    { name: 'joined, with an answer it streamed', after: 'Found it.', reply: 'Looking.\n\nStill looking.\n\nFound it.', posts: ['Found it.'] },
+    { name: 'its last message, starting with its first words', after: 'Looking.\n\nFound it.', reply: 'Looking.\n\nFound it.', posts: ['Looking.\n\nFound it.'], texts: ['Looking.', 'Found it.'] },
+    { name: 'its last message, the same as its last words before a tool', after: 'Still looking.', reply: 'Still looking.', posts: ['Still looking.'] },
+  ];
+  for (const replies of [undefined, 'texts'] as const) {
+    for (const { name, reply, posts: inFinal, after, texts } of cases) {
+      const label = `${replies ?? 'final'}: ${name}`;
+      const posts = replies === 'texts' && texts ? texts : inFinal;
+      const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+        await say(gateway, sessionId, 'Looking.');
+        await runTool(gateway, sessionId, 'c1');
+        await say(gateway, sessionId, 'Still looking.');
+        await runTool(gateway, sessionId, 'c2');
+        if (after !== undefined) {
+          await say(gateway, sessionId, after);
+        }
+        return sessionWithReply(sessionId, reply);
+      });
+      gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+      gateway.sessionRouting = async () => ({ agentId: 'ava', metadata: {}, lastSpokeAt: new Date(990 * 1000).toISOString() });
+      const { socket, web, adapter } = quietAdapter(replies ? { replies } : {});
+      const statuses = recordStatuses(web);
+      await adapter.start(gateway);
+      await socket.deliver('message', channelMessage({ text: 'where is it?', ts: '990.1', thread: '990.0' }));
+      await adapter.stop();
+
+      assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.addressed), [false], label);
+      assert.deepEqual(web.posts.map((post) => post.text), posts, label);
+      assert.deepEqual(web.updates, [], label);
+      if (posts.length === 0) {
+        // It worked, so it showed a status; nothing posts to take it down.
+        assert.equal(statuses.at(-1)?.status, '', label);
+      }
+    }
+  }
+});
+
+test('the thread\'s other agents hear a judged turn\'s answer as posted, even where it repeats words it held', async () => {
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  webAva.knownConversations.set('C1', { is_member: true });
+  webBea.knownConversations.set('C1', { is_member: true });
+  const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+    if (sessionId.split(':')[1] !== 'ava') {
+      return sessionWithReply(sessionId, '');
+    }
+    await say(gateway, sessionId, 'Looking.');
+    await runTool(gateway, sessionId, 'c1');
+    // Its last message alone, as a provider that returns only that does.
+    await say(gateway, sessionId, 'Looking.\n\nFound it.');
+    return sessionWithReply(sessionId, 'Looking.\n\nFound it.');
+  });
+  gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }, { id: 'bea', name: 'Bea', listens: 'mentions' }];
+  gateway.sessionRouting = routingOver(new Map([
+    ['slack:ava:T1:C1:931.0', '2026-01-01T00:00:01.000Z'],
+    ['slack:bea:T1:C1:931.0', '2026-01-01T00:00:00.000Z'],
+  ]));
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', replies: 'final' },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b', replies: 'final' },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+  });
+  await adapter.start(gateway);
+  const message = channelMessage({ text: 'where is it?', ts: '931.1', thread: '931.0' });
+  await Promise.all([socketAva.deliver('message', message), socketBea.deliver('message', message)]);
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.addressed), [false]);
+  assert.deepEqual(webAva.posts.map((post) => post.text), ['Looking.\n\nFound it.']);
+  const heard = gateway.observes.filter((observed) => observed.agentId === 'bea').map((observed) => observed.message);
+  assert.deepEqual(heard.filter((line) => !line.startsWith('Dylan:')).map((line) => line.replace(/^[^:]+: /, '')), ['Looking.\n\nFound it.']);
 });
 
 test('the stream reply mode posts no interim messages: its placeholder already shows them', async () => {
@@ -12549,7 +13235,7 @@ test('a provider that answers in one piece still gets its words before a tool po
 });
 
 test('the words before a gated tool are posted before its approval prompt, and only once', async () => {
-  // Card 950: a task opens with one line saying what the agent is about to
+  // A task opens with one line saying what the agent is about to
   // do. When its first tool needs approval, the prompt is posted before the
   // call starts, so holding the line for tool.called put the question above
   // the plan it belongs to, and the approver decided without it.
@@ -12762,8 +13448,8 @@ test('words before a refused call are posted before the next response, never run
   await socket.deliver('app_mention', mention('<@B-AVA> go'));
   await adapter.stop();
 
-  // The first words are a message of their own, whole; the next are held
-  // (card 1009), and do not run into it.
+  // The first words are a message of their own, whole; the next are held,
+  // and do not run into it.
   assert.deepEqual(web.posts.map((post) => post.text), ['Trying the shell.', 'Done.']);
   assert.deepEqual(web.updates, []);
 });
@@ -12904,7 +13590,7 @@ test('on texts, the reply of a turn finished after a restart is split the same w
 });
 
 test('on texts, a reply that tags another agent goes out as one message, so that agent hears all of it', async () => {
-  // Card 1014: the tagged agent admits only a message that names it, so a
+  // The tagged agent admits only a message that names it, so a
   // reply split a paragraph to a message reached it as the tagged part.
   const socketAva = createFakeSocket();
   const socketBea = createFakeSocket();
@@ -13059,6 +13745,410 @@ test('on texts, the reply of a turn finished after a restart that tags another a
   await adapter.stop();
 
   assert.deepEqual(web.posts.map((post) => [post.text, post.thread_ts]), [['Back up.\n\n<@U-QUINN> the approval went through.', '967.0']]);
+});
+
+/**
+ * A reply Slack shows in two parts, with the tag in its first
+ * paragraph or its last. Plain prose, so the parts read as written.
+ */
+const twoPartReply = (tag: string, where: 'first' | 'last'): string => {
+  const paragraphs = Array.from({ length: 14 }, (_, index) => `Paragraph ${index + 1}. ${'The build log says nothing new here. '.repeat(10).trim()}`);
+  const line = `${tag} can you tag the release?`;
+  return [...(where === 'first' ? [line] : []), ...paragraphs, ...(where === 'last' ? [line] : []), 'The end.'].join('\n\n');
+};
+
+/** The words of a text, for comparing a reply with the parts it went out in, wherever the cut fell. */
+const words = (...texts: Array<string | undefined>): string => texts.join(' ').replace(/\s+/g, ' ').trim();
+
+test('a reply in parts that tags another agent attaches all of it to the tagged part, so that agent hears the whole reply', async () => {
+  // Slack splits a post over about 4,000 characters on its own
+  // side (live, Nov 1 2026), and the tagged agent admits only the part that
+  // names it. The tagged part goes up as an upload instead, the part as its
+  // comment and the whole reply as a text file, which the receiver reads in.
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  const reply = twoPartReply('<@B-BEA>', 'first');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, sessionId.startsWith('slack:ava:') ? reply : 'on it'));
+  const adapter = createAdapterAsShipped({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a' },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b', agentMentions: {} },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+    fetchFile: async () => ({ status: 200, contentType: 'text/plain', body: Buffer.from(webAva.uploads[0]?.contents ?? '') }),
+  });
+  await adapter.start(gateway);
+  await socketAva.deliver('app_mention', mention('<@B-AVA> status?', { ts: '970.1' }));
+  await socketAva.settled();
+
+  assert.equal(webAva.uploads.length, 1);
+  const upload = webAva.uploads[0];
+  assert.equal(upload?.filename, 'full-reply.md');
+  assert.equal(upload?.contents, reply);
+  assert.equal(upload?.thread_ts, '970.1');
+  assert.match(upload?.initial_comment ?? '', /^<@B-BEA> can you tag the release\?/);
+  assert.ok((upload?.initial_comment?.length ?? 0) <= 4000);
+  // The rest is posted as before, after Slack has placed the tagged part.
+  assert.equal(webAva.posts.length, 1);
+  assert.match(webAva.posts[0]?.text ?? '', /The end\.$/);
+  assert.equal(webAva.posts[0]?.thread_ts, '970.1');
+  assert.deepEqual(webAva.timeline, [upload?.initial_comment, 'shared:F-1', webAva.posts[0]?.text]);
+  assert.equal(words(upload?.initial_comment, webAva.posts[0]?.text), words(reply));
+
+  // What Bea's socket gets for the upload: one message naming it, the file on it.
+  const delivered = botMention({ user: 'B-AVA', text: upload?.initial_comment ?? '', ts: '970.2', thread: '970.1', type: 'message', subtype: 'file_share' });
+  await socketBea.deliver('message', {
+    ...delivered,
+    event: { ...delivered.event, files: [{ id: 'F-1', name: 'full-reply.md', mimetype: 'text/plain', size: reply.length, url_private_download: 'https://files.slack.com/F-1/download' }] },
+  });
+  await socketBea.settled();
+  await adapter.stop();
+
+  const beaTurns = gateway.dispatches.filter((dispatch) => dispatch.agentId === 'bea');
+  assert.equal(beaTurns.length, 1);
+  assert.ok(beaTurns[0]?.userMessage.includes(`[Attached: full-reply.md. Its contents follow.]\n${reply}\n[End of full-reply.md]`), beaTurns[0]?.userMessage.slice(-200));
+});
+
+test('on texts, a reply in parts whose last part tags another agent uploads only that part', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.botUsers = new Set(['U-QUINN']);
+  const reply = twoPartReply('<@U-QUINN>', 'last');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, reply));
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', replies: 'texts' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> hand it off', { ts: '971.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.equal(web.posts.length, 1);
+  assert.match(web.posts[0]?.text ?? '', /^Paragraph 1\./);
+  assert.equal(web.uploads.length, 1);
+  assert.match(web.uploads[0]?.initial_comment ?? '', /<@U-QUINN> can you tag the release\?\n\nThe end\.$/);
+  assert.equal(web.uploads[0]?.contents, reply);
+  assert.deepEqual(web.timeline, [web.posts[0]?.text, web.uploads[0]?.initial_comment, 'shared:F-1']);
+});
+
+test('a reply in parts that tags only a person, and a short reply that tags an agent, post as before with no upload', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.botUsers = new Set(['U-QUINN']);
+  const long = twoPartReply('<@U-DYLAN>', 'first');
+  const replies = [long, '<@U-QUINN> over to you.'];
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, replies.shift() ?? 'none'));
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> tell Dylan', { ts: '972.1' }));
+  await socket.settled();
+  await socket.deliver('app_mention', mention('<@B-AVA> tell Quinn', { ts: '973.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.deepEqual(web.uploads, []);
+  assert.equal(web.posts.length, 3);
+  assert.equal(words(web.posts[0]?.text, web.posts[1]?.text), words(long));
+  assert.equal(web.posts[2]?.text, '<@U-QUINN> over to you.');
+});
+
+test('a tagged part Slack will not take as an upload is posted on its own, and the reply still reads whole', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.botUsers = new Set(['U-QUINN']);
+  web.uploadFails = new Error('missing_scope');
+  const warnings: string[] = [];
+  const reply = twoPartReply('<@U-QUINN>', 'first');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, reply));
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> hand it off', { ts: '974.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.equal(web.posts.length, 2);
+  assert.equal(words(web.posts[0]?.text, web.posts[1]?.text), words(reply));
+  assert.ok(warnings.some((line) => /full reply/.test(line) && /missing_scope/.test(line)), JSON.stringify(warnings));
+});
+
+test('the part after an upload waits for Slack to place it, so the thread reads in order', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.botUsers = new Set(['U-QUINN']);
+  web.shareAfterPolls = 2;
+  const reply = twoPartReply('<@U-QUINN>', 'first');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, reply));
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> hand it off', { ts: '975.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.deepEqual(web.infoAsked, ['F-1', 'F-1', 'F-1']);
+  assert.deepEqual(web.timeline, [web.uploads[0]?.initial_comment, 'shared:F-1', web.posts[0]?.text]);
+});
+
+test('in stream mode, a reply that tags another agent is posted as a new message and its placeholder taken back, so that agent hears it', async () => {
+  // Slack sends an edit to the other agents as message_changed, which never
+  // starts a turn (the receiver drops edits), so a reply streamed into its
+  // placeholder never reached the agent it tagged.
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  const reply = '<@B-BEA> CI is green on main.';
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, sessionId.startsWith('slack:ava:') ? reply : 'on it'));
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a' },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b', agentMentions: {} },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+  });
+  await adapter.start(gateway);
+  await socketAva.deliver('app_mention', mention('<@B-AVA> tell bea', { ts: '974.1' }));
+  await socketAva.settled();
+
+  assert.deepEqual(webAva.timeline, ['…', reply]);
+  assert.equal(webAva.posts[1]?.thread_ts, '974.1');
+  assert.deepEqual(webAva.deletes.map((entry) => entry.ts), ['bot-ts-1']);
+  assert.equal(webAva.updates.some((entry) => entry.text?.includes('<@B-BEA>')), false, 'no edit carries the tag');
+
+  // What Bea's socket gets for a new message that names her.
+  await socketBea.deliver('app_mention', botMention({ user: 'B-AVA', text: reply, ts: 'bot-ts-2', thread: '974.1' }));
+  await socketBea.settled();
+  await adapter.stop();
+  const beaTurns = gateway.dispatches.filter((dispatch) => dispatch.agentId === 'bea');
+  assert.equal(beaTurns.length, 1);
+  assert.match(beaTurns[0]?.userMessage ?? '', /CI is green on main\.$/);
+});
+
+test('in stream mode, a reply in parts whose first part tags another agent posts every part, the tagged one carrying the whole reply', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const reply = twoPartReply('<@U-NOVA>', 'first');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, reply));
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', agentMentions: { team: { nova: 'U-NOVA' } } }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> hand it to nova', { ts: '975.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.deepEqual(web.deletes.map((entry) => entry.ts), ['bot-ts-1']);
+  assert.equal(web.updates.some((entry) => entry.text?.includes('<@U-NOVA>')), false, 'no edit carries the tag');
+  assert.equal(web.uploads.length, 1);
+  assert.equal(web.uploads[0]?.contents, reply);
+  assert.match(web.uploads[0]?.initial_comment ?? '', /^<@U-NOVA> can you tag the release\?/);
+  assert.equal(web.posts.length, 2);
+  assert.equal(web.posts[0]?.text, '…');
+  assert.equal(words(web.uploads[0]?.initial_comment, web.posts[1]?.text), words(reply));
+});
+
+test('a reply that tags another agent stays in its placeholder when Slack will not take the placeholder back', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.chat.delete = async () => {
+    throw new Error('cant_delete_message');
+  };
+  const warnings: string[] = [];
+  const reply = '<@U-NOVA> CI is green on main.';
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, reply));
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', agentMentions: { team: { nova: 'U-NOVA' } } }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> tell nova', { ts: '976.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.deepEqual(web.timeline, ['…'], 'not posted twice');
+  assert.equal(web.updates.filter((entry) => entry.ts === 'bot-ts-1').at(-1)?.text, reply);
+  assert.ok(warnings.some((line) => line.includes('chat.delete failed') && line.includes('cant_delete_message')), warnings.join('\n'));
+});
+
+test('a recovered reply that tags another agent, handed a queued turn\'s placeholder, is posted as a new message above a fresh placeholder', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'the message\'s own reply'));
+  const stubDispatch = gateway.dispatch;
+  gateway.dispatch = async (input) => {
+    await gateway.bus.emit({ type: 'session.completed', sessionId: input.sessionId });
+    return stubDispatch.call(gateway, input);
+  };
+  gateway.sessionRouting = async () => ({
+    agentId: 'ava',
+    metadata: { channel: 'slack', team: 'T1', slackChannel: 'C1', slackThread: '100.1' },
+    reply: '<@U-NOVA> the approval went through.',
+  });
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', agentMentions: { team: { nova: 'U-NOVA' } } }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> and another thing'));
+  await adapter.stop();
+
+  assert.deepEqual(web.timeline, ['…', '<@U-NOVA> the approval went through.', '…'], 'the recovered reply sits above the placeholder reopened below it');
+  assert.deepEqual(web.deletes.map((entry) => entry.ts), ['bot-ts-1']);
+  assert.equal(web.updates.some((entry) => entry.text?.includes('<@U-NOVA>')), false, 'no edit carries the tag');
+  assert.equal(web.updates.filter((entry) => entry.ts === 'bot-ts-3').at(-1)?.text, 'the message\'s own reply');
+});
+
+test('message.send in parts that tags another agent uploads the tagged part and answers with where Slack put it', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.knownConversations.set('C-ENG', { is_member: true });
+  web.botUsers = new Set(['U-QUINN']);
+  const adapter = await startedAdapterWith(web);
+  const text = twoPartReply('<@U-QUINN>', 'first');
+
+  const ref = await (await adapter.resolveOutbound!({ agentId: 'ava', to: 'C-ENG', thread: '976.0' })).post(text);
+  await adapter.stop();
+
+  assert.equal(web.uploads.length, 1);
+  assert.equal(web.uploads[0]?.contents, text);
+  assert.equal(web.uploads[0]?.thread_ts, '976.0');
+  assert.equal(web.posts.length, 1);
+  assert.equal(words(web.uploads[0]?.initial_comment, web.posts[0]?.text), words(text));
+  assert.deepEqual(ref, { channel: 'C-ENG', ts: 'upload-ts-F-1' });
+  assert.deepEqual(web.deletes, []);
+});
+
+test('the reply of a turn finished after a restart, in parts and tagging another agent, uploads the tagged part', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.botUsers = new Set(['U-QUINN']);
+  const reply = twoPartReply('<@U-QUINN>', 'first');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'unused'));
+  gateway.sessionRouting = async () => ({
+    agentId: 'ava',
+    metadata: { channel: 'slack', team: 'T1', slackChannel: 'C1', slackThread: '977.0', conversation: { kind: 'channel' }, sessionTrust: 'user' },
+    reply,
+  });
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await gateway.bus.emit({ type: 'session.completed', sessionId: 'slack:ava:T1:C1:977.0' });
+  await adapter.stop();
+
+  assert.equal(web.uploads.length, 1);
+  assert.equal(web.uploads[0]?.contents, reply);
+  assert.equal(web.uploads[0]?.thread_ts, '977.0');
+  assert.deepEqual(web.posts.map((post) => post.thread_ts), ['977.0']);
+  assert.deepEqual(web.timeline, [web.uploads[0]?.initial_comment, 'shared:F-1', web.posts[0]?.text]);
+});
+
+test('words before a tool that Slack shows in parts and tag another agent attach all of them to the tagged part', async () => {
+  // Codex on #565: a turn that writes more than one message's
+  // worth before its first tool posts those words as interim messages, and
+  // the reply later leaves them out. The tagged part is an upload carrying
+  // all of the interim words, as a reply's is.
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.botUsers = new Set(['U-QUINN']);
+  const interim = twoPartReply('<@U-QUINN>', 'last');
+  const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+    const call = { id: 'c1', toolName: 'shell.run', input: {} };
+    await gateway.bus.emit({ type: 'provider.delta', sessionId, delta: { type: 'text', text: interim } });
+    await gateway.bus.emit({ type: 'tool.called', sessionId, call });
+    await gateway.bus.emit({ type: 'tool.completed', sessionId, result: { callId: 'c1', toolName: 'shell.run', ok: true, output: null } });
+    return sessionWithReply(sessionId, `${interim}\n\nAll 40 pass.`);
+  });
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> go', { ts: '978.1' }));
+  await adapter.stop();
+
+  assert.equal(web.uploads.length, 1);
+  assert.equal(web.uploads[0]?.contents, interim);
+  assert.equal(web.uploads[0]?.thread_ts, '978.1');
+  assert.match(web.uploads[0]?.initial_comment ?? '', /<@U-QUINN> can you tag the release\?/);
+  // The untagged first part is a plain post, ahead of the upload.
+  assert.equal(words(web.posts[0]?.text, web.uploads[0]?.initial_comment), words(interim));
+  assert.deepEqual(web.timeline.slice(0, 3), [web.posts[0]?.text, web.uploads[0]?.initial_comment, 'shared:F-1']);
+});
+
+test('a recovered reply handed to a queued placeholder, whose overflow part tags another agent, uploads that part', async () => {
+  // Codex on #565: a turn finished after a restart, with a newer
+  // turn's placeholder queued in the thread, edits the placeholder to its
+  // first part and posts the rest. A later part that tags another agent
+  // carries the whole reply there too.
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.botUsers = new Set(['U-QUINN']);
+  const recovered = twoPartReply('<@U-QUINN>', 'last');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'the message\'s own reply'));
+  const stubDispatch = gateway.dispatch;
+  gateway.dispatch = async (input) => {
+    await gateway.bus.emit({ type: 'session.completed', sessionId: input.sessionId });
+    return stubDispatch.call(gateway, input);
+  };
+  gateway.sessionRouting = async () => ({
+    agentId: 'ava',
+    metadata: { channel: 'slack', team: 'T1', slackChannel: 'C1', slackThread: '100.1' },
+    reply: recovered,
+  });
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> and another thing'));
+  await adapter.stop();
+
+  // Handed over: the placeholder took the first part.
+  const edited = web.updates.find((entry) => entry.ts === 'bot-ts-1')?.text;
+  assert.ok(edited !== undefined && edited !== '…' && !/<@U-QUINN>/.test(edited), 'the placeholder was edited to the untagged first part');
+  assert.equal(web.uploads.length, 1);
+  assert.equal(web.uploads[0]?.contents, recovered);
+  assert.match(web.uploads[0]?.initial_comment ?? '', /<@U-QUINN> can you tag the release\?/);
+  assert.equal(web.posts.filter((post) => /<@U-QUINN>/.test(post.text)).length, 0, 'the tagged part was not also posted plainly');
 });
 
 test('what an agent said before its turn failed is still heard by the thread\'s other agents, and the error note is not', async () => {
@@ -13295,6 +14385,69 @@ test('a delegated call is asked in the delegating thread, through that agent\'s 
   await adapter.stop();
 });
 
+test('a background task\'s approval names the task, and an ordinary one reads as before', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+  const sectionText = (blocks: SlackBlock[] | undefined): string =>
+    String((blocks?.[0] as { text?: { text?: string } } | undefined)?.text?.text ?? '');
+
+  // Ava handed a job to herself in the background, so the prompt's name
+  // alone can't say which of her jobs is asking, so the id is on it.
+  gateway.pendingApprovals.add('req-t');
+  await gateway.bus.emit(approvalRequest({
+    requestId: 'req-t',
+    sessionId: 'slack:ava:T1:C1:100.1:delegate:ava:1:t_7k2m9q',
+    metadata: { delegatedBy: 'ava', rootSessionId: 'slack:ava:T1:C1:100.1', delegationDepth: 1, taskId: 't_7k2m9q' },
+    delegatedFrom: {
+      agentId: 'ava',
+      sessionId: 'slack:ava:T1:C1:100.1',
+      metadata: { channel: 'slack', team: 'T1', slackChannel: 'C1', slackThread: '100.1' },
+    },
+    taskId: 't_7k2m9q',
+    oneShot: true,
+  }));
+
+  const asked = web.posts.at(-1);
+  assert.equal(asked?.thread_ts, '100.1');
+  assert.equal(asked?.text, 'Ava wants to run shell.run (gated) for background task t_7k2m9q: {"command":"ls"}.');
+  assert.equal(sectionText(asked?.blocks), '*Ava* wants to run `shell.run` (gated) for background task `t_7k2m9q`.');
+
+  // Settled, the record still says which job it was.
+  await socket.deliver('interactive', click('stratus_approve_once', 'req-t', 'U-DYLAN'));
+  assert.equal(web.updates.at(-1)?.text, '*Ava* — `shell.run` (gated), background task `t_7k2m9q`: Allowed once by <@U-DYLAN>.');
+
+  // A request with no task id reads exactly as it did.
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest());
+  const ordinary = web.posts.at(-1);
+  assert.equal(ordinary?.text, 'Ava wants to run shell.run (gated): {"command":"ls"}.');
+  assert.equal(sectionText(ordinary?.blocks), '*Ava* wants to run `shell.run` (gated).');
+  await socket.deliver('interactive', click('stratus_approve_once', 'req-1', 'U-DYLAN', { ts: 'bot-ts-2' }));
+  assert.equal(web.updates.at(-1)?.text, '*Ava* — `shell.run` (gated): Allowed once by <@U-DYLAN>.');
+
+  await adapter.stop();
+});
+
+test('a task id is escaped, never Slack markup', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+  gateway.pendingApprovals.add('req-t');
+  await gateway.bus.emit(approvalRequest({ requestId: 'req-t', taskId: '<!channel>' }));
+  const asked = web.posts.at(-1);
+  assert.doesNotMatch(String(asked?.text), /<!channel>/);
+  assert.doesNotMatch(JSON.stringify(asked?.blocks), /<!channel>/);
+  assert.match(String(asked?.text), /background task &lt;!channel&gt;/);
+  await socket.deliver('interactive', click('stratus_deny', 'req-t', 'U-DYLAN'));
+  const settled = web.updates.at(-1);
+  assert.match(String(settled?.text), /background task `&lt;!channel&gt;`: Denied/);
+  assert.doesNotMatch(JSON.stringify(settled?.blocks), /<!channel>/);
+  await adapter.stop();
+});
+
 test('a delegated call whose chain this adapter carries no agent of is left for another channel', async () => {
   const { web, gateway, adapter } = approvalAdapter([
     { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
@@ -13374,12 +14527,11 @@ test('another gateway\'s agent speaking in an agent\'s thread does not take it, 
 
   await socket.deliver('message', channelMessage({ text: 'first?', ts: '950.1', thread: '950.0' }));
   await socket.deliver('message', foreignBotMessage({ text: 'Fly Test here', ts: '950.3', thread: '950.0' }));
-  // Fly Test spoke last, but the thread is Ava's (card 508).
+  // Fly Test spoke last, but the thread is Ava's.
   await socket.deliver('message', channelMessage({ text: 'and you?', ts: '950.4', thread: '950.0' }));
   // In a thread Fly Test was speaking in before Ava was named, Ava answers
   // what names her and, from someone who has named nobody, leaves the rest
-  // to Fly Test. Dylan named her, so his untagged follow-up is hers
-  // (card 541).
+  // to Fly Test. Dylan named her, so his untagged follow-up is hers.
   await socket.deliver('message', foreignBotMessage({ text: 'Fly Test here', ts: '951.1', thread: '951.0' }));
   await socket.deliver('message', channelMessage({ text: '<@B-AVA> a word?', ts: '951.2', thread: '951.0' }));
   await socket.deliver('message', channelMessage({ text: 'and then?', ts: '951.3', thread: '951.0' }));
@@ -13476,7 +14628,7 @@ test('a thread another app started belongs to the agent named in it, and one a t
   await socket.deliver('message', channelMessage({ text: 'and the logs?', ts: '995.2', thread: '995.0' }));
   // Nova, a team agent on another daemon, posts a report; Dylan asks Ava
   // one thing under it. The thread is Nova's, but Dylan named Ava, so his
-  // reply after is hers (card 541); Sam, who named nobody, is Nova's.
+  // reply after is hers; Sam, who named nobody, is Nova's.
   await socket.deliver('message', topLevelBot('U-NOVA', 'nightly report', '996.0'));
   await socket.deliver('message', channelMessage({ text: '<@B-AVA> agree?', ts: '996.1', thread: '996.0' }));
   await socket.deliver('message', channelMessage({ text: 'thanks', ts: '996.2', thread: '996.0' }));
@@ -13522,7 +14674,7 @@ test('after a restart, another app posting in an agent\'s thread does not take i
   // Ava's placeholder went up at 963.1, Fly Test posted beneath it at 963.2
   // while she was generating, and the edit filled the placeholder in later.
   // Fly Test is the last voice in the thread, but the thread is Ava's: she
-  // was named in its first message (card 508).
+  // was named in its first message.
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
@@ -13554,7 +14706,7 @@ test('after a restart, the thread read finds the agent that held the thread firs
   // Ava's placeholder went up at 970.1, Fly Test posted at 970.2, Bea
   // answered at 970.3, and Ava's reply finished last: her transcript says
   // 970.5, which the sessions would put after Bea's, but the thread says
-  // Ava was named first and spoke first, so the reply is hers (card 508).
+  // Ava was named first and spoke first, so the reply is hers.
   const socketAva = createFakeSocket();
   const socketBea = createFakeSocket();
   const webAva = createFakeWeb('B-AVA', 'T1');
@@ -13601,7 +14753,7 @@ test('after a restart, only a mention this agent would admit makes the thread it
   // Live, a refused sender's mention and any bot's mention claim nothing,
   // so the thread read must not count them either: in a thread another
   // app spoke in before this agent was really asked, the thread is not
-  // this agent's (card 508).
+  // this agent's.
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const spokeAt = new Date(970.2 * 1000).toISOString();
@@ -13653,13 +14805,36 @@ test('after a restart, only a mention this agent would admit makes the thread it
   assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), ['Dylan: go on']);
 });
 
-// Card 337: an approver's "stop" in the conversation cancels the agent's turn.
+// An approver's "stop" in the conversation cancels the agent's turn.
 
 test('isStopRequest: the word stop, alone or with this agent named, in any case', () => {
   for (const text of ['stop', 'Stop.', 'STOP!', '  stop  ', '<@B-AVA> stop', 'stop <@B-AVA|ava>']) {
     assert.equal(isStopRequest(text, 'B-AVA'), true, text);
   }
   for (const text of ['stop that', "don't stop", 'stopping', '<@B-BEA> stop', 'stop?', '']) {
+    assert.equal(isStopRequest(text, 'B-AVA'), false, text);
+  }
+});
+
+// Anyone who can post where the agent reads can send 40,000
+// characters of crafted markup, and every agent on the daemon waits while
+// one message is read. Each of these took 1-5 s when the patterns were
+// quadratic.
+test('isStopRequest reads a 40,000-character crafted message in linear time', () => {
+  const crafted = ['<@'.repeat(20_000), '<@=|'.repeat(10_000), `stop${'.'.repeat(39_995)}a`];
+  for (const text of crafted) {
+    const started = performance.now();
+    assert.equal(isStopRequest(text, 'B-AVA'), false);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 200, `${JSON.stringify(text.slice(0, 8))}… took ${Math.round(elapsed)} ms`);
+  }
+});
+
+test('isStopRequest: punctuation after spaces, and a mention after the word', () => {
+  for (const text of ['stop !!', 'Stop  .', '<@B-AVA> stop <@B-AVA>.', '<@B-AVA|ava>\nstop!']) {
+    assert.equal(isStopRequest(text, 'B-AVA'), true, text);
+  }
+  for (const text of ['stop. !', 'stop!?', '! stop', 'stop <@B-BEA>.']) {
     assert.equal(isStopRequest(text, 'B-AVA'), false, text);
   }
 });
@@ -13716,7 +14891,7 @@ const stopAdapter = (approvers: string[], replies: 'stream' | 'final' = 'stream'
 const until = async (check: () => boolean): Promise<void> => {
   // At least 200 turns of the event loop and at least two seconds: on a
   // fast machine 200 turns can pass before a timer of a few milliseconds
-  // fires (card 821).
+  // fires.
   const deadline = Date.now() + 2000;
   for (let i = 0; (i < 200 || Date.now() < deadline) && !check(); i += 1) {
     await new Promise((resolve) => setImmediate(resolve));
@@ -13922,6 +15097,10 @@ test('a stop from someone who is not an approver never asks the gateway to abort
     asked += 1;
     return 1;
   };
+  gateway.stopTasks = () => {
+    asked += 1;
+    return { open: 1, stopped: Promise.resolve(['t_A']) };
+  };
   const { socket, adapter } = stopAdapter(['U-DYLAN']);
   await adapter.start(gateway);
 
@@ -13943,6 +15122,105 @@ test('a stop the gateway finds nothing running for is an ordinary message to the
   await socket.settled();
   assert.equal(gateway.dispatches.length, 1);
   await adapter.stop();
+});
+
+// Stop also stops the background tasks the conversation started, and says
+// which.
+
+test("an approver's stop with no turn running stops the thread's background tasks and names them in one line", async () => {
+  const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
+  gateway.abortTurns = () => 0;
+  const asked: Array<[string, string]> = [];
+  gateway.stopTasks = (sessionId, stoppedBy) => {
+    asked.push([sessionId, stoppedBy]);
+    return { open: 2, stopped: Promise.resolve(['t_A', 't_B']) };
+  };
+  const { socket, web, adapter, logs } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+
+  await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.2', thread_ts: '100.1' }));
+  await socket.settled();
+  await until(() => web.posts.length === 1);
+  await adapter.stop();
+
+  assert.equal(gateway.dispatches.length, 0, 'the stop is not a turn');
+  assert.deepEqual(asked, [['slack:ava:T1:C1:100.1', 'U-DYLAN']]);
+  assert.deepEqual(web.posts.map((post) => [post.channel, post.text, post.thread_ts]), [['C1', 'Stopped by <@U-DYLAN>: background tasks `t_A`, `t_B`.', '100.1']]);
+  assert.ok(logs.some((line) => line.includes('U-DYLAN stopped 0 turn(s) and 2 background task(s) of ava in C1')), JSON.stringify(logs));
+});
+
+test("an approver's stop stops the running turn and the thread's background task, and says each", async () => {
+  const { gateway, signals } = stoppableGateway();
+  gateway.stopTasks = () => ({ open: 1, stopped: Promise.resolve(['t_A']) });
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+
+  void socket.deliver('app_mention', mention('<@B-AVA> long job'));
+  await until(() => signals.length === 1);
+  await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.2', thread: '100.1' }));
+  await socket.settled();
+  await until(() => web.posts.some((post) => post.text?.includes('background task') === true));
+
+  assert.equal(signals.length, 1, 'the stop is not a turn');
+  assert.equal(signals[0]?.aborted, true);
+  assert.ok(web.updates.some((update) => update.text === 'Stopped by <@U-DYLAN>.'));
+  assert.deepEqual(
+    web.posts.filter((post) => post.text?.includes('background task') === true).map((post) => [post.text, post.thread_ts]),
+    [['Stopped by <@U-DYLAN>: background task `t_A`.', '100.1']],
+  );
+  await adapter.stop();
+});
+
+test('a stop while the thread\'s tasks are still winding down from an earlier one is a stop, and names nothing again', async () => {
+  // The gateway counts a task until it settles, the way it counts a stopped
+  // turn, so a second stop is not queued as a turn that answers "stop".
+  const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
+  gateway.abortTurns = () => 0;
+  gateway.stopTasks = () => ({ open: 1, stopped: Promise.resolve([]) });
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+
+  await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.3', thread_ts: '100.1' }));
+  await socket.settled();
+  await adapter.stop();
+  assert.equal(gateway.dispatches.length, 0);
+  assert.deepEqual(web.posts, []);
+});
+
+test('a stop whose task cancels fail says nothing about tasks and logs why', async () => {
+  const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
+  gateway.abortTurns = () => 0;
+  gateway.stopTasks = () => ({ open: 1, stopped: Promise.reject(new Error('fleet.db is locked')) });
+  const { socket, web, adapter, logs } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+
+  await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.2', thread_ts: '100.1' }));
+  await socket.settled();
+  await until(() => logs.some((line) => line.includes('fleet.db is locked')));
+  await adapter.stop();
+  assert.equal(gateway.dispatches.length, 0);
+  assert.deepEqual(web.posts, []);
+});
+
+test("an approver's stop in a DM stops the tasks that DM started and says so there", async () => {
+  const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
+  gateway.abortTurns = () => 0;
+  const asked: string[] = [];
+  gateway.stopTasks = (sessionId) => {
+    asked.push(sessionId);
+    return { open: 1, stopped: Promise.resolve(['t_A']) };
+  };
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+
+  await socket.deliver('message', mention('stop', { type: 'message', ts: '300.2', channel: 'D1', channel_type: 'im' }));
+  await socket.settled();
+  await until(() => web.posts.length === 1);
+  await adapter.stop();
+
+  assert.equal(gateway.dispatches.length, 0);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(web.posts.map((post) => [post.channel, post.text, post.thread_ts]), [['D1', 'Stopped by <@U-DYLAN>: background task `t_A`.', undefined]]);
 });
 
 test('in the default final reply mode a stopped turn posts who stopped it in the thread', async () => {
@@ -14016,11 +15294,12 @@ test('an untagged stop that only the sessions can place still cancels the turn o
   void socket.deliver('app_mention', mention('<@B-AVA> long job'));
   await until(() => signals.length === 1);
   // Enough other threads to evict this one from the in-memory holder
-  // record while the turn is still running. A bare mention claims its
-  // thread and says nothing, so none of these runs a turn.
+  // record while the turn is still running. A tag with only a file it
+  // cannot open claims its thread and says nothing, so none of these runs
+  // a turn.
   const fillers: Array<Promise<void>> = [];
   for (let index = 0; index < 2001; index += 1) {
-    fillers.push(socket.deliver('app_mention', mention('<@B-AVA>', { ts: `200.${index}`, thread_ts: `3${index}.0` })));
+    fillers.push(socket.deliver('app_mention', silentMention(`200.${index}`, `3${index}.0`)));
   }
   await Promise.all(fillers);
   await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.3', thread: '100.1' }));
@@ -14171,7 +15450,7 @@ for (const listens of ['mentions', 'judge'] as const) {
     // Evict this thread from the in-memory holder record while the turn runs.
     const fillers: Array<Promise<void>> = [];
     for (let index = 0; index < 2001; index += 1) {
-      fillers.push(socket.deliver('app_mention', mention('<@B-AVA>', { ts: `200.${index}`, thread_ts: `3${index}.0` })));
+      fillers.push(socket.deliver('app_mention', silentMention(`200.${index}`, `3${index}.0`)));
     }
     await Promise.all(fillers);
     await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.3', thread: '100.1' }));
@@ -14228,7 +15507,7 @@ for (const evicted of [false, true]) {
     if (evicted) {
       const fillers: Array<Promise<void>> = [];
       for (let index = 0; index < 2001; index += 1) {
-        const filler = mention('<@B-AVA>', { ts: `200.${index}`, thread_ts: `3${index}.0` });
+        const filler = silentMention(`200.${index}`, `3${index}.0`);
         fillers.push(socketAva.deliver('app_mention', filler));
       }
       await Promise.all(fillers);
@@ -14292,7 +15571,7 @@ test('an untagged stop does not reach a mentions-listening agent when another ag
   await adapter.stop();
 });
 
-// --- Agent-to-agent mentions (card 513) ---------------------------------
+// --- Agent-to-agent mentions --------------------------------------------
 
 /** A message another agent's bot posted: `user` is its bot user, `bot_id` marks it a bot. */
 const botMention = (input: { user: string; text: string; ts: string; thread?: string; type?: 'app_mention' | 'message'; subtype?: string }) => ({
@@ -14319,6 +15598,7 @@ const agentMentionAdapter = (agentMentions?: { team?: Record<string, string>; on
   const webAva = createFakeWeb('B-AVA', 'T1');
   const webBea = createFakeWeb('B-BEA', 'T1');
   const logs: string[] = [];
+  const warnings: string[] = [];
   const trusts: unknown[] = [];
   const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'on it'));
   const dispatch = gateway.dispatch.bind(gateway);
@@ -14335,8 +15615,9 @@ const agentMentionAdapter = (agentMentions?: { team?: Record<string, string>; on
     createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
     createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
     log: (line) => logs.push(line),
+    warn: (line) => warnings.push(line),
   });
-  return { socketAva, socketBea, webAva, gateway, adapter, logs, trusts };
+  return { socketAva, socketBea, webAva, gateway, adapter, logs, warnings, trusts };
 };
 
 test('with agent mentions off, another agent tagging this one is ignored', async () => {
@@ -14368,6 +15649,15 @@ test('with agent mentions on, a team agent tagging this one gets an answer in it
   assert.equal(webAva.posts[0]?.thread_ts, '110.0');
 });
 
+test('a team agent tagging this one with nothing else is not a check-in, and gets no turn', async () => {
+  const { socketAva, gateway, adapter } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
+  await adapter.start(gateway);
+  await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA>', ts: '112.1' }));
+  await socketAva.deliver('app_mention', botMention({ user: 'B-BEA', text: ' <@B-AVA> ', ts: '112.2', thread: '112.0' }));
+  await adapter.stop();
+  assert.deepEqual(gateway.dispatches, []);
+});
+
 test('a team agent tagging this one in a file share or thread broadcast is answered; an edit is not', async () => {
   const { socketAva, gateway, adapter } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
   await adapter.start(gateway);
@@ -14389,6 +15679,145 @@ test('a bot that is not on the team is ignored even with agent mentions on', asy
   assert.deepEqual(gateway.dispatches, []);
 });
 
+/**
+ * Ava, in a thread with Nova (a team agent on another daemon) and Dylan,
+ * already holding a session there. `thread` is what Slack has above each
+ * mention; `readFails` makes the receiver's look above the mention fail.
+ */
+const taggedFilesAdapter = (
+  thread: Array<Record<string, unknown>>,
+  options?: { readFails?: boolean; fetch?: (url: string) => { contentType: string; body: Buffer } },
+) => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const reads: Array<{ ts: string; latest?: string; oldest?: string }> = [];
+  web.conversations.replies = async (args: { ts: string; latest?: string; oldest?: string }) => {
+    reads.push({ ts: args.ts, ...(args.latest !== undefined ? { latest: args.latest } : {}), ...(args.oldest !== undefined ? { oldest: args.oldest } : {}) });
+    if (options?.readFails) {
+      throw new Error('ratelimited');
+    }
+    return {
+      messages: thread.filter((message) => (args.latest === undefined || Number(message.ts) < Number(args.latest))
+        && (args.oldest === undefined || Number(message.ts) > Number(args.oldest) || message.ts === args.ts)),
+      response_metadata: { next_cursor: '' },
+    };
+  };
+  const warnings: string[] = [];
+  const fetched: string[] = [];
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'on it'));
+  // Ava already has a session in the thread: no earlier-thread context.
+  gateway.sessionRouting = async (sessionId) => (sessionId.startsWith('slack:ava:') ? { agentId: 'ava', metadata: {} } : undefined);
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', agentMentions: { team: { nova: 'U-NOVA' } } }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+    fetchFile: async (url) => {
+      fetched.push(url);
+      return { status: 200, ...(options?.fetch?.(url) ?? { contentType: 'image/png', body: PNG_BYTES }) };
+    },
+  });
+  return { socket, gateway, adapter, reads, warnings, fetched };
+};
+
+const novaFile = (name: string) => ({ id: `F-${name}`, name, mimetype: 'image/png', size: PNG_BYTES.length, url_private_download: `https://files.slack.com/${name}` });
+
+test('an agent tagged right after its tagger posted a file gets that file with the mention', async () => {
+  const { socket, gateway, adapter, reads, fetched } = taggedFilesAdapter([
+    { ts: '1793500000.000100', user: 'U-DYLAN', text: 'can someone check the dashboard?' },
+    { ts: '1793500000.000200', user: 'B-AVA', bot_id: 'B-AVA-APP', text: 'looking' },
+    { ts: '1793500000.000300', user: 'U-NOVA', bot_id: 'U-NOVA-APP', text: 'old.png', files: [novaFile('old.png')] },
+    { ts: '1793500000.000400', user: 'U-DYLAN', text: 'and the sidebar' },
+    // Nova's turn: a screenshot, a line, then the tag. Only these are hers
+    // "just above": Dylan spoke after old.png.
+    { ts: '1793500000.000500', user: 'U-NOVA', bot_id: 'U-NOVA-APP', text: '', files: [novaFile('shot.png')] },
+    { ts: '1793500000.000600', user: 'U-NOVA', bot_id: 'U-NOVA-APP', text: 'taking a look' },
+  ]);
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA> inspect the attached screenshot', ts: '1793500000.000700', thread: '1793500000.000100' }));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [plainAgentLine(dispatch.userMessage), dispatch.images]), [
+    ['nova: inspect the attached screenshot', [{ mediaType: 'image/png', data: PNG_BYTES.toString('base64'), name: 'shot.png' }]],
+  ]);
+  assert.deepEqual(fetched, ['https://files.slack.com/shot.png']);
+  // One bounded read: the thread, up to the mention, from an hour before it.
+  assert.deepEqual(reads, [{ ts: '1793500000.000100', latest: '1793500000.000700', oldest: '1793496400.000700' }]);
+});
+
+test('a tagged agent gets no file when its tagger posted none, and a person\'s or top-level mention reads nothing', async () => {
+  const { socket, gateway, adapter, reads } = taggedFilesAdapter([
+    { ts: '170.0', user: 'U-DYLAN', text: 'status?' },
+    { ts: '170.1', user: 'U-NOVA', bot_id: 'U-NOVA-APP', text: 'CI is green' },
+  ]);
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA> can you merge?', ts: '170.2', thread: '170.0' }));
+  await socket.deliver('message', channelMessage({ text: '<@B-AVA> thanks', ts: '170.3', thread: '170.0' }));
+  await socket.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA> new topic', ts: '171.0' }));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [plainAgentLine(dispatch.userMessage), dispatch.images]), [
+    ['nova: can you merge?', undefined],
+    ['Dylan: thanks', undefined],
+    ['nova: new topic', undefined],
+  ]);
+  assert.deepEqual(reads.map((read) => read.latest), ['170.2']);
+});
+
+test('when the look above a tag fails, the tagged agent still answers the mention, and the failure is said', async () => {
+  const { socket, gateway, adapter, warnings } = taggedFilesAdapter([], { readFails: true });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA> inspect the attached screenshot', ts: '180.2', thread: '180.0' }));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [plainAgentLine(dispatch.userMessage), dispatch.images]), [
+    ['nova: inspect the attached screenshot', undefined],
+  ]);
+  assert.ok(warnings.some((line) => line.includes('ava') && line.includes('nova') && line.includes('ratelimited')), warnings.join('\n'));
+});
+
+/** Nova's tag, carrying files of its own. */
+const novaTagWith = (text: string, ts: string, thread: string, files: Array<Record<string, unknown>>) => {
+  const mention = botMention({ user: 'U-NOVA', text, ts, thread });
+  return { ...mention, event: { ...mention.event, subtype: 'file_share', files } };
+};
+
+test('when the files above a tag would fill the image budget, the tag\'s own image is the one kept', async () => {
+  // Four just under the per-image cap fill what one message's images can
+  // carry; the tag's own small image has to win, and the oldest above lose.
+  const nearCap = 5 * 1024 * 1024 - 1;
+  const big = (name: string) => ({ ...novaFile(name), size: nearCap });
+  const { socket, gateway, adapter } = taggedFilesAdapter([
+    { ts: '190.0', user: 'U-DYLAN', text: 'screens?' },
+    { ts: '190.1', user: 'U-NOVA', bot_id: 'U-NOVA-APP', text: '', files: [big('a.png'), big('b.png')] },
+    { ts: '190.2', user: 'U-NOVA', bot_id: 'U-NOVA-APP', text: '', files: [big('c.png'), big('d.png')] },
+  ], { fetch: (url) => ({ contentType: 'image/png', body: url.endsWith('/mine.png') ? PNG_BYTES : pngOfLength(nearCap) }) });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', novaTagWith('<@B-AVA> compare with this one', '190.3', '190.0', [novaFile('mine.png')]));
+  await adapter.stop();
+
+  // In the thread's own order: the files above, then the tag's.
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.images?.map((image) => image.name)), [['b.png', 'c.png', 'd.png', 'mine.png']]);
+});
+
+test('when the files above a tag would fill the text budget, the tag\'s own text file is the one read', async () => {
+  const full = 100 * 1024;
+  const log = (name: string, size: number) => ({ id: `F-${name}`, name, mimetype: 'text/plain', size, url_private_download: `https://files.slack.com/${name}` });
+  const { socket, gateway, adapter } = taggedFilesAdapter([
+    { ts: '191.0', user: 'U-DYLAN', text: 'logs?' },
+    { ts: '191.1', user: 'U-NOVA', bot_id: 'U-NOVA-APP', text: '', files: [log('a.log', full), log('b.log', full)] },
+  ], { fetch: (url) => ({ contentType: 'text/plain', body: Buffer.from(url.endsWith('/mine.txt') ? 'the one I mean' : 'x'.repeat(full)) }) });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', novaTagWith('<@B-AVA> which line fails?', '191.2', '191.0', [log('mine.txt', 14)]));
+  await adapter.stop();
+
+  const message = gateway.dispatches[0]?.userMessage ?? '';
+  assert.match(message, /\[Attached: mine\.txt\. Its contents follow\.\]\nthe one I mean\n\[End of mine\.txt\]/);
+  assert.match(message, /\[Attached: a\.log\. Its contents follow\.\]/);
+  assert.doesNotMatch(message, /\[Attached: b\.log\. Its contents follow\.\]/);
+});
+
 test('with a whitelist, only the listed team agents are answered', async () => {
   const { socketAva, gateway, adapter, logs } = agentMentionAdapter({ team: { nova: 'U-NOVA' }, only: ['bea'] });
   await adapter.start(gateway);
@@ -14408,7 +15837,7 @@ test('an untagged message from a team agent is never a turn', async () => {
 });
 
 test('two agents tagging each other in a thread stop at the hop limit, and a person speaking resets it', async () => {
-  const { socketAva, gateway, adapter, logs } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
+  const { socketAva, gateway, adapter, warnings } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
   await adapter.start(gateway);
   for (let hop = 1; hop <= 6; hop += 1) {
     await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-AVA> round ${hop}`, ts: `150.${hop}`, thread: '150.0' }));
@@ -14418,7 +15847,7 @@ test('two agents tagging each other in a thread stop at the hop limit, and a per
   await adapter.stop();
   const fromNova = gateway.dispatches.map((dispatch) => plainAgentLine(dispatch.userMessage)).filter((message) => message.startsWith('nova:'));
   assert.deepEqual(fromNova, ['nova: round 1', 'nova: round 2', 'nova: round 3', 'nova: round 4', 'nova: round 7']);
-  assert.ok(logs.some((line) => line.includes('hop limit')), logs.join('\n'));
+  assert.ok(warnings.some((line) => line.includes('hop limit')), warnings.join('\n'));
 });
 
 test('a delayed copy of an older human message does not reset newer agent hops', async () => {
@@ -14436,6 +15865,193 @@ test('a delayed copy of an older human message does not reset newer agent hops',
   await adapter.stop();
   const fromNova = gateway.dispatches.map((dispatch) => plainAgentLine(dispatch.userMessage)).filter((message) => message.startsWith('nova:'));
   assert.deepEqual(fromNova, ['nova: round 1', 'nova: round 2', 'nova: round 3', 'nova: round 4', 'nova: round 6']);
+});
+
+/**
+ * Ava and Bea, both on this daemon, both answering Nova (a team agent on
+ * another daemon), with a clock the test moves. `bea` adds to
+ * Bea's config.
+ */
+const hopAdapter = (bea: Partial<SlackAdapterOptions['agents'][number]> = {}) => {
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  const logs: string[] = [];
+  const warnings: string[] = [];
+  const clock = { now: Date.UTC(2026, 10, 14, 7, 0) };
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'on it'));
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', agentMentions: { team: { nova: 'U-NOVA' } } },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b', agentMentions: { team: { nova: 'U-NOVA' } }, ...bea },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+    log: (line) => logs.push(line),
+    warn: (line) => warnings.push(line),
+    now: () => clock.now,
+  });
+  /** Which agent answered which of Nova's tags, in order. */
+  const heard = () => gateway.dispatches
+    .map((dispatch) => `${dispatch.agentId}: ${plainAgentLine(dispatch.userMessage)}`)
+    .filter((line) => line.includes(' nova: '));
+  /** The lines an agent posted saying it skipped a tag. */
+  const notices = (web: FakeWeb) => web.posts.filter((post) => String(post.text).includes('agent tags'));
+  const minutes = (count: number) => {
+    clock.now += count * 60_000;
+  };
+  return { socketAva, socketBea, webAva, webBea, gateway, adapter, logs, warnings, clock, heard, notices, minutes };
+};
+
+test('each agent has its own agent-tag count in a thread, so one busy pair does not silence another agent', async () => {
+  const { socketAva, socketBea, gateway, adapter, heard } = hopAdapter();
+  await adapter.start(gateway);
+  for (let hop = 1; hop <= 5; hop += 1) {
+    await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-AVA> round ${hop}`, ts: `200.${hop}`, thread: '200.0' }));
+  }
+  await socketBea.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-BEA> are you there?', ts: '200.6', thread: '200.0' }));
+  await adapter.stop();
+  assert.deepEqual(heard(), [
+    'ava: nova: round 1',
+    'ava: nova: round 2',
+    'ava: nova: round 3',
+    'ava: nova: round 4',
+    'bea: nova: are you there?',
+  ]);
+});
+
+test('an agent tag stops counting 30 minutes after it arrived, so a slow exchange keeps going', async () => {
+  const { socketAva, gateway, adapter, heard, minutes } = hopAdapter();
+  await adapter.start(gateway);
+  const tag = (round: number) => socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-AVA> round ${round}`, ts: `210.${round}`, thread: '210.0' }));
+  await tag(1); // minute 0
+  minutes(10);
+  await tag(2); // 10
+  minutes(10);
+  await tag(3); // 20
+  minutes(5);
+  await tag(4); // 25
+  minutes(4);
+  await tag(5); // 29: four in the last 30 minutes, skipped
+  minutes(1);
+  await tag(6); // 30: round 1 no longer counts
+  minutes(1);
+  await tag(7); // 31: rounds 2, 3, 4 and 6 count, skipped
+  minutes(9);
+  await tag(8); // 40: round 2 no longer counts
+  await adapter.stop();
+  assert.deepEqual(heard(), [
+    'ava: nova: round 1',
+    'ava: nova: round 2',
+    'ava: nova: round 3',
+    'ava: nova: round 4',
+    'ava: nova: round 6',
+    'ava: nova: round 8',
+  ]);
+});
+
+test('a skipped agent tag is said once a window in the thread, untagged, and a person speaking reopens it', async () => {
+  const { socketAva, socketBea, webAva, gateway, adapter, heard, notices, warnings, minutes } = hopAdapter();
+  await adapter.start(gateway);
+  const tag = (round: number) => socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-AVA> round ${round}`, ts: `220.${String(round).padStart(2, '0')}`, thread: '220.0' }));
+  for (let round = 1; round <= 4; round += 1) {
+    await tag(round);
+  }
+  minutes(1);
+  await tag(5);
+  // The same tag again (a second subscription, a redelivery) says nothing more.
+  await tag(5);
+  minutes(1);
+  await tag(6);
+  assert.equal(notices(webAva).length, 1, webAva.posts.map((post) => post.text).join('\n'));
+  const [notice] = notices(webAva);
+  assert.equal(notice?.channel, 'C1');
+  assert.equal(notice?.thread_ts, '220.0');
+  assert.doesNotMatch(String(notice?.text), /<@/);
+  assert.match(String(notice?.text), /nova/);
+  assert.match(String(notice?.text), /in 29 minutes/);
+  assert.equal(warnings.filter((line) => line.includes('ava ignored a mention from agent nova')).length, 2, warnings.join('\n'));
+
+  // Bea's socket sees Ava's line as a bot message: it names nobody, so it is no turn.
+  const before = gateway.dispatches.length;
+  await socketBea.deliver('message', { ...botMention({ user: 'B-AVA', text: String(notice?.text), ts: '220.50', thread: '220.0', type: 'message' }), body: { team_id: 'T1', event_id: 'evt-notice' } });
+  assert.equal(gateway.dispatches.length, before);
+
+  // A person speaking clears the count, and the notice with it.
+  await socketAva.deliver('message', channelMessage({ text: 'keep going', ts: '220.60', thread: '220.0' }));
+  for (let round = 61; round <= 65; round += 1) {
+    await tag(round);
+  }
+  await adapter.stop();
+  assert.deepEqual(heard(), [
+    'ava: nova: round 1',
+    'ava: nova: round 2',
+    'ava: nova: round 3',
+    'ava: nova: round 4',
+    'ava: nova: round 61',
+    'ava: nova: round 62',
+    'ava: nova: round 63',
+    'ava: nova: round 64',
+  ]);
+  assert.equal(notices(webAva).length, 2);
+});
+
+test('a team agent name with Slack markup is neutralized in the skipped-tag line, so it notifies nobody', async () => {
+  const { socketBea, webBea, gateway, adapter, notices } = hopAdapter({ agentMentions: { team: { '<!channel> <@U-DYLAN>': 'U-NOVA' } } });
+  await adapter.start(gateway);
+  for (let round = 1; round <= 5; round += 1) {
+    await socketBea.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-BEA> round ${round}`, ts: `225.${round}`, thread: '225.0' }));
+  }
+  await adapter.stop();
+  assert.equal(gateway.dispatches.filter((dispatch) => dispatch.agentId === 'bea').length, 4);
+  assert.equal(notices(webBea).length, 1, webBea.posts.map((post) => post.text).join('\n'));
+  const text = String(notices(webBea)[0]?.text);
+  assert.doesNotMatch(text, /<[@!]/);
+  assert.match(text, /&lt;!channel&gt; &lt;@U-DYLAN&gt;'s tag/);
+});
+
+test('a person resets only the agent-tag counts of agents that admit them', async () => {
+  const { socketAva, socketBea, gateway, adapter, heard } = hopAdapter({ admit: 'principals', principals: ['U-DYLAN'] });
+  await adapter.start(gateway);
+  for (let round = 1; round <= 4; round += 1) {
+    await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-AVA> ava ${round}`, ts: `230.${round}`, thread: '230.0' }));
+    await socketBea.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-BEA> bea ${round}`, ts: `230.${round}5`, thread: '230.0' }));
+  }
+  // Someone Ava admits and Bea refuses, seen on both sockets.
+  await socketAva.deliver('message', channelMessage({ text: 'carry on', ts: '230.6', thread: '230.0', user: 'U-STRANGER' }));
+  await socketBea.deliver('message', channelMessage({ text: 'carry on', ts: '230.6', thread: '230.0', user: 'U-STRANGER' }));
+  await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA> ava 5', ts: '230.7', thread: '230.0' }));
+  await socketBea.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-BEA> bea 5', ts: '230.75', thread: '230.0' }));
+  // Someone Bea admits, seen only on Ava's socket, still reopens Bea.
+  await socketAva.deliver('message', channelMessage({ text: 'bea too', ts: '230.8', thread: '230.0' }));
+  await socketBea.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-BEA> bea 6', ts: '230.85', thread: '230.0' }));
+  await adapter.stop();
+  assert.deepEqual(heard().filter((line) => line.startsWith('ava')), [
+    'ava: nova: ava 1', 'ava: nova: ava 2', 'ava: nova: ava 3', 'ava: nova: ava 4', 'ava: nova: ava 5',
+  ]);
+  assert.deepEqual(heard().filter((line) => line.startsWith('bea')), [
+    'bea: nova: bea 1', 'bea: nova: bea 2', 'bea: nova: bea 3', 'bea: nova: bea 4', 'bea: nova: bea 6',
+  ]);
+});
+
+test('when the skipped-tag line cannot be posted, it is a warning and nothing else changes', async () => {
+  const { socketAva, webAva, gateway, adapter, heard, warnings } = hopAdapter();
+  const post = webAva.chat.postMessage.bind(webAva.chat);
+  webAva.chat.postMessage = async (args) => {
+    if (String(args.text).includes('agent tags')) {
+      throw new Error('ratelimited');
+    }
+    return post(args);
+  };
+  await adapter.start(gateway);
+  for (let round = 1; round <= 5; round += 1) {
+    await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-AVA> round ${round}`, ts: `240.${round}`, thread: '240.0' }));
+  }
+  await adapter.stop();
+  assert.equal(heard().length, 4);
+  assert.ok(warnings.some((line) => line.includes('ava') && line.includes('ratelimited')), warnings.join('\n'));
 });
 
 test('under admit: principals, a remote team agent\'s earlier messages are kept as context for its mention', async () => {
@@ -14551,7 +16167,7 @@ test('after a restart, a team agent\'s question to another agent here does not t
       { ts: '190.2', user: 'U-NOVA', bot_id: 'U-NOVA-APP', text: '<@B-BEA> what is blocking?' },
     ],
     // Nova spoke without asking anyone here, after Ava answered: still Ava's
-    // thread (card 508).
+    // thread.
     '191.0': [
       { ts: '191.0', user: 'U-DYLAN', text: '<@B-AVA> plan it' },
       { ts: '191.1', user: 'B-AVA', bot_id: 'B-AVA-APP', text: 'planned' },
@@ -14589,7 +16205,7 @@ test('after a restart, a team agent\'s question to another agent here does not t
   ]);
 });
 
-test('a thread a team agent starts by asking an agent here stays the team agent\'s after the answer (card 508)', async () => {
+test('a thread a team agent starts by asking an agent here stays the team agent\'s after the answer', async () => {
   const { socketAva, socketBea, webAva, gateway, adapter } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
   const clock = stampsAfter();
   clock.at('600.0');
@@ -14905,7 +16521,7 @@ test('an owner the thread read settled is forgotten with the thread\'s record, s
   );
   const fillers: Array<Promise<void>> = [];
   for (let index = 0; index < 2001; index += 1) {
-    fillers.push(socketAva.deliver('app_mention', mention('<@B-AVA>', { ts: `700.${index}`, thread_ts: `7${index}.0` })));
+    fillers.push(socketAva.deliver('app_mention', silentMention(`700.${index}`, `7${index}.0`)));
   }
   await Promise.all(fillers);
   const before = gateway.dispatches.filter((dispatch) => dispatch.agentId === 'ava').length;
@@ -15176,7 +16792,7 @@ test('after a restart, a read for a message sent while the sockets were coming u
 });
 
 test('after a restart, a read for a message sent since the start warms the record fully, and the next reply needs no read', async () => {
-  // Card 562's guard is only for a read that stopped before the start: a
+  // The restart guard is only for a read that stopped before the start: a
   // read for a live message saw every take before it, so the record places
   // the reply after it, even by a take older than the start.
   const ts = (n: number): string => `620.${String(n).padStart(3, '0')}000`;
@@ -15217,7 +16833,7 @@ test('after a restart, a read for a message sent since the start warms the recor
 });
 
 test('after a restart, a reply after a late message that warmed the record is not placed by takes the read stopped short of', async () => {
-  // Card 562: the first message placed after a restart was a late one, so
+  // The first message placed after a restart was a late one, so
   // its thread read stopped at it and warmed the record with only the takes
   // before it: Ava's, then Bea's take 2. Ava took the thread back at take 3
   // before the restart, but the record, noted complete, gave the next
@@ -15256,7 +16872,7 @@ test('after a restart, a reply after a late message that warmed the record is no
 });
 
 test('after a restart, a late message in a thread with more takes than the record keeps is placed by a thread read', async () => {
-  // Card 559 (Codex 4291036888 on #369): the warm record keeps at most
+  // From the review of #369: the warm record keeps at most
   // THREAD_HANDOVER_DEPTH claims, so a thread with more takes loses the
   // middle ones while the record still looks complete. Ava and Bea trade
   // the thread 36 times; a message typed while Bea held it early on is
@@ -15518,7 +17134,7 @@ test('after a restart, a home channel thread stays its home agent\'s when anothe
   assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.agentId), ['ava']);
 });
 
-// ---- card 364 phase 2: an agent's own threaded post enters that thread's session
+// ---- an agent's own threaded post enters that thread's session
 
 const ownPostAdapter = async (): Promise<{ adapter: import('@stratusagent/core').ChannelAdapter; web: FakeWeb; gateway: StubGateway; socket: ReturnType<typeof createFakeSocket> }> => {
   const socket = createFakeSocket();
@@ -15691,7 +17307,7 @@ test('the chunks of an own post Slack accepted are heard even when a later chunk
   assert.doesNotMatch(gateway.observes[0]!.message, /b{10}/);
 });
 
-// Judge v2 (card 541): who an untagged thread reply is for, decided from the
+// Judge v2: who an untagged thread reply is for, decided from the
 // thread rather than a 15-minute window. Explicit address first; then the
 // agent the same person last addressed; then the thread's owner.
 const judgeV2Pair = async (listens: { ava: 'judge' | 'thread'; bea: 'judge' | 'thread' } = { ava: 'judge', bea: 'judge' }) => {
@@ -15747,7 +17363,7 @@ const judgeV2Pair = async (listens: { ava: 'judge' | 'thread'; bea: 'judge' | 't
   return { adapter, gateway, both, one, socketAva, socketBea, of, logged };
 };
 
-test('a judged thread reply brings its image and text file to the owner, and to nobody else (card 625)', async () => {
+test('a judged thread reply brings its image and text file to the owner, and to nobody else', async () => {
   const socketAva = createFakeSocket();
   const socketBea = createFakeSocket();
   const webAva = createFakeWeb('B-AVA', 'T1');
@@ -16262,6 +17878,132 @@ test('a replayed message a judged turn chose not to answer is not kept again', a
   assert.equal(await readKept(file), undefined);
 });
 
+test('a replayed turn that may stay silent, whose only output Slack refused, stays kept until it lands', async () => {
+  // A judged turn, and a reply-optional one, each with a file or
+  // a tool's post as all it had to say. Slack refusing that is not a turn
+  // that chose silence: the message stays kept, and the next start repeats
+  // the finished turn, which reads its outputs from the session.
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-kept-output-'));
+  const chart = path.join(dir, 'chart.png');
+  await writeFile(chart, 'png bytes');
+  const outputs = {
+    file: { callId: 'c1', toolName: 'chart.render', ok: true, output: { file: chart } },
+    post: { callId: 'c1', toolName: 'chat.card', ok: true, trust: 'agent', output: { post: { text: 'Open PRs: 13' } } },
+  } as const;
+  for (const listens of ['judge', 'reply-optional'] as const) {
+    for (const kind of ['file', 'post'] as const) {
+      const label = `${listens}, ${kind}`;
+      const file = await keptFile();
+      const kept = { agentId: 'ava', team: 'T1', channel: 'C1', ts: '980.3', threadTs: '980.0', user: 'U-DYLAN', keptAt: Date.now() };
+      await writeFile(file, JSON.stringify([kept]));
+      const history = [{ ts: '980.3', thread_ts: '980.0', user: 'U-DYLAN', text: 'and then' }];
+      const configure = (gateway: StubGateway): void => {
+        if (listens === 'judge') {
+          gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+        }
+        gateway.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:980.0', '2026-01-01T00:00:00.000Z']]));
+      };
+      const warnings: string[] = [];
+
+      // The turn runs, and Slack refuses its one output.
+      const failing = webWithHistory('B-AVA', history);
+      failing.knownConversations.set('C1', { is_member: true });
+      if (kind === 'file') {
+        failing.uploadFails = new Error('ratelimited');
+      } else {
+        failing.chat.postMessage = async () => {
+          throw new Error('ratelimited');
+        };
+      }
+      const first: StubGateway = createStubGateway(async ({ sessionId }) => {
+        await first.bus.emit({ type: 'tool.completed', sessionId, result: outputs[kind] });
+        return sessionWithReply(sessionId, '');
+      });
+      configure(first);
+      const before = createAdapterAsShipped({
+        agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+        editIntervalMs: 0,
+        createSocketClient: () => createFakeSocket(),
+        createWebClient: () => failing,
+        pendingIntakePath: file,
+        warn: (line) => warnings.push(line),
+      });
+      await before.start(first);
+      await before.stop();
+      assert.equal(first.dispatches.length, 1, label);
+      assert.deepEqual(first.replyOptional.length, listens === 'reply-optional' ? 1 : 0, label);
+      assert.deepEqual(await readKept(file), [kept], label);
+      assert.ok(warnings.some((line) => line === 'slack: ava could not post the answer to 980.3 in C1 kept from a restart; keeping it for the next start'), `${label}: ${warnings.join('\n')}`);
+
+      // The next start: the gateway repeats the finished turn, with no
+      // events, and its output is read from the session.
+      const working = webWithHistory('B-AVA', history);
+      working.knownConversations.set('C1', { is_member: true });
+      const second = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'unused'));
+      second.dispatch = async (input) => {
+        input.onRepeat?.('finished');
+        const at = new Date().toISOString();
+        return {
+          id: input.sessionId,
+          agent: { id: 'ava', name: 'Ava' },
+          status: 'completed',
+          messages: [
+            { id: 'u1', role: 'user', content: 'and then', createdAt: at, idempotencyKey: input.idempotencyKey ?? '' },
+            { id: 't1', role: 'tool', content: '', createdAt: at, toolResult: outputs[kind] },
+            { id: 'a1', role: 'assistant', content: '', createdAt: at },
+          ],
+          createdAt: at,
+          updatedAt: at,
+        };
+      };
+      configure(second);
+      const after = createAdapterAsShipped({
+        agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+        editIntervalMs: 0,
+        createSocketClient: () => createFakeSocket(),
+        createWebClient: () => working,
+        pendingIntakePath: file,
+      });
+      await after.start(second);
+      await after.stop();
+      if (kind === 'file') {
+        assert.deepEqual(working.uploads.map((upload) => upload.filename), ['chart.png'], label);
+      } else {
+        assert.deepEqual(working.posts.map((post) => post.text), ['Open PRs: 13'], label);
+      }
+      assert.equal(await readKept(file), undefined, label);
+    }
+  }
+});
+
+test('a replayed judged turn whose file is gone before it could be read is not kept again: no start could post it', async () => {
+  const file = await keptFile();
+  await writeFile(file, JSON.stringify([{ agentId: 'ava', team: 'T1', channel: 'C1', ts: '980.3', threadTs: '980.0', user: 'U-DYLAN', keptAt: Date.now() }]));
+  const web = webWithHistory('B-AVA', [{ ts: '980.3', thread_ts: '980.0', user: 'U-DYLAN', text: 'and then' }]);
+  web.knownConversations.set('C1', { is_member: true });
+  const gone = path.join(await mkdtemp(path.join(os.tmpdir(), 'stratus-kept-gone-')), 'chart.png');
+  const warnings: string[] = [];
+  const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+    await gateway.bus.emit({ type: 'tool.completed', sessionId, result: { callId: 'c1', toolName: 'chart.render', ok: true, output: { file: gone } } });
+    return sessionWithReply(sessionId, '');
+  });
+  gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+  gateway.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:980.0', '2026-01-01T00:00:00.000Z']]));
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => createFakeSocket(),
+    createWebClient: () => web,
+    pendingIntakePath: file,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(gateway);
+  await adapter.stop();
+  assert.ok(warnings.some((line) => line.startsWith(`files.uploadV2 failed for ${gone}`)), warnings.join('\n'));
+  assert.deepEqual(web.uploads, []);
+  assert.equal(await readKept(file), undefined);
+});
+
 test('a replayed message the start-up recovery answered comes off the list only if that answer reached Slack', async () => {
   // The recovery sweep owns the message's turn, so the replay is a live
   // repeat and withdraws; the sweep's own report is the answer. A report
@@ -16764,9 +18506,9 @@ test('a replace request says so on the post, the button and the form, and still 
   assert.match(blocks, /Only an approver can replace it\. .*the stored one is kept until it saves/);
   assert.match(blocks, /"text":"Replace credential"/);
 
-  await socket.deliver('interactive', credentialClick('cred-r', 'U-STRANGER'));
+  await socket.deliver('interactive', credentialClick('cred-r', 'U-STRANGER', promptTs(web, 'cred-r')));
   assert.equal(web.views_opened.length, 0);
-  await socket.deliver('interactive', credentialClick('cred-r', 'U-DYLAN'));
+  await socket.deliver('interactive', credentialClick('cred-r', 'U-DYLAN', promptTs(web, 'cred-r')));
   const view = web.views_opened.at(-1)?.view as { title?: { text?: string }; submit?: { text?: string } } | undefined;
   assert.equal(view?.title?.text, 'Replace a credential');
   assert.equal(view?.submit?.text, 'Replace');
@@ -16783,7 +18525,7 @@ test('a request for a key in a variable says on the post and the form that the a
   const blocks = JSON.stringify(formPosts().at(-1)?.blocks);
   assert.match(blocks, /Ava's shell commands will be able to read this as `GH_TOKEN`, so Ava can see the value\./);
 
-  await socket.deliver('interactive', credentialClick('cred-env', 'U-DYLAN'));
+  await socket.deliver('interactive', credentialClick('cred-env', 'U-DYLAN', promptTs(web, 'cred-env')));
   assert.match(JSON.stringify(web.views_opened.at(-1)?.view), /Ava's shell commands will be able to read this as `GH_TOKEN`, so Ava can see the value\./);
 
   await socket.deliver('interactive', credentialSubmission('cred-env', 'U-DYLAN', 'ghp-secret-value'), async () => {});
@@ -16971,7 +18713,7 @@ test('archiveConversation turns Slack\'s refusals into sentences, and says an un
   await adapter.stop();
 });
 
-// Card 894: a Slack app stored while the daemon runs connects on reload().
+// A Slack app stored while the daemon runs connects on reload().
 
 const IDENTITIES: Record<string, [string, string]> = {
   'xoxb-ava': ['B-AVA', 'T1'],
@@ -16982,7 +18724,7 @@ const IDENTITIES: Record<string, [string, string]> = {
 const ava = { agentId: 'ava', appToken: 'xapp-ava', botToken: 'xoxb-ava' };
 const bea = { agentId: 'bea', appToken: 'xapp-bea', botToken: 'xoxb-bea' };
 
-const reloadingAdapter = (initial: Array<{ agentId: string; appToken: string; botToken: string }>, roster = ['ava', 'bea'], extra: { stopWaitMs?: number } = {}) => {
+const reloadingAdapter = (initial: Array<{ agentId: string; appToken: string; botToken: string; principals?: string[]; admit?: 'anyone' | 'principals'; approvers?: string[] }>, roster = ['ava', 'bea'], extra: { stopWaitMs?: number } = {}) => {
   const sockets: Array<{ appToken: string; socket: FakeSocket }> = [];
   const authCalls: string[] = [];
   let stored = initial;
@@ -17215,7 +18957,7 @@ test('a stop while a reload is starting an app\'s socket leaves that socket disc
   assert.equal(beaSocket?.disconnected, true);
 });
 
-// Card 935: a stop that leaves a socket up says so, since the gateway
+// A stop that leaves a socket up says so, since the gateway
 // counts a rejected stop as not drained and a restart then exits for the
 // service manager instead of starting a second daemon beside the socket.
 
@@ -17348,11 +19090,11 @@ test('a reload before start or after stop connects nothing', async () => {
   assert.equal(setup.sockets.length, after);
 });
 
-// Card 601: a turn can end without a reply. A teammate agent's tagged
+// A turn can end without a reply. A teammate agent's tagged
 // report and a person's untagged follow-up in a thread a `thread`-rule agent
 // holds are reply-optional; a direct mention and a DM still owe an answer.
 
-test('an untagged follow-up in a thread the agent holds may get no reply: nothing is posted for it, while a tag and a DM still owe one (card 601)', async () => {
+test('an untagged follow-up in a thread the agent holds may get no reply: nothing is posted for it, while a tag and a DM still owe one', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   let ended = 0;
@@ -17395,7 +19137,7 @@ test('an untagged follow-up in a thread the agent holds may get no reply: nothin
   assert.equal(said.filter((text) => text === '(no reply)').length, 2, said.join(' | '));
 });
 
-test('a teammate agent tagging this one is reply-optional: a report needs no answer, a question gets one (card 601)', async () => {
+test('a teammate agent tagging this one is reply-optional: a report needs no answer, a question gets one', async () => {
   const { socketAva, webAva, gateway, adapter } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
   const dispatch = gateway.dispatch.bind(gateway);
   gateway.dispatch = async (input) => {
@@ -17416,7 +19158,7 @@ test('a teammate agent tagging this one is reply-optional: a report needs no ans
   assert.ok(answered.includes('CI is green.'), answered.join(' | '));
 });
 
-test('a reply-optional turn that fails still says so, unlike a turn nobody asked for (card 601)', async () => {
+test('a reply-optional turn that fails still says so, unlike a turn nobody asked for', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const gateway = createStubGateway(() => {
@@ -17439,7 +19181,7 @@ test('a reply-optional turn that fails still says so, unlike a turn nobody asked
   assert.match(said, /provider exploded/);
 });
 
-test('an addressed turn that answers with only the no-reply word has it posted, and logged (card 601)', async () => {
+test('an addressed turn that answers with only the no-reply word has it posted, and logged', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const logs: string[] = [];
@@ -17460,7 +19202,7 @@ test('an addressed turn that answers with only the no-reply word has it posted, 
   assert.equal(logs.filter((line) => /answered NO_REPLY on a turn that owes an answer/.test(line)).length, 1, logs.join('\n'));
 });
 
-test('on final replies, a reply-optional turn that says nothing posts nothing and takes its loading status down (card 601)', async () => {
+test('on final replies, a reply-optional turn that says nothing posts nothing and takes its loading status down', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const statuses = recordStatuses(web);
@@ -17484,7 +19226,7 @@ test('on final replies, a reply-optional turn that says nothing posts nothing an
   assert.equal(statuses.at(-1)?.status, '');
 });
 
-test('a reply-optional turn that works through tools and then says nothing posts nothing (cards 601, 1009)', async () => {
+test('a reply-optional turn that works through tools and then says nothing posts nothing', async () => {
   const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
     await runTool(gateway, sessionId, 'c1');
     await runTool(gateway, sessionId, 'c2');
@@ -17497,14 +19239,14 @@ test('a reply-optional turn that works through tools and then says nothing posts
   await adapter.stop();
 
   assert.deepEqual(gateway.replyOptional, ['Dylan: deployed, all green']);
-  // No progress message opened to take down (card 1009), and nothing
+  // No progress message opened to take down, and nothing
   // says `(no reply)`.
   assert.deepEqual(web.posts, []);
   assert.deepEqual(web.updates, []);
   assert.deepEqual(web.deletes, []);
 });
 
-test('a reply-optional turn that ends empty after words written before its last tool posts those words as its reply (cards 601, 1009)', async () => {
+test('a reply-optional turn that ends empty after words written before its last tool posts those words as its reply', async () => {
   const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
     await runTool(gateway, sessionId, 'c1');
     await say(gateway, sessionId, 'The deploy log shows one retried step.');
@@ -17523,4 +19265,311 @@ test('a reply-optional turn that ends empty after words written before its last 
   assert.deepEqual(web.posts.map((post) => post.text), ['The deploy log shows one retried step.']);
   assert.deepEqual(web.deletes, []);
   assert.equal([...web.posts, ...web.updates].some((entry) => entry.text === '(no reply)'), false);
+});
+
+/** A session whose latest turn was a reply-optional one's silence, with a reaction. */
+const sessionWithReaction = (id: string, reaction: Message['reaction']): Session => {
+  const session = sessionWithReply(id, '');
+  session.messages = [{ id: 'm1', role: 'assistant', content: '', createdAt: session.createdAt, ...(reaction !== undefined ? { reaction } : {}) }];
+  return session;
+};
+
+/** Slack's answer to a call the token has no scope for, as @slack/web-api throws it. */
+const slackError = (code: string): Error => Object.assign(new Error(`An API error occurred: ${code}`), { data: { ok: false, error: code } });
+
+test('a reply-optional turn that stays silent with a reaction puts it on the message, and posts nothing', async () => {
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReaction(sessionId, 'thumbsup'));
+  gateway.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:570.0', '2026-01-01T00:00:00.000Z']]));
+  const { socket, web, adapter } = quietAdapter();
+  await adapter.start(gateway);
+  await socket.deliver('message', channelMessage({ text: 'thanks, that works', ts: '570.1', thread: '570.0' }));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.replyOptional, ['Dylan: thanks, that works']);
+  // Slack's name for the thumbs up, on the message the turn was on.
+  assert.deepEqual(web.reactions_added, [{ channel: 'C1', timestamp: '570.1', name: '+1' }]);
+  assert.deepEqual(web.posts, []);
+  assert.deepEqual(web.updates, []);
+});
+
+test('each silent reaction maps to its Slack name', async () => {
+  const names: string[] = [];
+  for (const [index, reaction] of (['laughing', 'heart', 'tada'] as const).entries()) {
+    const thread = `${580 + index}.0`;
+    const gateway = createStubGateway(({ sessionId }) => sessionWithReaction(sessionId, reaction));
+    gateway.sessionRouting = routingOver(new Map([[`slack:ava:T1:C1:${thread}`, '2026-01-01T00:00:00.000Z']]));
+    const { socket, web, adapter } = quietAdapter();
+    await adapter.start(gateway);
+    await socket.deliver('message', channelMessage({ text: 'ha, nice', ts: `${580 + index}.1`, thread }));
+    await adapter.stop();
+    names.push(...web.reactions_added.map((added) => added.name));
+  }
+  assert.deepEqual(names, ['laughing', 'heart', 'tada']);
+});
+
+test('a reaction is only left where nothing was said: an answer, a turn that owes one, or plain silence get none', async () => {
+  // A reply-optional turn that answered: its words, no reaction.
+  const answered = createStubGateway(({ sessionId }) => {
+    const session = sessionWithReply(sessionId, 'Glad it works.');
+    session.messages[0] = { ...session.messages[0]!, reaction: 'tada' };
+    return session;
+  });
+  answered.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:590.0', '2026-01-01T00:00:00.000Z']]));
+  const first = quietAdapter();
+  await first.adapter.start(answered);
+  await first.socket.deliver('message', channelMessage({ text: 'thanks!', ts: '590.1', thread: '590.0' }));
+  await first.adapter.stop();
+  assert.deepEqual(first.web.reactions_added, []);
+  assert.ok(first.web.posts.some((post) => post.text === 'Glad it works.'));
+
+  // A tagged message owes an answer, whatever the session says.
+  const tagged = createStubGateway(({ sessionId }) => sessionWithReaction(sessionId, 'tada'));
+  const second = quietAdapter();
+  await second.adapter.start(tagged);
+  await second.socket.deliver('app_mention', mention('<@B-AVA> thanks', { ts: '591.1' }));
+  await second.adapter.stop();
+  assert.deepEqual(second.web.reactions_added, []);
+
+  // Silence that named no reaction.
+  const plain = createStubGateway(({ sessionId }) => sessionWithReaction(sessionId, undefined));
+  plain.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:592.0', '2026-01-01T00:00:00.000Z']]));
+  const third = quietAdapter();
+  await third.adapter.start(plain);
+  await third.socket.deliver('message', channelMessage({ text: 'thanks!', ts: '592.1', thread: '592.0' }));
+  await third.adapter.stop();
+  assert.deepEqual(third.web.reactions_added, []);
+  assert.deepEqual(third.web.posts, []);
+});
+
+test('a silent reply-optional turn whose tool posted a card has spoken, so it leaves no reaction', async () => {
+  const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+    await gateway.bus.emit({
+      type: 'tool.completed',
+      sessionId,
+      result: { callId: 'c1', toolName: 'chat.card', ok: true, trust: 'agent', output: { post: { text: 'Open PRs: 13' } } },
+    });
+    return sessionWithReaction(sessionId, 'tada');
+  });
+  gateway.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:593.0', '2026-01-01T00:00:00.000Z']]));
+  const { socket, web, adapter } = quietAdapter();
+  await adapter.start(gateway);
+  await socket.deliver('message', channelMessage({ text: 'thanks!', ts: '593.1', thread: '593.0' }));
+  await adapter.stop();
+
+  assert.ok(web.posts.some((post) => post.text === 'Open PRs: 13'), 'the card went out');
+  assert.deepEqual(web.reactions_added, []);
+});
+
+test('an app without reactions:write stays silent and says so once, not on every turn', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.reactionFails = slackError('missing_scope');
+  const warnings: string[] = [];
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReaction(sessionId, 'heart'));
+  gateway.sessionRouting = routingOver(new Map([
+    ['slack:ava:T1:C1:600.0', '2026-01-01T00:00:00.000Z'],
+    ['slack:ava:T1:C1:601.0', '2026-01-01T00:00:00.000Z'],
+  ]));
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    progressAfterMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', channelMessage({ text: 'thanks!', ts: '600.1', thread: '600.0' }));
+  await socket.deliver('message', channelMessage({ text: 'thanks again!', ts: '601.1', thread: '601.0' }));
+  await adapter.stop();
+
+  assert.equal(gateway.replyOptional.length, 2);
+  assert.deepEqual(web.posts, []);
+  assert.deepEqual(web.updates, []);
+  const scope = warnings.filter((line) => line.includes('reactions:write'));
+  assert.equal(scope.length, 1, warnings.join('\n'));
+  assert.match(scope[0]!, /ava's Slack app can't add reactions/);
+});
+
+test('a reaction Slack already has, or one it refuses for another reason, never fails the turn', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.reactionFails = slackError('already_reacted');
+  const warnings: string[] = [];
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReaction(sessionId, 'tada'));
+  gateway.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:610.0', '2026-01-01T00:00:00.000Z']]));
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    progressAfterMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', channelMessage({ text: 'shipped', ts: '610.1', thread: '610.0' }));
+  web.reactionFails = slackError('message_not_found');
+  await socket.deliver('message', channelMessage({ text: 'shipped again', ts: '610.2', thread: '610.0' }));
+  await adapter.stop();
+
+  assert.deepEqual(web.posts, []);
+  // Already there is what was wanted; a refusal is said, and nothing more.
+  assert.equal(warnings.filter((line) => line.includes('already_reacted')).length, 0, warnings.join('\n'));
+  assert.equal(warnings.filter((line) => line.includes('message_not_found')).length, 1, warnings.join('\n'));
+});
+
+// A teammate added or removed while the daemon runs. The app stays
+// connected; who it admits and who may decide follow the list a reload reads.
+test('a reload gives a connected agent its new principals without reconnecting, and someone removed is refused again', async () => {
+  const listing = (principals: string[]) => [{ ...ava, principals, admit: 'principals' as const }];
+  const setup = reloadingAdapter(listing(['U-DYLAN']), ['ava']);
+  await setup.adapter.start(setup.gateway);
+  const [socket] = setup.socketsFor('xapp-ava');
+
+  await socket!.deliver('app_mention', mention('<@B-AVA> hi', { ts: '100.1', user: 'U-NEW' }));
+  assert.equal(setup.gateway.dispatches.length, 0, 'not listed yet');
+
+  setup.store(listing(['U-DYLAN', 'U-NEW']));
+  await setup.adapter.reload!();
+  assert.equal(setup.socketsFor('xapp-ava').length, 1, 'no second socket');
+  assert.equal(socket!.disconnected, false, 'the app stays connected');
+  assert.ok(setup.logs.includes('slack: ava now admits 2 listed people and has no approvers'), setup.logs.join('\n'));
+  await socket!.deliver('app_mention', mention('<@B-AVA> hi again', { ts: '100.2', user: 'U-NEW' }));
+  assert.deepEqual(setup.gateway.dispatches.map((dispatch) => dispatch.agentId), ['ava']);
+
+  setup.store(listing(['U-DYLAN']));
+  await setup.adapter.reload!();
+  await socket!.deliver('app_mention', mention('<@B-AVA> still there?', { ts: '100.3', user: 'U-NEW' }));
+  assert.equal(setup.gateway.dispatches.length, 1, 'removed, so refused again');
+  await setup.adapter.stop();
+});
+
+test('a reload with the same people logs nothing about them', async () => {
+  const listed = [{ ...ava, principals: ['U-DYLAN'], approvers: ['U-DYLAN'] }];
+  const setup = reloadingAdapter(listed, ['ava']);
+  await setup.adapter.start(setup.gateway);
+  setup.store([{ ...ava, principals: ['U-DYLAN'], approvers: ['U-DYLAN'] }]);
+  await setup.adapter.reload!();
+  assert.equal(setup.logs.filter((line) => line.includes('now admits')).length, 0, setup.logs.join('\n'));
+  await setup.adapter.stop();
+});
+
+const reloadingApprovals = (approvers: string[]) => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  let stored = [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers }];
+  const logs: string[] = [];
+  const adapter = createSlackChannelAdapter({
+    agents: stored,
+    loadAgents: async () => stored,
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    log: (line) => logs.push(line),
+  });
+  return {
+    socket,
+    web,
+    gateway,
+    adapter,
+    logs,
+    async approvers(next: string[]) {
+      stored = [{ ...stored[0]!, approvers: next }];
+      await adapter.reload!();
+    },
+  };
+};
+
+test('an approver removed by a reload can no longer decide a prompt posted while they were one', async () => {
+  const { socket, web, gateway, adapter, approvers } = reloadingApprovals(['U-DYLAN', 'U-BLAIR']);
+  await adapter.start(gateway);
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest());
+
+  await approvers(['U-DYLAN']);
+  await socket.deliver('interactive', click('stratus_deny', 'req-1', 'U-BLAIR', { ts: promptTs(web, 'req-1') }));
+  assert.deepEqual(gateway.resolutions, []);
+  assert.equal(gateway.pendingApprovals.has('req-1'), true);
+  assert.match(web.ephemerals.at(-1)?.text ?? '', /not an approver for/);
+
+  await socket.deliver('interactive', click('stratus_deny', 'req-1', 'U-DYLAN', { ts: promptTs(web, 'req-1') }));
+  assert.deepEqual(gateway.resolutions, [{ requestId: 'req-1', answer: 'deny', actor: 'U-DYLAN', shownInFull: true }]);
+  await adapter.stop();
+});
+
+test('an approver added by a reload is asked from the next prompt on', async () => {
+  const { socket, web, gateway, adapter, approvers } = reloadingApprovals([]);
+  await adapter.start(gateway);
+
+  await approvers(['U-DYLAN']);
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest());
+  assert.ok(promptTs(web, 'req-1') !== 'bot-ts-0', 'the prompt was posted');
+  await socket.deliver('interactive', click('stratus_deny', 'req-1', 'U-DYLAN', { ts: promptTs(web, 'req-1') }));
+  assert.deepEqual(gateway.resolutions, [{ requestId: 'req-1', answer: 'deny', actor: 'U-DYLAN', shownInFull: true }]);
+  await adapter.stop();
+});
+
+test('an approver removed by a reload after opening a credential form cannot submit it', async () => {
+  const { socket, web, gateway, adapter, provided, pending, ask, approvers } = credentialAdapter(['U-DYLAN', 'U-BLAIR']);
+  await adapter.start(gateway);
+  pending.add('cred-1');
+  await ask();
+  await socket.deliver('interactive', credentialClick('cred-1', 'U-BLAIR', promptTs(web, 'cred-1')));
+  assert.equal(web.views_opened.at(-1)?.view.private_metadata, 'cred-1', 'the form opened while they were an approver');
+
+  await approvers(['U-DYLAN']);
+  const acks: unknown[] = [];
+  await socket.deliver('interactive', credentialSubmission('cred-1', 'U-BLAIR', 'ghp-1'), async (response?: unknown) => {
+    acks.push(response);
+  });
+  assert.deepEqual(provided, []);
+  assert.match(JSON.stringify(acks), /not an approver for Ava/);
+  const opened = web.views_opened.length;
+  await socket.deliver('interactive', credentialClick('cred-1', 'U-BLAIR', promptTs(web, 'cred-1')));
+  assert.equal(web.views_opened.length, opened, 'no new form for someone removed');
+  assert.equal(pending.has('cred-1'), true);
+  await adapter.stop();
+});
+
+test('a socket kept on its old app because it won\'t close still takes the new people lists (Codex P1 4546191621)', async () => {
+  const listing = (tokens: { appToken: string; botToken: string }, principals: string[]) => [
+    { agentId: 'bea', ...tokens, principals, admit: 'principals' as const },
+  ];
+  const setup = reloadingAdapter(listing({ appToken: 'xapp-bea', botToken: 'xoxb-bea' }, ['U-DYLAN', 'U-GONE']), ['bea']);
+  await setup.adapter.start(setup.gateway);
+  const [oldBea] = setup.socketsFor('xapp-bea');
+  oldBea!.disconnect = async () => {
+    throw new Error('socket is in a bad state');
+  };
+
+  // Rotated and someone removed in the same save: the old socket serves on,
+  // so it is the one that has to stop admitting them.
+  setup.store(listing({ appToken: 'xapp-bea-2', botToken: 'xoxb-bea-2' }, ['U-DYLAN']));
+  await setup.adapter.reload!();
+  assert.equal(setup.socketsFor('xapp-bea-2').length, 0, 'nothing started beside it');
+  await oldBea!.deliver('app_mention', mention('<@B-BEA> hello', { ts: '100.1', user: 'U-GONE' }));
+  assert.equal(setup.gateway.dispatches.length, 0, 'removed, so refused on the old socket too');
+  await oldBea!.deliver('app_mention', mention('<@B-BEA> hello', { ts: '100.2', user: 'U-DYLAN' }));
+  assert.equal(setup.gateway.dispatches.length, 1);
+  oldBea!.disconnect = async () => {
+    oldBea!.disconnected = true;
+  };
+  await setup.adapter.stop();
+});
+
+test('a reload between no principals list and an empty one applies, since the two name senders differently (Codex P2 4546238133)', async () => {
+  // No list: every author keeps their display name. An empty list: every
+  // author is their id. Same admit and approvers either way, so only the
+  // list itself tells them apart.
+  const setup = reloadingAdapter([{ ...ava, admit: 'anyone' }], ['ava']);
+  await setup.adapter.start(setup.gateway);
+  setup.store([{ ...ava, admit: 'anyone', principals: [] }]);
+  await setup.adapter.reload!();
+  assert.equal(setup.logs.filter((line) => line.startsWith('slack: ava now admits')).length, 1, setup.logs.join('\n'));
+  setup.store([{ ...ava, admit: 'anyone' }]);
+  await setup.adapter.reload!();
+  assert.equal(setup.logs.filter((line) => line.startsWith('slack: ava now admits')).length, 2, setup.logs.join('\n'));
+  await setup.adapter.stop();
 });
