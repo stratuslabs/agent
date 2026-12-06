@@ -60,6 +60,64 @@ export const formatEvent = (event: StratusEvent): string | null => {
   }
 };
 
+/** How long one turn took, as the log's completion line carries it. */
+export interface TurnTiming {
+  /** From the turn's first `running` to its end, wall clock. */
+  turnMs: number;
+  /** Tool calls the turn made, denied ones included. */
+  toolCalls: number;
+  /** Time parked on a person (an approval), part of `turnMs`; only when there was some. */
+  waitedMs?: number;
+}
+
+/**
+ * Times each session's turn from the bus, for the log: where an agent's
+ * reply time goes, without a word of what was said. A turn runs from the
+ * session's first `running` to its `session.completed` or `session.failed`;
+ * time parked on an approval is counted apart, since a person, not the
+ * agent, held it. Tool calls rather than model steps are counted, because
+ * a provider that hosts its own loop reports one response per turn.
+ *
+ * `observe` returns the timing on the event that ends a turn, else
+ * undefined. A turn already running when the clock started (a daemon
+ * resuming one after a restart) gets no timing rather than a wrong one.
+ */
+export const createTurnClock = () => {
+  const turns = new Map<string, { startedAt: number; toolCalls: number; waitedMs: number; parkedAt: number | undefined }>();
+  return {
+    observe(event: StratusEvent, now: number): TurnTiming | undefined {
+      const turn = turns.get(event.sessionId);
+      switch (event.type) {
+        case 'session.updated':
+          if (event.status === 'running') {
+            if (!turn) {
+              turns.set(event.sessionId, { startedAt: now, toolCalls: 0, waitedMs: 0, parkedAt: undefined });
+            } else if (turn.parkedAt !== undefined) {
+              turn.waitedMs += now - turn.parkedAt;
+              turn.parkedAt = undefined;
+            }
+          } else if (event.status === 'pending_approval' && turn && turn.parkedAt === undefined) {
+            turn.parkedAt = now;
+          }
+          return undefined;
+        case 'tool.called':
+        case 'tool.denied':
+          if (turn) turn.toolCalls += 1;
+          return undefined;
+        case 'session.completed':
+        case 'session.failed': {
+          if (!turn) return undefined;
+          turns.delete(event.sessionId);
+          const waitedMs = turn.waitedMs + (turn.parkedAt !== undefined ? now - turn.parkedAt : 0);
+          return { turnMs: now - turn.startedAt, toolCalls: turn.toolCalls, ...(waitedMs > 0 ? { waitedMs } : {}) };
+        }
+        default:
+          return undefined;
+      }
+    },
+  };
+};
+
 /**
  * The fields worth keeping per event type. Tool inputs and message text
  * are deliberately excluded: the log is a trace of what happened, not a
