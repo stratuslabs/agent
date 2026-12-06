@@ -33,7 +33,19 @@ import type {
 
 export type StratusEvent =
   | { type: 'session.created'; sessionId: string; agentId: string }
-  | { type: 'session.updated'; sessionId: string; status: SessionStatus }
+  | {
+      type: 'session.updated';
+      sessionId: string;
+      status: SessionStatus;
+      /**
+       * On the `running` that `AgentRunner.continueTurn` announces: a turn
+       * a restarted daemon picked back up, not one that starts here. A
+       * consumer timing turns (the daemon log's) uses it to give such a
+       * turn no timing rather than one measured from the restart. Present
+       * only when true.
+       */
+      resumed?: true;
+    }
   /**
    * A message entered the session without a turn — `AgentRunner.observe`.
    * Its own event rather than a `session.updated`, because a renderer that

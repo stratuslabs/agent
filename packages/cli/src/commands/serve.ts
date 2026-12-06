@@ -57,7 +57,7 @@ import { describePrincipals, describePosture, describeRemoteMode, describeReview
 import { createOperatorCommands } from '../operator-commands.ts';
 import { HomeHeldError, legacyDaemonServing, describeHeldHome, exposedApiWarning } from '../daemon.ts';
 import type { CliStreams, CliEnvironment, DashboardSession } from '../environment.ts';
-import { formatEvent, eventDetail } from '../events.ts';
+import { createTurnClock, formatEvent, eventDetail } from '../events.ts';
 import { writeLine } from '../io.ts';
 import { hostChannelClaimsFor, loadSlackAdapter, type GatewayFactory, loadControlApi, loadEventListener } from '../loaders.ts';
 import { companionsBehindMessage, readCompanions } from '../companions.ts';
@@ -983,6 +983,7 @@ const serveHeldHome = async (
     // restart never re-creates, so an unmapped id falls back to the
     // durable store — which is exactly the case where attribution matters.
     const agentBySession = new Map<string, string>();
+    const turnClock = createTurnClock();
     // EventBus.emit awaits its subscribers, and a streaming provider awaits
     // the delta sink — so anything awaited here lands on the critical path
     // of every streamed token. This handler is deliberately synchronous:
@@ -993,11 +994,15 @@ const serveHeldHome = async (
       if (event.type === 'provider.delta') {
         return;
       }
-      const ts = new Date().toISOString();
+      const at = new Date();
+      const ts = at.toISOString();
       if (event.type === 'session.created') {
         agentBySession.set(event.sessionId, event.agentId);
       }
-      const detail = eventDetail(event);
+      // A turn's end carries how long it took, so `stratus logs` shows
+      // reply times without reading any session.
+      const timing = turnClock.observe(event, at.getTime());
+      const detail = timing ? { ...eventDetail(event), ...timing } : eventDetail(event);
       const base = {
         ts,
         level: 'event' as const,
