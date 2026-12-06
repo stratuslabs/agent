@@ -212,8 +212,8 @@ export const createShareTool = (
     // its place (by a shell command, say) would be followed by the daemon,
     // which no sandbox holds, to the credential store. The copy sits in the
     // host's state for this plugin, which the fs tools refuse and the shell
-    // sandbox keeps out of reach, under the file's own name, since that is the name the
-    // thread shows.
+    // sandbox keeps out of reach, under the file's own name, since that is
+    // the name the thread shows.
     const shared = await sharedDirectory(stateDirectory);
     // One share at a time per directory, so two calls at once cannot both
     // find room for themselves and together pass the limits.
