@@ -1116,7 +1116,7 @@ test('parseCommand reads skill add and skills forms', () => {
   assert.deepEqual(parseCommand(['skill', 'list', '--format', 'json']), { command: 'skills', format: 'json' });
   assert.throws(
     () => parseCommand(['skills', '--format', 'yaml']),
-    /Invalid value for --format: yaml\. Use text or json\./,
+    /Unsupported --format: yaml\. Use text or json\./,
   );
   assert.throws(() => parseCommand(['skills', '--wat']), /Unknown option: --wat/);
   assert.throws(() => parseCommand(['skill', 'add']), /needs a source/);
@@ -18953,7 +18953,7 @@ test('stratus memory list and audit name every fact a merge replaced, and the ev
 });
 
 for (const argv of [
-  ['agents'], ['agent', 'list'], ['doctor'], ['logs'], ['health'], ['events'], ['plugins'],
+  ['agents'], ['agent', 'list'], ['doctor'], ['logs'], ['health'], ['events'], ['plugins'], ['skills'], ['skill', 'list'],
   ['schedules'], ['grants'], ['tasks'], ['tasks', 'cancel', 't_1'], ['memory', 'search', 'query'], ['sessions'], ['run', '--prompt', 'hello'],
 ]) {
   test(`parseCommand lists accepted formats for ${argv.join(' ')}`, () => {

@@ -86,11 +86,7 @@ export const parseSkillsCommand = (command: 'skills' | 'skill', rest: string[]):
       return { command: 'help' };
     }
     if (token === '--format') {
-      const value = readOptionValue(skillsRest, index, '--format');
-      if (value !== 'text' && value !== 'json') {
-        throw new Error(`Invalid value for --format: ${value}. Use text or json.`);
-      }
-      format = value;
+      format = readFormatValue(skillsRest, index, ['text', 'json']);
       index += 1;
       continue;
     }
