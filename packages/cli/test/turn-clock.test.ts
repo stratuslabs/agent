@@ -6,8 +6,12 @@ import type { StratusEvent } from '@stratusagent/core';
 
 import { createTurnClock } from '../src/events.ts';
 
-const updated = (status: 'running' | 'pending_approval' | 'completed' | 'failed', sessionId = 's1'): StratusEvent =>
-  ({ type: 'session.updated', sessionId, status }) as StratusEvent;
+const updated = (status: 'running' | 'pending_approval' | 'completed' | 'failed', sessionId = 's1', resumed = false): StratusEvent =>
+  ({ type: 'session.updated', sessionId, status, ...(resumed ? { resumed: true } : {}) }) as StratusEvent;
+const asked = (requestId: string, sessionId = 's1'): StratusEvent =>
+  ({ type: 'tool.approval-requested', sessionId, requestId, agentId: 'ava', call: { id: requestId, toolName: 'message.send', input: {} }, risk: 'gated' }) as StratusEvent;
+const answered = (requestId: string, sessionId = 's1'): StratusEvent =>
+  ({ type: 'tool.approval-resolved', sessionId, requestId, answer: 'once', reason: 'decided' }) as StratusEvent;
 const called = (toolName: string, sessionId = 's1'): StratusEvent =>
   ({ type: 'tool.called', sessionId, call: { id: `c-${toolName}`, toolName, input: {} } }) as StratusEvent;
 const denied = (toolName: string, sessionId = 's1'): StratusEvent =>
@@ -28,18 +32,32 @@ test('a turn is timed from its first running to its end, with its tool calls, de
   assert.deepEqual(clock.observe(completed(), 21_500), { turnMs: 1_500, toolCalls: 0 });
 });
 
-test('time parked on an approval is counted apart, and a failed turn is timed too', () => {
+test('time waiting on an approval is counted apart, from the request to its answer, and a failed turn is timed too', () => {
   const clock = createTurnClock();
   clock.observe(updated('running'), 0);
   clock.observe(called('message.send'), 1_000);
-  clock.observe(updated('pending_approval'), 1_000);
-  clock.observe(updated('pending_approval'), 5_000);
-  clock.observe(updated('running'), 31_000);
+  clock.observe(asked('r1'), 1_000);
+  // Two calls asked at once: the wait runs until the last is answered.
+  clock.observe(asked('r2'), 2_000);
+  clock.observe(answered('r1'), 20_000);
+  clock.observe(answered('r2'), 31_000);
+  // An answer for a request the turn never asked changes nothing.
+  clock.observe(answered('elsewhere'), 31_500);
   assert.deepEqual(clock.observe(completed(), 33_000), { turnMs: 33_000, toolCalls: 1, waitedMs: 30_000 });
 
   clock.observe(updated('running'), 40_000);
-  clock.observe(updated('pending_approval'), 41_000);
-  assert.deepEqual(clock.observe(failed(), 50_000), { turnMs: 10_000, toolCalls: 0, waitedMs: 9_000 }, 'still parked when it failed');
+  clock.observe(asked('r3'), 41_000);
+  assert.deepEqual(clock.observe(failed(), 50_000), { turnMs: 10_000, toolCalls: 0, waitedMs: 9_000 }, 'still waiting when it failed');
+});
+
+test('a turn a restarted daemon picked back up gets no timing', () => {
+  const clock = createTurnClock();
+  clock.observe(updated('running', 's1', true), 0);
+  clock.observe(called('fs.read'), 500);
+  assert.equal(clock.observe(completed(), 9_000), undefined);
+  // Its session's next turn is timed as usual.
+  clock.observe(updated('running'), 10_000);
+  assert.deepEqual(clock.observe(completed(), 11_000), { turnMs: 1_000, toolCalls: 0 });
 });
 
 test('sessions are timed apart, and a turn the clock never saw start gets no timing', () => {

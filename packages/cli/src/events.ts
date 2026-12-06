@@ -73,36 +73,43 @@ export interface TurnTiming {
 /**
  * Times each session's turn from the bus, for the log: where an agent's
  * reply time goes, without a word of what was said. A turn runs from the
- * session's first `running` to its `session.completed` or `session.failed`;
- * time parked on an approval is counted apart, since a person, not the
+ * session's first `running` to its `session.completed` or `session.failed`.
+ * Time a call spent waiting on a person counts apart, from
+ * `tool.approval-requested` to `tool.approval-resolved` (the status the
+ * runner saves while parked is never announced), since a person, not the
  * agent, held it. Tool calls rather than model steps are counted, because
  * a provider that hosts its own loop reports one response per turn.
  *
  * `observe` returns the timing on the event that ends a turn, else
- * undefined. A turn already running when the clock started (a daemon
- * resuming one after a restart) gets no timing rather than a wrong one.
+ * undefined. A turn a restarted daemon picked back up (`resumed`) gets no
+ * timing rather than one measured from the restart.
  */
 export const createTurnClock = () => {
-  const turns = new Map<string, { startedAt: number; toolCalls: number; waitedMs: number; parkedAt: number | undefined }>();
+  const turns = new Map<string, { startedAt: number; toolCalls: number; waitedMs: number; waiting: Set<string>; parkedAt: number | undefined }>();
   return {
     observe(event: StratusEvent, now: number): TurnTiming | undefined {
       const turn = turns.get(event.sessionId);
       switch (event.type) {
         case 'session.updated':
-          if (event.status === 'running') {
-            if (!turn) {
-              turns.set(event.sessionId, { startedAt: now, toolCalls: 0, waitedMs: 0, parkedAt: undefined });
-            } else if (turn.parkedAt !== undefined) {
-              turn.waitedMs += now - turn.parkedAt;
-              turn.parkedAt = undefined;
-            }
-          } else if (event.status === 'pending_approval' && turn && turn.parkedAt === undefined) {
-            turn.parkedAt = now;
+          if (event.status === 'running' && !turn && event.resumed !== true) {
+            turns.set(event.sessionId, { startedAt: now, toolCalls: 0, waitedMs: 0, waiting: new Set(), parkedAt: undefined });
           }
           return undefined;
         case 'tool.called':
         case 'tool.denied':
           if (turn) turn.toolCalls += 1;
+          return undefined;
+        case 'tool.approval-requested':
+          if (turn) {
+            if (turn.waiting.size === 0) turn.parkedAt = now;
+            turn.waiting.add(event.requestId);
+          }
+          return undefined;
+        case 'tool.approval-resolved':
+          if (turn && turn.waiting.delete(event.requestId) && turn.waiting.size === 0 && turn.parkedAt !== undefined) {
+            turn.waitedMs += now - turn.parkedAt;
+            turn.parkedAt = undefined;
+          }
           return undefined;
         case 'session.completed':
         case 'session.failed': {

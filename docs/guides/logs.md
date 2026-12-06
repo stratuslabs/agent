@@ -106,10 +106,10 @@ the start of the conversation. See
 A turn's `session.completed` (or `session.failed`) also says how long it
 took: `turnMs`, from the session starting to run to its end; `toolCalls`,
 how many tools it called; and `waitedMs`, the part of that spent waiting on
-a person to approve a call, when there was any. So
-`stratus logs | grep session.completed` lists reply times without reading a
-session. A turn the daemon resumed after a restart has no timing, since it
-started in the last daemon's life.
+a person to approve a call (from `tool.approval-requested` to its answer),
+when there was any. So `stratus logs | grep session.completed` lists reply
+times without reading a session. A turn the daemon picked back up after a
+restart has no timing, since it started in the last daemon's life.
 A message that ran out of steps, or kept repeating one failure, and
 answered with its wrap-up is `session.stopped-early`, just before its
 `session.completed`: the reason (`turn-limit` or `repeated-failure`) and
