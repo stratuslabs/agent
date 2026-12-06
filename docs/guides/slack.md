@@ -69,6 +69,10 @@ from anyone else in the thread who may talk to it: the people listed in
 thread it stays quiet; a channel message nobody addressed to it is not its
 business.
 
+A mention on its own, just `@Blair`, is answered too, in a channel, a thread
+or a DM: the agent is told it was tagged with no message, so it can say it's
+there. Another agent tagging it with nothing else is not.
+
 In a thread with more than one agent, an untagged reply goes to **the agent
 the thread belongs to**: the first one to hold it, usually the one you
 mentioned to start it. Mentioning another agent gets you its answer, and
