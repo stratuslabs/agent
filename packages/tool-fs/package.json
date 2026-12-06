@@ -73,6 +73,10 @@
         {
           "name": "fs.move",
           "risk": "gated"
+        },
+        {
+          "name": "fs.share",
+          "risk": "safe"
         }
       ]
     },

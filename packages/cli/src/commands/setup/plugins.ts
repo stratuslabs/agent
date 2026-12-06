@@ -71,7 +71,7 @@ export const createPluginSetup = ({
   }> = {
     '@stratusagent/tool-fs': {
       label: 'Files',
-      grants: 'fs.read, fs.list, fs.search, fs.write, fs.move',
+      grants: 'fs.read, fs.list, fs.search, fs.write, fs.move, fs.share',
       needs: {
         key: 'roots',
         question: 'Which directories may agents read and write? (comma-separated, e.g. ~/notes): ',
