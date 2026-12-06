@@ -158,7 +158,13 @@ the proof.
 A tool's result can carry more for the conversation than its words to the
 model. An ok result whose output is an object may name files, `file:
 string` or `files: string[]` (`filePathsOf` in core), and a channel
-uploads them into the thread. It may also carry a **post**
+uploads them into the thread. The Slack channel uploads a named file only
+when, as it reads it, it is a regular file with no other name: a link put
+in its place, symbolic or hard, is refused and the daemon log says why. No
+sandbox holds the daemon, so a tool that saves a file where the agent's
+shell can also write only ever creates a new one (`flag: 'wx'`), never
+writing through what is at the name, as `browser.screenshot` does. It may
+also carry a **post**
 (`postOf`): a message ready to show, `post: { text, slack?: { blocks } }`.
 `text` is required: it is what a channel with no richer form posts,
 Slack's notification, and Slack's fallback when the blocks can't be shown.
