@@ -57,6 +57,12 @@ import type { SlackAdapterOptions, SlackInboundEvent, SlackSocketEventArgs } fro
 import type { ThreadTracking } from './threads.ts';
 import type { Admitter } from './admission.ts';
 
+/**
+ * What the turn reads for a person's message that is only this agent's tag:
+ * not something they typed, so it says what happened instead.
+ */
+const BARE_TAG_TEXT = '(tagged you with no message)';
+
 /** Slack's name for each reaction a silent turn may leave (`SILENT_REACTIONS`). */
 const SLACK_REACTION_NAMES: Readonly<Record<SilentReaction, string>> = {
   thumbsup: '+1',
@@ -127,6 +133,7 @@ export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 
   withFilesJustAbove: (connection: AgentConnection, event: SlackInboundEvent & { thread_ts: string }, speaker: string, name: string) => Promise<SlackInboundFile[]>;
   roomFor: (connection: AgentConnection, channel: string, channelType: string | undefined) => Promise<JsonObject | undefined>;
   humanizeMentions: (connection: AgentConnection, text: string) => Promise<string>;
+  mentions: (text: string, botUserId: string) => boolean;
   onIntakeChain: <T>(sessionId: string, work: () => Promise<T>) => Promise<T>;
   overhearReply: (speaker: AgentConnection, channel: string, thread: string, reply: string | (() => string), spoken: Pick<Session, 'metadata'> | (() => Promise<Pick<Session, 'metadata'>>), published: Promise<boolean>) => Promise<void>;
   isStopRequest: (text: string, botUserId: string) => boolean;
@@ -160,6 +167,7 @@ export const createInbound = ({
   withFilesJustAbove,
   roomFor,
   humanizeMentions,
+  mentions,
   onIntakeChain,
   overhearReply,
   isStopRequest,
@@ -378,7 +386,17 @@ export const createInbound = ({
       // An image or a document with nothing said is still a question
       // ("what's this?"); a file the turn could not open with nothing said
       // is not one, and gets no reply.
-      if (cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0) {
+      // A person's tag with nothing else, and no file, is one too: it is
+      // how somebody checks the agent is there, and silence reads as down.
+      // The turn gets a stand-in rather than empty text. Not another
+      // agent's empty tag: nothing asked, and answering it would only start
+      // agents tagging each other.
+      const bareTag = cleaned.length === 0 &&
+        files.length === 0 &&
+        !overhear &&
+        admitted.fromAgent === undefined &&
+        mentions(event.text ?? '', connection.botUserId);
+      if (!bareTag && cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0) {
         return undefined;
       }
       // A team agent goes by the name the operator gave it, not a profile
@@ -391,7 +409,8 @@ export const createInbound = ({
         : await authorFor(connection, userId);
       // In shared channels the model should know who is speaking; a DM is
       // unambiguous. A bare image in a channel still says who sent it.
-      const spoken = isDm ? cleaned : (cleaned.length > 0 ? `${author}: ${cleaned}` : `${author}:`);
+      const said = bareTag ? BARE_TAG_TEXT : cleaned;
+      const spoken = isDm ? said : (said.length > 0 ? `${author}: ${said}` : `${author}:`);
       const userMessage = `${spoken}${textAttachmentBlocks(texts)}${savedAttachmentBlocks(saved)}${previewNote(previews)}${attachmentNote(unread, reasons)}`;
       // Who sent this, judged against the operator's list — per message,
       // never remembered from the first one in the thread. A DM proves
