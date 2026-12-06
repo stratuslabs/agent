@@ -13,6 +13,7 @@ tree is where the depth lives.
 | Run the setup menu, sign in, create my first agent | [Setup](./start/setup.md) |
 | Run something *right now*, account or not | [Quickstart](./start/quickstart.md) |
 | Talk to my agents in Slack | [Slack](./guides/slack.md) |
+| Let people call an agent on the phone | [Phone calls](./guides/phone.md) |
 | Give agents files, a shell, the web, a browser | [Tools](./guides/tools.md) |
 | Let an agent search the web, or write a search backend | [Tools](./guides/tools.md#searching-the-web) · [`search`](../packages/search/README.md) |
 | Control which shell commands run unattended | [Shell commands](./guides/shell.md) |
