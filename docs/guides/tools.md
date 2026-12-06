@@ -158,7 +158,7 @@ entries alone.
 
 | Package | Tools | Risk |
 | --- | --- | --- |
-| [`@stratusagent/tool-fs`](../../packages/tool-fs) | `fs.read`, `fs.list`, `fs.search` | `safe` inside the agent's roots |
+| [`@stratusagent/tool-fs`](../../packages/tool-fs) | `fs.read`, `fs.list`, `fs.search`, `fs.share` | `safe` inside the agent's roots |
 | | `fs.write`, `fs.move` | `gated` |
 | [`@stratusagent/tool-shell`](../../packages/tool-shell) | `shell.run` | `gated`, then [judged per command](./shell.md) |
 | [`@stratusagent/tool-web`](../../packages/tool-web) | `web.fetch` | `gated`, then [judged per site](./approvals.md) |
