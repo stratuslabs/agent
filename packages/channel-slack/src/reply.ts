@@ -8,7 +8,7 @@
  * package's one public entry is unchanged.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, open, readFile } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -28,6 +28,7 @@ import { codeRunsOf, toSlackMrkdwn } from './mrkdwn.ts';
 import { neutralizeMentions, sanitizePostBlocks } from './posts.ts';
 import { slackErrorCode } from './slack-errors.ts';
 import { textingParts } from './texts.ts';
+import { openNamedFile, readNamedFile } from './uploads.ts';
 import type {
   SlackReplyMode,
   SlackUploadedFile,
@@ -161,28 +162,25 @@ const PRODUCED_AT_SLACK_MS = 1;
  *
  * The change time, not the modification time, is what is compared: it
  * moves on every write, on a rename into the path, and on `utimes` itself,
- * so neither an older file renamed in nor a backdated one passes. Then the
- * path has to name the same file before and after it is opened — the open
- * handle's file, when it is not a link — and the handle has to be unchanged
- * after the read, so a swap or a write landing between the checks and the
- * read is caught rather than uploaded.
+ * so neither an older file renamed in nor a backdated one passes. The file
+ * is opened under the live upload's rules first (`openNamedFile`: no link,
+ * one name, the handle's file the name's), then the path has to still name
+ * it, unchanged, and the handle has to be unchanged after the read, so a
+ * swap or a write landing between the checks and the read is caught rather
+ * than uploaded.
  */
 const readUnchangedSince = async (filePath: string, producedAt: number): Promise<Buffer> => {
   // Exclusive: a change time at or past it was a change after the record.
   const writtenBefore = producedAt + PRODUCED_AT_SLACK_MS;
   const changed = (): Error =>
     new Error('it was changed after the turn that produced it, so it may hold another file now; it was not uploaded.');
-  const named = await lstat(filePath);
-  if (named.ctimeMs >= writtenBefore) {
-    throw changed();
-  }
-  const handle = await open(filePath, 'r');
+  const { handle, named, opened } = await openNamedFile(filePath);
   try {
-    const opened = await handle.stat();
+    if (named.ctimeMs >= writtenBefore || opened.ctimeMs >= writtenBefore) {
+      throw changed();
+    }
     const stillNamed = await lstat(filePath);
-    const samePath = stillNamed.ino === named.ino && stillNamed.dev === named.dev && stillNamed.ctimeMs === named.ctimeMs;
-    const sameFile = named.isSymbolicLink() || (opened.ino === named.ino && opened.dev === named.dev);
-    if (!samePath || !sameFile || opened.ctimeMs >= writtenBefore) {
+    if (stillNamed.ino !== named.ino || stillNamed.dev !== named.dev || stillNamed.ctimeMs !== named.ctimeMs) {
       throw changed();
     }
     const data = await handle.readFile();
@@ -997,7 +995,7 @@ export class ReplyRenderer {
       // not a path, and a missing file surfaces as this upload's own
       // failure instead of an unhandled stream error.
       .then(async () => {
-        const data = producedAt === undefined ? await readFile(filePath) : await readUnchangedSince(filePath, producedAt);
+        const data = producedAt === undefined ? await readNamedFile(filePath) : await readUnchangedSince(filePath, producedAt);
         // Where the file will sit is Slack's to say — the ts of the
         // message it becomes, in the shares the upload answers with. When
         // the answer carries none, the clock stands in, read BEFORE the

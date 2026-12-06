@@ -57,6 +57,7 @@ import { createInteractions } from './interactions.ts';
 import { createThreadTracking } from './threads.ts';
 import { createAdmitter } from './admission.ts';
 import { createInbound } from './inbound.ts';
+import { readNamedFile } from './uploads.ts';
 import type {
   SlackAdapterOptions,
   SlackAgentConfig,
@@ -1931,8 +1932,9 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       },
       async upload(filePath: string, title?: string): Promise<void> {
         // File DATA, read here, for the same reason the renderer does it:
-        // a missing file is this upload's own failure.
-        const data = await readFile(filePath);
+        // a missing file is this upload's own failure. Under the same
+        // rules too (`readNamedFile`): never a link in the file's place.
+        const data = await readNamedFile(filePath);
         await web.files.uploadV2({
           channel_id: channelId,
           file: data,
