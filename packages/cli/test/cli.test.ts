@@ -18462,6 +18462,11 @@ test('serve --log-format json puts exactly the log file\'s records on stdout, an
     filed.some((record) => record.event === 'session.completed' && record.sessionId === 's-json' && record.agentId === 'ava'),
     `the turn's completion is a record: ${stdout}`,
   );
+  // And it says how long the turn took, so reply times are in the log.
+  const done = filed.find((record) => record.event === 'session.completed' && record.sessionId === 's-json');
+  const timing = done?.detail as { turnMs?: unknown; toolCalls?: unknown } | undefined;
+  assert.ok(typeof timing?.turnMs === 'number' && timing.turnMs >= 0, JSON.stringify(done));
+  assert.equal(timing?.toolCalls, 0);
   assert.ok(filed.some((record) => /stratusd ready/.test(String(record.msg))));
   assert.doesNotMatch(stdout, /hello/, 'the prompt is not in the log');
   assert.doesNotMatch(stdout, /Press Ctrl\+C/);

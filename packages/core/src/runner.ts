@@ -1145,7 +1145,7 @@ export class AgentRunner {
     const stored = await this.store.get(session.id);
     const working = stored ?? session;
 
-    await this.bus.emit({ type: 'session.updated', sessionId: working.id, status: working.status });
+    await this.bus.emit({ type: 'session.updated', sessionId: working.id, status: working.status, resumed: true });
 
     if (answered) {
       return this.completeTurn(working);
