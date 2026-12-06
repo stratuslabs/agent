@@ -8327,9 +8327,9 @@ test('setup enables a plugin and writes the setting it is useless without', asyn
   // has to say so: this is the commonest configuration there is, and
   // claiming "no agent can call it yet" would understate what just happened.
   assert.match(output.stdout, /Stratus \(stratus\) has `tools: \["\*"\]`, which means every registered tool/);
-  // One agent, five tools: the verb follows neither count, because the
+  // One agent, six tools: the verb follows neither count, because the
   // sentence names the agent as the one that calls.
-  assert.match(output.stdout, /So the next time the daemon starts, that agent can call fs\.read, fs\.list, fs\.search, fs\.write, fs\.move\./);
+  assert.match(output.stdout, /So the next time the daemon starts, that agent can call fs\.read, fs\.list, fs\.search, fs\.write, fs\.move, fs\.share\./);
   assert.doesNotMatch(output.stdout, /No agent can call it yet/);
 });
 
