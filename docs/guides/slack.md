@@ -659,6 +659,11 @@ already turns on for approval buttons; no scope is added.
   line per row with each value named by its column. The
   full list of what is converted is in the
   [`@stratusagent/channel-slack` README](../../packages/channel-slack/README.md).
+  Agents are told this as well, in a line at the end of the prompt's
+  "Where you are" section: links, emphasis, lists, quotes, and code show,
+  ordinary Markdown with `[label](url)` links is converted, and headings and
+  tables come out as bold lines and a plain-text grid. So an agent links
+  what it mentions instead of guessing whether Slack can show a link.
 - **Bookmarks** — a `message.read` of a channel's top level also returns the
   channel's bookmarks. It needs the `bookmarks:read` scope, which the
   manifest asks for. An app created before it should have the scope added
