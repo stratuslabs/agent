@@ -293,7 +293,7 @@ to classify something should cost a prompt, not an unattended command. Most
 built-in tools (`demo.echo`, which only an agent on the demo provider is
 given, `memory.remember`, `memory.recall`,
 `memory.forget`, `agent.delegate`, `agent.messageTask`, `credential.request`,
-`schedule.list`, `schedule.cancel`) are `safe`; the built-in exceptions are `schedule.every`,
+`schedule.list`, `schedule.cancel`, `schedule.extend`) are `safe`; the built-in exceptions are `schedule.every`,
 `schedule.at`, `schedule.on` and `message.send`, which are `gated` because
 they act past the end of the turn — see [Schedules](./schedules.md).
 `agent.delegate`, `agent.messageTask` and `credential.request` are `gated`

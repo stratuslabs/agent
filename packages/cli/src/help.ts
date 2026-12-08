@@ -309,7 +309,8 @@ names only, never values (also: channels)`,
   },
   {
     name: 'schedules',
-    text: `List every schedule the fleet has set — cadence, prompt,
+    text: `List every schedule the fleet has set — cadence (and the
+approved one, when its agent slowed it), prompt,
 pre-authorized destination, next firing — straight from the
 daemon's database (--format json). "stratus schedules
 cancel <id>" stops the next firing and revokes the

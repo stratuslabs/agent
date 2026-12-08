@@ -54,8 +54,28 @@ export const SCHEDULE_LIST_TOOL_NAME = 'schedule.list';
 
 export const SCHEDULE_CANCEL_TOOL_NAME = 'schedule.cancel';
 
+export const SCHEDULE_EXTEND_TOOL_NAME = 'schedule.extend';
+
+/** Exactly one of `every` or `cron`, parsed, as `schedule.every` and `schedule.extend` both take them. */
+const recurringCadence = (input: JsonObject): ScheduleCadence => {
+  const every = typeof input.every === 'string' ? input.every.trim() : '';
+  const cron = typeof input.cron === 'string' ? input.cron.trim() : '';
+  if ((every === '') === (cron === '')) {
+    throw new Error('Pass exactly one of "every" (an interval) or "cron" (a cron expression).');
+  }
+  if (every) {
+    const intervalMs = parseInterval(every);
+    if (intervalMs === undefined) {
+      throw new Error(`Not an interval: "${every}". Use a positive integer and one unit — "90s", "30m", "2h", "1d".`);
+    }
+    return { kind: 'every', intervalMs };
+  }
+  parseCronExpression(cron); // Refuse a bad expression here, with its own message.
+  return { kind: 'cron', expression: cron };
+};
+
 /**
- * The five `schedule.*` tools over one handle.
+ * The six `schedule.*` tools over one handle.
  *
  * Risk is split per tool, not per toolset: creating a schedule spends
  * future money unattended and (with a destination) mints a standing
@@ -66,6 +86,9 @@ export const SCHEDULE_CANCEL_TOOL_NAME = 'schedule.cancel';
  * authority — it is the reversal the risk note in the spec names — so both
  * are `safe`: a headless agent that set a bad schedule must be able to
  * undo it without waiting for the human whose absence is the problem.
+ * `schedule.extend` is `safe` for cancel's reason: slowing only drops
+ * firings a person already approved, and leaves the prompt and the
+ * destination grant as they were.
  */
 export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
   const create = async (
@@ -124,20 +147,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
         required: ['prompt'],
       },
       async execute(input: JsonObject, session: Session, context?: ExecutionContext) {
-        const every = typeof input.every === 'string' ? input.every.trim() : '';
-        const cron = typeof input.cron === 'string' ? input.cron.trim() : '';
-        if ((every === '') === (cron === '')) {
-          throw new Error('Pass exactly one of "every" (an interval) or "cron" (a cron expression).');
-        }
-        if (every) {
-          const intervalMs = parseInterval(every);
-          if (intervalMs === undefined) {
-            throw new Error(`Not an interval: "${every}". Use a positive integer and one unit — "90s", "30m", "2h", "1d".`);
-          }
-          return create(session, { kind: 'every', intervalMs }, input, context);
-        }
-        parseCronExpression(cron); // Refuse a bad expression here, with its own message.
-        return create(session, { kind: 'cron', expression: cron }, input, context);
+        return create(session, recurringCadence(input), input, context);
       },
     },
     {
@@ -268,6 +278,37 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
           throw new Error(`No schedule of yours has id ${id}. schedule.list shows what exists.`);
         }
         return { cancelled: true, id };
+      },
+    },
+    {
+      name: SCHEDULE_EXTEND_TOOL_NAME,
+      description: 'Slow one of your own recurring schedules: a longer "every" for an interval schedule, or for a cron schedule a cron that fires only at times it already fires. '
+        + 'Runs without approval, since it only drops firings a person already approved. The prompt and destination stay as they were, and a note is posted where the schedule reports. '
+        + 'To run more often or change anything else, set a new schedule and cancel this one.',
+      risk: 'safe',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'The schedule id, from schedule.list or the creation result.' },
+          every: { type: 'string', description: 'For an interval schedule: a longer interval, like "2h". Exactly one of "every" or "cron".' },
+          cron: { type: 'string', description: 'For a cron schedule: a five-field cron that fires only at times the current one does, like "10 */2 * * *" for "10,40 * * * *". Exactly one of "every" or "cron".' },
+        },
+        required: ['id'],
+      },
+      async execute(input: JsonObject, session: Session) {
+        const id = typeof input.id === 'string' ? input.id.trim() : '';
+        if (!id) {
+          throw new Error('schedule.extend requires a non-empty "id".');
+        }
+        const record = await scheduler.extend(session.agent.id, id, recurringCadence(input));
+        if (!record) {
+          throw new Error(`No schedule of yours has id ${id}. schedule.list shows what exists.`);
+        }
+        // Without its prompt: another session may have written it, at a
+        // lower label, and slowing needs no copy of it. schedule.list shows
+        // it, and marks the call for it.
+        const { prompt: _prompt, ...schedule } = describeSchedule(record);
+        return { extended: true, schedule };
       },
     },
   ];

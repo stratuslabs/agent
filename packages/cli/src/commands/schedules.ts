@@ -167,7 +167,9 @@ export const runSchedules = async (
     const destination = record.destination
       ? `  →  ${canonicalDestination(record.destination)}${record.destination.thread ? ` (thread ${record.destination.thread})` : ''}`
       : '';
-    writeLine(streams.stdout, `${record.id}  [${record.agentId}]  ${describeCadence(record.cadence)}${destination}`);
+    // A schedule its agent slowed shows the cadence a person approved too.
+    const approved = record.approvedCadence ? ` (approved as ${describeCadence(record.approvedCadence)})` : '';
+    writeLine(streams.stdout, `${record.id}  [${record.agentId}]  ${describeCadence(record.cadence)}${approved}${destination}`);
     // An event trigger has no slot by design; only a one-shot
     // without one is spent.
     const next = record.cadence.kind === 'event'
