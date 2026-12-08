@@ -578,8 +578,12 @@ export const createInbound = ({
       // next tool step, or runs it next. Nothing else shows it arrived until
       // then, which can be many minutes, so it gets :eyes: now. Not on a
       // judged message, which nobody addressed to this agent, nor on another
-      // agent's, which nobody is watching for.
-      if (queue.length > 1 && renderer.stoppedBy === undefined && !judged && admitted.fromAgent === undefined) {
+      // agent's, which nobody is watching for. An agent configured with
+      // `busyReaction: false` leaves it off.
+      if (
+        queue.length > 1 && renderer.stoppedBy === undefined && !judged && admitted.fromAgent === undefined
+        && connection.config.busyReaction !== false
+      ) {
         track(addReaction(connection, event.channel, event.ts, BUSY_REACTION, warn));
       }
       // In a DM each message is its own status key. A status under each

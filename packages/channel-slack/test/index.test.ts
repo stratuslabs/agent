@@ -19481,6 +19481,31 @@ test('a DM sent while the agent is busy gets :eyes: too', async () => {
   await adapter.stop();
 });
 
+test('busyReaction false turns the :eyes: off for that agent, and leaves the reaction a silent turn names', async () => {
+  for (const busyReaction of [false, true]) {
+    const { gateway, release } = heldGateway();
+    const { socket, web, adapter } = quietAdapter({ busyReaction });
+    await adapter.start(gateway);
+    const first = socket.deliver('app_mention', mention('<@B-AVA> hold on this', { ts: '640.1' }));
+    await settleQueue();
+    const second = socket.deliver('message', channelMessage({ text: '<@B-AVA> please confirm receipt', ts: '640.2', thread: '640.1' }));
+    await settleQueue();
+    assert.deepEqual(web.reactions_added.map((added) => added.name), busyReaction ? ['eyes'] : [], String(busyReaction));
+    release();
+    await Promise.all([first, second]);
+    await adapter.stop();
+    assert.deepEqual(web.reactions_added.map((added) => added.name), busyReaction ? ['eyes'] : [], String(busyReaction));
+  }
+  // The switch is only for the :eyes:. A silent turn's own reaction still lands.
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReaction(sessionId, 'thumbsup'));
+  gateway.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:650.0', '2026-01-01T00:00:00.000Z']]));
+  const { socket, web, adapter } = quietAdapter({ busyReaction: false });
+  await adapter.start(gateway);
+  await socket.deliver('message', channelMessage({ text: 'thanks, that works', ts: '650.1', thread: '650.0' }));
+  await adapter.stop();
+  assert.deepEqual(web.reactions_added, [{ channel: 'C1', timestamp: '650.1', name: '+1' }]);
+});
+
 test('a busy agent leaves no :eyes: on a message nobody addressed to it, or on another agent\'s', async () => {
   // Judging: an untagged reply in her thread is a turn nobody asked for.
   {

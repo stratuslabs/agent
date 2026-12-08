@@ -70,6 +70,13 @@ export interface SlackAgentConfig {
    */
   linkPreviews?: boolean;
   /**
+   * `false` leaves no :eyes: on a person's message that arrives while this
+   * agent is busy in that conversation. Absent or `true` puts it there, so
+   * the sender can see the message landed. The reaction a silent turn
+   * names is separate and stays.
+   */
+  busyReaction?: boolean;
+  /**
    * Channel ids where a new top-level message from an admitted sender is
    * this agent's to answer without a mention: the channel people come to
    * when they want this agent. A message there that names another agent

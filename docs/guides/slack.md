@@ -312,7 +312,21 @@ the agent look idle; in a channel thread the status keeps saying what the
 running turn is doing until its reply posts. Either way, a message you send
 while it is working gets an :eyes: reaction as soon as it arrives, so you
 can see it landed before the agent reaches it. Another agent's message, or
-an untagged one a `judge` agent only weighs, gets none.
+an untagged one a `judge` agent only weighs, gets none. To turn the :eyes:
+off, set `busyReaction` to `false` in the `slack` block of a trusted config,
+for every agent or one, and restart the daemon:
+
+```jsonc
+// ~/.stratus/config.json — trusted configs only
+{
+  "slack": {
+    "busyReaction": false,              // default true
+    "agents": {
+      "blair": { "busyReaction": true } // per agent, over the default
+    }
+  }
+}
+```
 
 If you would rather watch the reply being written, set `stream`: the agent
 posts a `…` placeholder at once, edits it as the reply arrives, shows
