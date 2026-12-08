@@ -485,7 +485,7 @@ export const FRONT_NOTE =
  * that possible: only `message.send` leaves a firing.
  */
 export const FIRING_NOTE =
-  'This turn is one of your own schedules or event triggers firing, not a person writing to you: its message starts with the instruction saved when it was set up. '
+  'This conversation is one of your own schedules or event triggers firing, not a person writing to you: it began with the instruction saved when that was set up. '
   + 'Your final reply here is not posted anywhere; only message.send reaches anyone. '
   + 'Tool names, arguments, ids and facts written into that instruction can be out of date, so check them against the tools and state you have now before you act on them. '
   + 'When the instruction lets you stay quiet and nothing has changed since its last run, end without posting.';
