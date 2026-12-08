@@ -48,6 +48,7 @@ export interface TurnDispatchDeps {
     onFallback: boolean,
     metadata: JsonObject | undefined,
     subAgent?: boolean,
+    sessionMetadata?: JsonObject,
   ) => AgentRuntimeContext;
   runnerFor: (config: RuntimeConfig, agentId: string, subAgent?: boolean, main?: RuntimeConfig) => AgentRunner;
   withWatchdog: <T>(
@@ -208,7 +209,9 @@ export const createTurnDispatch = ({
     // switched to the agent's own fallback is not on one for a front turn.
     const switchedToFallback = front !== undefined ? false : watched.switchedToFallback;
     const runtimeFor = (turnMetadata: JsonObject | undefined): AgentRuntimeContext => {
-      const context = runtimeContextFor(source, config, switchedToFallback, turnMetadata, subAgent !== undefined);
+      // The session's channel, which is the one the prompt names: a new
+      // session's is the metadata it is about to be created with.
+      const context = runtimeContextFor(source, config, switchedToFallback, turnMetadata, subAgent !== undefined, existing?.metadata ?? metadata);
       if (front === undefined) {
         return context;
       }

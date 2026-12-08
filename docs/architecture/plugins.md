@@ -712,6 +712,15 @@ capability rather than an assumption:
   `OutboundAddress.thread` is optional too: a channel that has threads posts
   under that message id, and `post` resolves with the new message's ref,
   whose `ts` `message.send` hands back to the agent as `id`.
+- `ChannelAdapter.replyFormat` is optional: one or two sentences on how a
+  reply looks in this channel (what renders, any limit on length), which
+  the gateway puts at the end of the "Where you are" section of every turn
+  the adapter carries for an agent. It is the adapter's own fixed text,
+  never anything a message or a person supplied, and at most
+  `CHANNEL_REPLY_FORMAT_MAX` (800) characters: a longer one is ignored, with
+  a warning when the channel starts. A channel without it gets the section
+  it always had. A voice channel's rules (read aloud, keep it short, no
+  links) belong here rather than in front of every message.
 - `ChannelAdapter.readConversation` is optional too: it is what
   `message.read` reads through, and a channel without it cannot be read.
   An adapter that has it decides which conversations are readable at all

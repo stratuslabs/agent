@@ -33,6 +33,7 @@ import {
   type SlackWebLike,
 } from '../src/index.ts';
 import { postToolPost } from '../src/reply.ts';
+import { SLACK_REPLY_FORMAT } from '../src/mrkdwn.ts';
 
 /**
  * The adapter with every agent on the `stream` reply mode, unless a test
@@ -433,6 +434,15 @@ const mention = (text: string, overrides: Partial<import('../src/index.ts').Slac
  * For tests that fill the in-memory records.
  */
 const silentMention = (ts: string, thread_ts: string) => mention('<@B-AVA>', { ts, thread_ts, files: [{ name: 'filler.bin' }] });
+
+test('the adapter tells its agents how replies look in Slack', () => {
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    createSocketClient: () => createFakeSocket(),
+    createWebClient: () => createFakeWeb('B-AVA', 'T1'),
+  });
+  assert.equal(adapter.replyFormat, SLACK_REPLY_FORMAT);
+});
 
 test('a channel mention dispatches with a thread-rooted session key and streams the reply', async () => {
   const socket = createFakeSocket();

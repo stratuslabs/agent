@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { toSlackMrkdwn } from '../src/mrkdwn.ts';
+import { channelReplyFormat } from '@stratusagent/core';
+
+import { SLACK_REPLY_FORMAT, toSlackMrkdwn } from '../src/mrkdwn.ts';
 
 /**
  * Reads code runs out of a reply without asking the module under test.
@@ -867,4 +869,18 @@ test('a bare URL right at the Slack message limit is not wrapped in angle bracke
   // No <...> wrapper since it would push past 4000 chars
   assert.ok(!result.startsWith('<'), 'should not wrap in angle brackets');
   assert.equal(result, url);
+});
+
+test('what the adapter tells agents about Slack replies is what the conversion does', () => {
+  // The line reaches the system prompt of every Slack turn, so each claim
+  // in it is checked against the conversion it describes.
+  assert.equal(channelReplyFormat(SLACK_REPLY_FORMAT), SLACK_REPLY_FORMAT);
+  assert.match(SLACK_REPLY_FORMAT, /links as \[label\]\(url\)/);
+  assert.equal(toSlackMrkdwn('See [the PR](https://github.com/example/repo/pull/1).'), 'See <https://github.com/example/repo/pull/1|the PR>.');
+  assert.match(SLACK_REPLY_FORMAT, /bold, italics/);
+  assert.equal(toSlackMrkdwn('**done** and *soon*'), '*done* and _soon_');
+  assert.match(SLACK_REPLY_FORMAT, /headings show as bold lines/);
+  assert.equal(toSlackMrkdwn('## Status'), '*Status*');
+  assert.match(SLACK_REPLY_FORMAT, /tables as a plain-text grid/);
+  assert.match(toSlackMrkdwn('| Card | State |\n| --- | --- |\n| one | done |'), /^```\n[^|]*Card[^|]*State/);
 });
