@@ -152,6 +152,26 @@ test('every agent is held to grounded claims, whatever its persona', () => {
   assert.match(replies, /stays out of another whose people were not part of it/);
 });
 
+test('agreeing to a change takes evidence, and loosening a human gate names its cost', () => {
+  // A person said in passing that schedules ought to be editable with a
+  // tool, and an agent widened the card to let schedules change their own
+  // prompt and destination without approval, though it had read, minutes
+  // earlier, why changing a schedule goes back to a person. The agent went
+  // along; nothing told it that agreeing needs the same evidence as a claim.
+  const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
+
+  assert.match(replies, /Agreeing needs evidence too: before you agree to change something, check what already does the job and why it was built the way it is\./);
+  assert.match(replies, /If what you find says the change is unneeded or a mistake, say so and show it, even when the person you work for proposed it\./);
+  // Pushback informs the decision; it does not take it over.
+  assert.match(replies, /They still decide, with what you know in front of them\./);
+  assert.match(replies, /A reply that proposes loosening an approval, a permission, or any other point where a person signs off, whether the idea is yours or someone else's, names the existing way to get the same result without loosening it, or says there is none, and what the change would give up\./);
+  // Beside the correction rule it balances, and part of the accuracy rules,
+  // so a custom soul does not lose it.
+  assert.ok(replies.indexOf('Agreeing needs evidence too') > replies.indexOf('check the claim again instead of defending it'));
+  assert.ok(replies.indexOf('Agreeing needs evidence too') < replies.indexOf('When a message refers to work'));
+  assert.ok(replies.indexOf('A reply that proposes loosening') < replies.indexOf('Write in '));
+});
+
 test('work the agent cannot see here is looked for before it is asked about, and moved work leaves a pointer', () => {
   // Work moved to a new channel: the new channel's session started empty
   // and asked the person something the agent's own earlier thread and

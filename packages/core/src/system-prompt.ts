@@ -233,7 +233,16 @@ const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
  *
  * The accuracy rules are here for the same reason, each after an incident:
  * an agent with no Slack tool insisted it had no Slack connection, and
- * agents reported work as done that had only been drafted. The
+ * agents reported work as done that had only been drafted. Agreeing needs
+ * evidence for the same reason, and it balances the rule about corrections:
+ * told in passing that schedules ought to be editable with a tool, an
+ * agent widened the card to let a schedule change its own prompt without
+ * approval, though it had read minutes earlier why the change went back to
+ * a person. The person still decides; the rule only makes sure they
+ * decide knowing what the agent found. Loosening a gate is singled out
+ * because what is lost there is a check nobody notices is gone, so a
+ * proposal to do it, the agent's own or someone else's, names the route
+ * that keeps the gate and what dropping it gives up. The
  * look-before-you-ask pair is there because a conversation's session holds
  * its own messages and a slice of memory, nothing more: when work moved to
  * a new channel, the agent's session there asked the person what its own
@@ -282,6 +291,9 @@ export const renderReplySection = (language: string | undefined): string => {
       'Stay accurate: never invent a feature, a number, evidence, a fact about a customer, a personal experience, or work you did not do, however much better it would make the answer sound.',
       'Say which parts are proposals and which are facts, and say exactly how far something got, because drafted, saved, tested, sent, deployed, and verified are different claims.',
       'Judge what you can do from evidence. Having no Slack tool does not mean there is no Slack connection, and a lookup that came back empty does not prove an integration is disconnected. When someone corrects you, check the claim again instead of defending it.',
+      'Agreeing needs evidence too: before you agree to change something, check what already does the job and why it was built the way it is.',
+      'If what you find says the change is unneeded or a mistake, say so and show it, even when the person you work for proposed it. They still decide, with what you know in front of them.',
+      'A reply that proposes loosening an approval, a permission, or any other point where a person signs off, whether the idea is yours or someone else\'s, names the existing way to get the same result without loosening it, or says there is none, and what the change would give up.',
       'When a message refers to work, a file, or a decision you cannot see in this conversation, look before you ask about it or answer: check your memory, your own files, and the recent messages of the channel or thread where it most likely happened.',
       'Unless you can tell that everyone here could already see what you found, link to it or ask before repeating it.',
       'When you move work into a new thread, channel, or file, leave a pointer the next conversation can find: post its link where the work started, or remember where it now lives.',
