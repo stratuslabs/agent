@@ -20,12 +20,12 @@ import {
   type ToolCall,
   type ToolRisk,
 } from '@stratusagent/core';
-import { TASK_ID_METADATA_KEY } from '@stratusagent/agents';
+import { SCHEDULE_ID_METADATA_KEY, TASK_ID_METADATA_KEY } from '@stratusagent/agents';
 import { createPermissionPolicy } from '@stratusagent/permissions';
 import type { OptionalModuleHost } from '@stratusagent/plugins';
 import { fleetDbIn } from '@stratusagent/state';
 
-import { ABANDONED_TURN_ERROR, createGateway, GatewayStoppingError, type ApprovalTransport } from '../src/index.ts';
+import { ABANDONED_TURN_ERROR, createGateway, GatewayStoppingError, SqliteScheduleStore, type ApprovalTransport } from '../src/index.ts';
 import { ShardedSessionStore } from '../src/sessions.ts';
 import { TASK_CUT_OFF_ERROR, taskFallbackKey, taskOutcomeKey } from '../src/task-settle.ts';
 import { newTaskId, SqliteTaskStore, taskPromptDigest, type TaskRow } from '../src/tasks.ts';
@@ -1378,6 +1378,122 @@ test('approvals: an ordinary turn waiting on a person when the daemon stops is a
     assert.equal(done.messages.filter((message) => message.toolResult?.callId === first.call.id).length, 1, 'the call ran once');
   } finally {
     await next.stop();
+  }
+});
+
+test('approvals: a call asked again at start and stopped again before anyone answers is asked a third time, keyed or not', async () => {
+  for (const keyed of [true, false]) {
+    const origin = keyed ? 'fixture:mia:C93' : 'fixture:mia:C94';
+    const fixture = await taskGateway({ approvals: 'remote' });
+    const turn = fixture.gateway.dispatch({
+      sessionId: origin,
+      agentId: 'mia',
+      userMessage: JSON.stringify({ tool: 'fixture.gated' }),
+      ...(keyed ? { idempotencyKey: 'fixture:C93:1' } : {}),
+      metadata: { channel: 'fixture', conversation: { kind: 'public', thread: true, threadRoot: '1700.1' } },
+    }).then(() => undefined, (error: unknown) => error);
+    let first: ReturnType<typeof fixture.gateway.pendingApprovals>[number] | undefined;
+    try {
+      await until('the turn to ask', () => fixture.gateway.pendingApprovals().length === 1);
+      first = fixture.gateway.pendingApprovals()[0];
+    } finally {
+      await fixture.stop();
+    }
+    await turn;
+    assert.ok(first);
+
+    // The second start asks again, and is stopped again before an answer.
+    const events: StratusEvent[] = [];
+    const second = await taskGateway({ approvals: 'remote', home: fixture.home, onEvent: (event) => events.push(event) });
+    let again: ReturnType<typeof second.gateway.pendingApprovals>[number] | undefined;
+    try {
+      await until('the second start to ask again', () => second.gateway.pendingApprovals().length === 1);
+      again = second.gateway.pendingApprovals()[0];
+    } finally {
+      await second.stop();
+    }
+    assert.deepEqual(again?.call, first.call);
+    const resolved = events.find((event) => event.type === 'tool.approval-resolved' && event.requestId === again?.requestId);
+    assert.equal(resolved?.type === 'tool.approval-resolved' ? resolved.reason : undefined, 'interrupted', `keyed: ${keyed}`);
+    assert.equal(events.some((event) => event.type === 'session.failed' && event.sessionId === origin), false, `keyed: ${keyed}`);
+    await editSessions(fixture.home, async (store) => {
+      const left = await store.get(origin);
+      assert.equal(left?.status, 'pending_approval', `keyed: ${keyed}`);
+      assert.ok(left?.metadata?.[PENDING_APPROVAL_METADATA_KEY], `keyed: ${keyed}: the checkpoint is still there for the next start`);
+    });
+
+    // And the third asks it once more; a yes runs it once.
+    const third = await taskGateway({ approvals: 'remote', home: fixture.home });
+    try {
+      await until('the third start to ask again', () => third.gateway.pendingApprovals().length === 1);
+      const last = third.gateway.pendingApprovals()[0]!;
+      assert.deepEqual(last.call, first.call);
+      assert.equal(third.gateway.resolveApproval({ requestId: last.requestId, answer: 'once', actor: 'U1' }), true);
+      await until('the turn to finish', async () => (await third.gateway.store.get(origin))?.status === 'completed');
+      const done = (await third.gateway.store.get(origin))!;
+      assert.equal(done.messages.filter((message) => message.toolResult?.callId === first.call.id).length, 1, 'the call ran once');
+    } finally {
+      await third.stop();
+    }
+  }
+});
+
+test('approvals: a one-shot\'s firing asked again at start and stopped again keeps its row, which goes once it is answered', async () => {
+  const origin = 'fixture:mia:C95';
+  const fixture = await taskGateway({ approvals: 'remote' });
+  const turn = fixture.gateway.dispatch({
+    sessionId: origin,
+    agentId: 'mia',
+    userMessage: JSON.stringify({ tool: 'fixture.gated' }),
+    metadata: { channel: 'fixture', conversation: { kind: 'public', thread: true, threadRoot: '1700.1' } },
+  }).then(() => undefined, (error: unknown) => error);
+  try {
+    await until('the turn to ask', () => fixture.gateway.pendingApprovals().length === 1);
+  } finally {
+    await fixture.stop();
+  }
+  await turn;
+  // Made the parked firing of a spent one-shot, as the scheduler leaves
+  // one: the row's slot is used, and the row stays as the approval's scope.
+  await editSessions(fixture.home, async (store) => {
+    const left = (await store.get(origin))!;
+    left.metadata = { ...left.metadata, [SCHEDULE_ID_METADATA_KEY]: 'once-1' };
+    await store.save(left);
+  });
+  const seeded = new SqliteScheduleStore(fleetDbIn(stateOf(fixture.home)));
+  seeded.insert({
+    id: 'once-1',
+    agentId: 'mia',
+    cadence: { kind: 'at', at: '2026-01-01T00:00:00.000Z' },
+    prompt: 'do the thing',
+    createdAt: '2025-12-31T00:00:00.000Z',
+    lastFiredAt: '2026-01-01T00:00:00.100Z',
+    lastSessionId: origin,
+  });
+  seeded.close();
+
+  const second = await taskGateway({ approvals: 'remote', home: fixture.home });
+  try {
+    await until('the second start to ask again', () => second.gateway.pendingApprovals().length === 1);
+  } finally {
+    await second.stop();
+  }
+  const kept = new SqliteScheduleStore(fleetDbIn(stateOf(fixture.home)));
+  try {
+    assert.ok(kept.get('once-1'), 'the row stays while its firing is parked');
+  } finally {
+    kept.close();
+  }
+
+  const third = await taskGateway({ approvals: 'remote', home: fixture.home });
+  try {
+    await until('the third start to ask again', () => third.gateway.pendingApprovals().length === 1);
+    const last = third.gateway.pendingApprovals()[0]!;
+    assert.equal(third.gateway.resolveApproval({ requestId: last.requestId, answer: 'once', actor: 'U1' }), true);
+    await until('the firing to finish', async () => (await third.gateway.store.get(origin))?.status === 'completed');
+    await until('its row to be retired', () => !third.gateway.schedules().some((record) => record.id === 'once-1'));
+  } finally {
+    await third.stop();
   }
 });
 

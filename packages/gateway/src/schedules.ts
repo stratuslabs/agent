@@ -1160,7 +1160,7 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
       if (resumeFrom !== undefined) {
         await dropFallback(record.id, sessionId);
       }
-    }).finally(() => {
+    }).finally(async () => {
       activeFirings.delete(sessionId);
       const count = (runningPerAgent.get(record.agentId) ?? 1) - 1;
       if (count > 0) {
@@ -1169,9 +1169,14 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
         runningPerAgent.delete(record.agentId);
       }
       // A spent one-shot's row outlives its firing only as the approval's
-      // scope; once the turn is over, retire it.
+      // scope; once the turn is over, retire it. A firing a stop left
+      // parked on a person is not over: the next start asks again, so the
+      // row stays, as the start sweep keeps it.
       if (record.cadence.kind === 'at') {
-        store.delete(record.id);
+        const status = await sessionStatus(sessionId).catch(() => undefined);
+        if (status !== 'pending_approval') {
+          store.delete(record.id);
+        }
       }
     });
 
