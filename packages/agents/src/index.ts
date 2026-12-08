@@ -58,6 +58,7 @@ export {
   parseInterval,
   parseCronExpression,
   nextFireAfter,
+  planScheduleExtension,
   describeCadence,
   SCHEDULE_ID_METADATA_KEY,
   SCHEDULED_TURN_METADATA_KEY,
@@ -141,6 +142,7 @@ export {
   SCHEDULE_ON_TOOL_NAME,
   SCHEDULE_LIST_TOOL_NAME,
   SCHEDULE_CANCEL_TOOL_NAME,
+  SCHEDULE_EXTEND_TOOL_NAME,
   createScheduleTools,
 } from './tools/schedule.ts';
 

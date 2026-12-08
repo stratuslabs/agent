@@ -18,9 +18,11 @@ import {
 import {
   canonicalDestination,
   DEFAULT_EVENT_MAX_PER_HOUR,
+  describeCadence,
   isWithinQuietHours,
   MESSAGE_SEND_TOOL_NAME,
   nextFireAfter,
+  planScheduleExtension,
   SCHEDULE_ID_METADATA_KEY,
   SCHEDULED_TURN_METADATA_KEY,
   type ScheduleCreateInput,
@@ -354,6 +356,20 @@ const renderUndeliveredNotice = (
   const run = record.cadence.kind === 'event' ? 'event-triggered run' : 'scheduled run';
   return `${record.agentId}'s ${run} didn't report here. A message.send in it failed: ${quoted}`
     + `${/[.!?…]$/.test(quoted) ? '' : '.'} Schedule ${record.id}, session ${sessionId}.`;
+};
+
+/**
+ * The runtime's own line where a schedule reports, when its agent slows it:
+ * slowing needs no approval, so the people who approved the schedule hear
+ * about it where they read its reports.
+ */
+const renderSlowedNotice = (before: ScheduleRecord, after: ScheduleRecord): string => {
+  const approved = after.approvedCadence !== undefined
+    && describeCadence(after.approvedCadence) !== describeCadence(before.cadence)
+    ? ` (approved as ${describeCadence(after.approvedCadence)})`
+    : '';
+  return `${after.agentId} slowed schedule ${after.id} from ${describeCadence(before.cadence)} to ${describeCadence(after.cadence)}${approved}.`
+    + ` Next run: ${after.nextFireAt}.`;
 };
 
 export interface SchedulerLimits {
@@ -838,6 +854,38 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
         expireTriggerFirings(scheduleId);
       }
       return deleted;
+    },
+    async extend(agentId, scheduleId, cadence) {
+      // From the read to the write with no await between, so no tick in
+      // this process claims the row in the gap. The write is conditional on
+      // the slot read, and the new slot is never one that was already due,
+      // so a tick that read the row while it was due finds that slot gone
+      // and fires nothing, instead of writing the old cadence back with its
+      // claim.
+      const current = store.get(scheduleId);
+      if (!current || current.agentId !== agentId) {
+        // Ownership before existence, as for cancel.
+        return undefined;
+      }
+      const next = planScheduleExtension(current, cadence, clock());
+      const slowed: ScheduleRecord = {
+        ...current,
+        cadence,
+        approvedCadence: current.approvedCadence ?? current.cadence,
+        nextFireAt: next.toISOString(),
+      };
+      if (!store.claimSlot(slowed, current.nextFireAt ?? '')) {
+        throw new Error(`Schedule ${scheduleId} fired or was cancelled while it was being slowed. schedule.list shows it as it is now; try again.`);
+      }
+      log(`schedule ${scheduleId} slowed by ${agentId}: ${describeCadence(current.cadence)} -> ${describeCadence(cadence)}, next firing ${slowed.nextFireAt}`);
+      if (slowed.destination !== undefined && options.notify) {
+        try {
+          await options.notify(agentId, slowed.destination, renderSlowedNotice(current, slowed));
+        } catch (error) {
+          warn(`schedule ${scheduleId}: slowed, but its note to ${canonicalDestination(slowed.destination)} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      return slowed;
     },
   };
 

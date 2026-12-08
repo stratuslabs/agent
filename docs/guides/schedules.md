@@ -11,6 +11,11 @@ always-on daemon into agents that act on their own:
   operator-configured source passes the agent's filter, the prompt runs with
   the event appended. See [Events](./events.md#triggers).
 - **`schedule.list` / `schedule.cancel`** — an agent's own audit and undo.
+- **`schedule.extend`** — slow one of the agent's own recurring schedules,
+  with no approval: `{ id, every }` with a longer interval, or
+  `{ id, cron }` with a cron that fires only at times the current one does
+  (`10 */2 * * *` for `10,40 * * * *`). See
+  [Slowing a schedule](#slowing-a-schedule).
 - **`message.send`** — post to a channel or DM outside the current
   conversation:
   `{ destination: { channel: "slack", to: "C0123456789" }, text, thread? }`.
@@ -121,8 +126,10 @@ destination, because that is what is being approved. See
   previous firing is still running or waiting on a person, so each firing
   reads a finished predecessor. With the default per-agent cap of one this
   is what already happens; it matters when the cap is raised.
-- **Schedules are immutable.** Editing is cancel-plus-create, so the
-  approval's scope is exactly the row's lifetime.
+- **Schedules are immutable, except that their agent can slow them.**
+  Editing is cancel-plus-create, so the approval's scope is exactly the
+  row's lifetime. `schedule.extend` only drops firings inside that scope;
+  see [Slowing a schedule](#slowing-a-schedule).
 - **A one-shot's row lives exactly as long as its firing.** The slot is
   spent before the firing starts and the row is retired when the firing
   finishes — including a firing that was parked on a human when the daemon
@@ -168,6 +175,36 @@ once. Set it per agent in `~/.stratus/config.json` (or a file named by
   workspace, so give an agent room only when its loops touch different
   things. A project-local `stratus.config.json` can't set it, and the
   startup log names each agent that has a limit of its own.
+
+## Slowing a schedule
+
+An agent that ran a loop fast for a while, and has run out of work, can wind
+it back without anyone approving a new schedule. `schedule.extend` is `safe`
+for the reason `schedule.cancel` is: it only ever drops firings a person
+already approved, and a headless agent needs it while nobody is there.
+
+- **Slower only.** An interval schedule takes a longer `every`. A cron
+  schedule takes a `cron` whose every firing is one the current cron has:
+  same or fewer minutes and hours, and days inside its days (with both day
+  fields set, a day matches on either, as in cron itself). The same times
+  spelled another way, a cron that never fires, a switch between interval
+  and cron, a one-shot and an event trigger are refused, and so is another
+  agent's schedule. To run more often or change anything else, set a new
+  schedule (approval) and cancel the old one.
+- **The next run.** An interval keeps its phase: the next slot is the last
+  one plus the new interval, never sooner than the slot it had. A cron's
+  next run is its next matching time.
+- **What stays.** The prompt, the destination and its thread, the trust
+  label and who approved it. The row keeps the cadence a person approved as
+  `approvedCadence`, set on the first slowdown and never changed by a later
+  one.
+- **Who hears it.** The daemon posts one line where the schedule reports
+  (`ava slowed schedule <id> from every 30m to every 2h. Next run: …`), and
+  logs it. A schedule that reports nowhere is only logged, and a note that
+  can't be posted is a warning, not a failed call.
+- **Where it shows.** `schedule.list`, `stratus schedules` and the control
+  API's `GET /schedules` show `approvedCadence` next to `cadence`
+  (`every 2h (approved as every 30m)`).
 
 ## The operator's view
 
