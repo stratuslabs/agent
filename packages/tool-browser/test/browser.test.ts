@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,7 +57,8 @@ const fakeDriver = (recorder: Recorder, page?: Partial<PageLike>): BrowserDriver
               },
               async screenshot(options) {
                 // Faithful to Playwright: given a path, it writes the file
-                // there. The tool's job is to have chosen a good one.
+                // there, through a link if one is there. The tool gives
+                // none; it saves the bytes itself.
                 const bytes = Buffer.from('png');
                 if (options.path) {
                   await writeFile(options.path, bytes);
@@ -911,4 +912,54 @@ test('a screenshot is handed to the model as an image, and the result says wheth
 
   const noSink = await tool('browser.screenshot').execute({ url: 'https://example.com/' }, sessionFor('s', 'ava')) as JsonObject;
   assert.equal((noSink.image as JsonObject).shown, false);
+});
+
+test('a screenshot never writes through a link at its name, and lands beside it as a file of its own', async (t) => {
+  // The daemon writes the screenshot, and no sandbox holds the daemon,
+  // into the agent's workspace, where the agent's shell can make links. A
+  // write that followed one would put PNG bytes over whatever it reached:
+  // the credential store, say.
+  const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), 'stratus-shots-'));
+  const elsewhere = await mkdtemp(path.join(os.tmpdir(), 'stratus-victim-'));
+  const victim = path.join(elsewhere, 'credentials.json');
+  await writeFile(victim, 'the credential store');
+  const shots = path.join(workspaceRoot, 'ava', 'screenshots');
+  await mkdir(shots, { recursive: true });
+
+  // Faithful to Playwright, which writes to a path it is given and follows
+  // a link there; one is put at that path first, as a shell could.
+  const recorder = emptyRecorder();
+  const tools = new ToolRegistry();
+  const at = Date.parse('2026-12-06T09:30:00.000Z');
+  const plugin = createBrowserPlugin({ allowedHosts: ['example.com'], workspaceRoot }, {
+    now: () => at,
+    driver: fakeDriver(recorder, {
+      async screenshot(options) {
+        const bytes = Buffer.from('png');
+        if (options.path) {
+          await symlink(victim, options.path);
+          await writeFile(options.path, bytes);
+        }
+        return bytes;
+      },
+    }),
+  });
+  t.after(() => plugin.dispose());
+  await plugin.setup({ bus: { emit: async () => undefined, subscribe: () => () => undefined } as never, tools });
+  const screenshot = tools.get('browser.screenshot') as Tool;
+
+  const first = await screenshot.execute({ url: 'https://example.com/' }, sessionFor('s', 'ava')) as JsonObject;
+  assert.equal(await readFile(victim, 'utf8'), 'the credential store');
+  assert.ok((await lstat(String(first.file))).isFile(), `${String(first.file)} is not a file of its own`);
+  assert.equal(await readFile(String(first.file), 'utf8'), 'png');
+
+  // And a link already at the name it would take: it takes the next one.
+  const planned = path.join(shots, '2026-12-06T09-30-00-000Z.png');
+  await rm(planned, { force: true });
+  await symlink(victim, planned);
+  const second = await screenshot.execute({ url: 'https://example.com/' }, sessionFor('s', 'ava')) as JsonObject;
+  assert.equal(await readFile(victim, 'utf8'), 'the credential store');
+  assert.notEqual(second.file, planned);
+  assert.equal(path.dirname(String(second.file)), shots);
+  assert.ok((await lstat(String(second.file))).isFile());
 });

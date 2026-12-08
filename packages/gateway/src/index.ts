@@ -32,6 +32,8 @@ import {
   SESSION_TRUST_METADATA_KEY,
   latestTurnReply,
   conversationContextFrom,
+  channelReplyFormat,
+  CHANNEL_REPLY_FORMAT_MAX,
   STRATUS_SKILL_ID,
   redactSecrets,
   matchesToolAllowlist,
@@ -1190,15 +1192,35 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     metadata: JsonObject | undefined,
     // A sub-agent has no soul of its own, and its parent's is not its to edit.
     subAgent = false,
+    // The session's own metadata, when the caller has it: its channel is
+    // the one the prompt says the conversation is in. Recovery passes the
+    // session as `metadata` and leaves this out.
+    sessionMetadata?: JsonObject,
   ): AgentRuntimeContext => {
     const conversation = conversationContextFrom(metadata);
+    const replyFormat = replyFormatFor(source.definition.id, (sessionMetadata ?? metadata)?.channel);
     return {
       ...(source.soulPath !== undefined && !subAgent ? { soulPath: source.soulPath, soulReloads: true } : {}),
       workspace: agentWorkspaces.forAgent(source.definition.id),
       ...(config.language !== undefined ? { language: config.language } : {}),
       model: describeServingModel(config, onFallback),
       ...(conversation !== undefined ? { conversation } : {}),
+      ...(replyFormat !== undefined ? { replyFormat } : {}),
     };
+  };
+
+  /**
+   * What the channel a conversation is in says about how replies look
+   * there: the started adapter of that kind that carries this agent, the
+   * same one its replies go out through. Read off the adapter, never off a
+   * turn's metadata, which a caller can write.
+   */
+  const replyFormatFor = (agentId: string, kind: unknown): string | undefined => {
+    if (typeof kind !== 'string') {
+      return undefined;
+    }
+    const { adapter } = channelCarrying(kind, agentId, (candidate) => candidate.replyFormat !== undefined);
+    return channelReplyFormat(adapter?.replyFormat);
   };
 
   // ---- runner pool --------------------------------------------------------
@@ -3228,6 +3250,9 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
           return;
         }
         startedChannels.push(adapter);
+        if (adapter.replyFormat !== undefined && channelReplyFormat(adapter.replyFormat) === undefined) {
+          warn(`channel ${adapter.name}: its replyFormat is ignored, since it is not text of 1 to ${CHANNEL_REPLY_FORMAT_MAX} characters; its agents' prompts say nothing about how replies look there`);
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         if (!adapter.required) {

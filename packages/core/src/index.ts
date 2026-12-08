@@ -1007,6 +1007,8 @@ export {
 
 // The system prompt, in its own module (see the top of system-prompt.ts).
 export {
+  CHANNEL_REPLY_FORMAT_MAX,
+  channelReplyFormat,
   claudeModelBase,
   DEFAULT_LANGUAGE,
   describeEffort,

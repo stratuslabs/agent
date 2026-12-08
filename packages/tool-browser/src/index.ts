@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -348,10 +348,7 @@ const navigate = async (
   return response?.status();
 };
 
-const screenshotPathFor = async (
-  workspace: string | undefined,
-  now: number,
-): Promise<string> => {
+const screenshotDirectoryFor = async (workspace: string | undefined): Promise<string> => {
   if (!workspace) {
     throw new Error(
       'browser.screenshot has nowhere to write. Set workspaceRoot for @stratusagent/tool-browser, '
@@ -363,13 +360,43 @@ const screenshotPathFor = async (
   // reading each other's screenshots.
   const directory = path.join(workspace, 'screenshots');
   await mkdir(directory, { recursive: true });
-  return path.join(directory, `${new Date(now).toISOString().replace(/[:.]/g, '-')}.png`);
+  return directory;
+};
+
+/** How many names one moment's screenshot tries before it gives up. */
+const SCREENSHOT_NAME_ATTEMPTS = 20;
+
+/**
+ * Save `data` as a new file in `directory`, named for `now`, and return
+ * its path. Only ever a new file (`wx`): the daemon writes it, and no
+ * sandbox holds the daemon, while the workspace is the agent's shell's to
+ * put links in. A write through a link at the name would put these bytes
+ * over whatever it reached, so a name already taken, link or file, is
+ * passed over for the next.
+ */
+const saveScreenshot = async (directory: string, now: number, data: Buffer): Promise<string> => {
+  const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+  for (let attempt = 1; attempt <= SCREENSHOT_NAME_ATTEMPTS; attempt += 1) {
+    const target = path.join(directory, attempt === 1 ? `${stamp}.png` : `${stamp}-${attempt}.png`);
+    try {
+      await writeFile(target, data, { flag: 'wx' });
+      return target;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+    }
+  }
+  throw new Error(
+    `browser.screenshot found ${SCREENSHOT_NAME_ATTEMPTS} names for ${stamp} already taken in ${directory}, so the screenshot was not saved. Try again.`,
+  );
 };
 
 const createTools = (
   config: JsonObject,
   runtime: BrowserRuntime,
   workspaces: AgentWorkspaces | undefined,
+  now: () => number,
 ): Tool[] => {
   const goto: Tool = {
     name: 'browser.goto',
@@ -451,22 +478,26 @@ const createTools = (
       if (typeof input.url === 'string' && input.url.length > 0) {
         await navigate(page, input.url, settings.policy, settings.navigationTimeoutMs);
       }
-      const target = await screenshotPathFor(settings.workspace(), Date.now());
-      await page.screenshot({ path: target, fullPage: input.fullPage === true });
+      const directory = await screenshotDirectoryFor(settings.workspace());
+      // Taken as bytes and saved here, never handed a path: Playwright
+      // writes through a link at the path it is given.
+      const data = await page.screenshot({ fullPage: input.fullPage === true });
+      const target = await saveScreenshot(directory, now(), data);
       // Shown, not only saved: an agent asked whether a page looks right
       // has to see it. Said either way, so a screenshot the model was not
       // shown is never answered as if it had been.
       let shown: JsonObject = { shown: false, reason: 'This runtime cannot show images to the model.' };
       if (context?.attachImage) {
         try {
-          // Sized before it is read: a full-page capture of a long page can
-          // run to tens of megabytes, and encoding that only to refuse it
-          // is a memory spike for nothing.
-          const { size } = await stat(target);
-          if (size > IMAGE_ATTACHMENT_MAX_BYTES) {
-            throw new Error(`The screenshot is ${size} bytes, over the ${IMAGE_ATTACHMENT_MAX_BYTES}-byte limit for one image; try without fullPage.`);
+          // From the bytes taken, not the file: by now the name could be a
+          // link to something else. Sized before it is encoded: a
+          // full-page capture of a long page can run to tens of megabytes,
+          // and encoding that only to refuse it is a memory spike for
+          // nothing.
+          if (data.length > IMAGE_ATTACHMENT_MAX_BYTES) {
+            throw new Error(`The screenshot is ${data.length} bytes, over the ${IMAGE_ATTACHMENT_MAX_BYTES}-byte limit for one image; try without fullPage.`);
           }
-          context.attachImage({ mediaType: 'image/png', data: (await readFile(target)).toString('base64'), name: path.basename(target) });
+          context.attachImage({ mediaType: 'image/png', data: data.toString('base64'), name: path.basename(target) });
           shown = { shown: true };
         } catch (error) {
           shown = { shown: false, reason: error instanceof Error ? error.message : String(error) };
@@ -596,6 +627,8 @@ export interface BrowserPluginOptions {
    * `process.env`; tests replace it.
    */
   env?: Readonly<Record<string, string | undefined>>;
+  /** The clock screenshot file names are read from. Tests use it; nothing else should. */
+  now?: () => number;
 }
 
 const CHROMIUM_SANDBOX_ENV = 'STRATUS_BROWSER_CHROMIUM_SANDBOX';
@@ -706,7 +739,7 @@ export const createBrowserPlugin = (
   return {
     name: '@stratusagent/tool-browser',
     setup(context) {
-      for (const tool of createTools(config, runtime, context.workspaces)) {
+      for (const tool of createTools(config, runtime, context.workspaces, options.now ?? Date.now)) {
         context.tools.register(tool);
       }
     },

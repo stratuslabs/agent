@@ -137,3 +137,70 @@ test('an agent whose default model failed is told the fallback is answering, on 
     await gateway.stop();
   }
 });
+
+test('a channel turn is told how replies look there, by the adapter that carries the agent', async () => {
+  // The pager plugin put its reply rules in front of every message. The
+  // adapter now says them once, and only the one carrying this agent on
+  // that kind does: another agent's adapter of the same kind is not this
+  // agent's channel.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-gw-reply-format-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'kai.md'), '---\nname: Kai\nprovider: openai\nmodel: model-a\ntools: []\n---\n\nYou are Kai.\n');
+
+  const captured: CapturedRequest[] = [];
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    captured.push(JSON.parse(String(init?.body)) as CapturedRequest);
+    return openAiText('ok');
+  }) as typeof fetch;
+  const adapter = (name: string, replyFormat?: string) => ({
+    name,
+    ...(replyFormat !== undefined ? { replyFormat } : {}),
+    async start() {},
+    async stop() {},
+  });
+  const warnings: string[] = [];
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  const gateway = createGateway({
+    env,
+    idleTimeoutMs: 0,
+    log: () => {},
+    warn: (line) => warnings.push(line),
+    channels: [
+      adapter('fixture', 'Plain text only,\n  under 200 characters.'),
+      adapter('elsewhere', 'Only for Blair.'),
+      adapter('loud', 'x'.repeat(801)),
+      adapter('quiet'),
+    ],
+    hostChannelClaims: [{ kind: 'elsewhere', agents: ['blair'] }],
+  });
+  await gateway.start();
+  try {
+    const turn = async (sessionId: string, metadata?: Record<string, string>): Promise<string> => {
+      captured.length = 0;
+      await gateway.dispatch({ sessionId, agentId: 'kai', userMessage: 'hi', ...(metadata !== undefined ? { metadata } : {}) });
+      return systemTextOf(captured[0]);
+    };
+
+    const fixture = await turn('kai-fixture', { channel: 'fixture' });
+    assert.match(fixture, /Where you are: this conversation is happening in Fixture\./);
+    assert.match(fixture, /Replies in Fixture: Plain text only, under 200 characters\./);
+    // A later turn that names no channel is still in the session's.
+    assert.match(await turn('kai-fixture'), /Replies in Fixture: Plain text only, under 200 characters\./);
+
+    // No line where the adapter carries other agents, said nothing, or said
+    // something it may not, and none for a session no channel started.
+    for (const [sessionId, channel] of [['kai-elsewhere', 'elsewhere'], ['kai-loud', 'loud'], ['kai-quiet', 'quiet']] as const) {
+      const text = await turn(sessionId, { channel });
+      assert.match(text, /Where you are:/);
+      assert.doesNotMatch(text, /Replies in /);
+    }
+    assert.doesNotMatch(await turn('kai-terminal'), /Replies in |Where you are:/);
+
+    // The one it ignores is said once, at start, so its author can tell.
+    assert.equal(warnings.filter((line) => /loud/.test(line) && /replyFormat/.test(line)).length, 1, warnings.join('\n'));
+    assert.equal(warnings.some((line) => /fixture|elsewhere|quiet/.test(line) && /replyFormat/.test(line)), false, warnings.join('\n'));
+  } finally {
+    await gateway.stop();
+  }
+});

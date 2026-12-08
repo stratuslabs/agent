@@ -245,6 +245,11 @@ asked for a screenshot gets the image posted into it rather than a path nobody
 can open. Base64 in a tool result would be a transcript no human can read and
 a provider bill nobody wanted.
 
+Each screenshot is a new file, named for the moment it was taken
+(`2026-12-06T09-30-00-000Z.png`, then `…-2.png` if that name is taken). It
+never writes over what is already at a name, a link included, so a link put
+in `screenshots/` can't turn the daemon's write into one over another file.
+
 ## Lifecycle
 
 One browser per address policy, started on the first call that needs it.

@@ -258,6 +258,16 @@ export interface AgentRuntimeContext {
    */
   conversation?: ConversationContext;
   /**
+   * How a reply looks in the channel this turn came through, as the
+   * adapter carrying the agent on that kind declares it
+   * (`ChannelAdapter.replyFormat`): one or two sentences rendered after
+   * "Where you are". Taken from the adapter, never from the turn's
+   * metadata, so nothing a message or a caller supplies reaches the prompt
+   * this way. Absent for a turn no channel carried, or a channel that says
+   * nothing.
+   */
+  replyFormat?: string;
+  /**
    * True on a turn that runs as the agent's conversation side (a soul's
    * `front:`): a fast model with a few quick tools, whose job is to answer
    * within seconds and hand anything longer to a background task. The

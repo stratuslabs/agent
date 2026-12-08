@@ -59,11 +59,21 @@ export type ScheduleCadence =
     maxPerHour?: number;
   };
 
-/** One durable schedule, exactly as the human approved it. */
+/**
+ * One durable schedule, exactly as the human approved it, except that its
+ * agent may have slowed it since (`approvedCadence`).
+ */
 export interface ScheduleRecord {
   id: string;
   agentId: string;
   cadence: ScheduleCadence;
+  /**
+   * The cadence a person approved, kept once the agent has slowed the
+   * schedule (`schedule.extend`), so every listing can show both. Absent
+   * on a schedule that runs as it was set. Set on the first slowdown and
+   * never changed by a later one.
+   */
+  approvedCadence?: ScheduleCadence;
   /** The user message each firing dispatches — the payload of the feature. */
   prompt: string;
   /**
@@ -235,23 +245,27 @@ export const parseCronExpression = (expression: string): CronFields => {
 /** How far a cron search looks before concluding the expression never fires. */
 const CRON_SEARCH_DAYS = 366 * 4;
 
+/** Whether a cron fires on a day: its month, day of month (1-31), and weekday (0 is Sunday). */
+const cronDayMatches = (fields: CronFields, month: number, dayOfMonth: number, dayOfWeek: number): boolean => {
+  if (!fields.months.has(month)) {
+    return false;
+  }
+  const domMatch = fields.daysOfMonth.has(dayOfMonth);
+  const dowMatch = fields.daysOfWeek.has(dayOfWeek);
+  if (fields.domRestricted && fields.dowRestricted) {
+    return domMatch || dowMatch;
+  }
+  return fields.domRestricted ? domMatch : fields.dowRestricted ? dowMatch : true;
+};
+
 const nextCronFire = (fields: CronFields, after: Date): Date | undefined => {
   // Strictly after `after`, at minute granularity.
   const start = new Date(after.getTime());
   start.setSeconds(0, 0);
   start.setMinutes(start.getMinutes() + 1);
 
-  const dayMatches = (date: Date): boolean => {
-    if (!fields.months.has(date.getMonth() + 1)) {
-      return false;
-    }
-    const domMatch = fields.daysOfMonth.has(date.getDate());
-    const dowMatch = fields.daysOfWeek.has(date.getDay());
-    if (fields.domRestricted && fields.dowRestricted) {
-      return domMatch || dowMatch;
-    }
-    return fields.domRestricted ? domMatch : fields.dowRestricted ? dowMatch : true;
-  };
+  const dayMatches = (date: Date): boolean =>
+    cronDayMatches(fields, date.getMonth() + 1, date.getDate(), date.getDay());
 
   const hours = [...fields.hours].sort((a, b) => a - b);
   const minutes = [...fields.minutes].sort((a, b) => a - b);
@@ -325,6 +339,90 @@ export const describeCadence = (cadence: ScheduleCadence): string => {
   }
 };
 
+/** The days each month can have, February's leap day included. */
+const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Whether `narrower` fires only at times `wider` also fires. A cron's
+ * firings are its days times its hours times its minutes, so this holds
+ * when each of those is inside the other's. Days are compared over every
+ * month, day of month and weekday a real date can have, because with both
+ * day fields set a day matches on either.
+ */
+const cronFiresOnlyWhen = (narrower: CronFields, wider: CronFields): boolean => {
+  const inside = (a: Set<number>, b: Set<number>): boolean => [...a].every((value) => b.has(value));
+  if (!inside(narrower.minutes, wider.minutes) || !inside(narrower.hours, wider.hours)) {
+    return false;
+  }
+  for (let month = 1; month <= 12; month += 1) {
+    for (let dayOfMonth = 1; dayOfMonth <= DAYS_IN_MONTH[month - 1]!; dayOfMonth += 1) {
+      for (let dayOfWeek = 0; dayOfWeek < 7; dayOfWeek += 1) {
+        if (cronDayMatches(narrower, month, dayOfMonth, dayOfWeek) && !cronDayMatches(wider, month, dayOfMonth, dayOfWeek)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+};
+
+const SLOWER_ONLY = 'schedule.extend only slows a schedule; to change anything else, set a new schedule (that needs approval) and cancel this one.';
+
+/**
+ * The latest slot a row can hold. Past year 9999 an ISO string starts with
+ * `+`, which sorts before every real timestamp, so the due scan would read
+ * the row as due on every tick: a slowdown that ran without stopping.
+ */
+const LATEST_SLOT_MS = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
+/**
+ * The next slot of `record` slowed to `cadence`, or why it can't be.
+ * Slowing only ever drops firings a person already approved: an interval
+ * gets longer, and a cron is swapped for one that fires at some of the
+ * times it already does. A one-shot or an event trigger has no pace to
+ * slow. The new slot is never one that was already due (an interval's moves
+ * past its current slot, a cron's is after `now`), which is what keeps a
+ * tick that read the row while it was due from claiming that slot with the
+ * old cadence.
+ */
+export const planScheduleExtension = (record: ScheduleRecord, cadence: ScheduleCadence, now: Date): Date => {
+  const current = record.cadence;
+  if ((current.kind !== 'every' && current.kind !== 'cron') || record.nextFireAt === undefined) {
+    throw new Error(`Schedule ${record.id} runs ${describeCadence(current)}: only a recurring schedule can be slowed. To stop it, cancel it.`);
+  }
+  if (current.kind === 'every') {
+    if (cadence.kind !== 'every') {
+      throw new Error(`Schedule ${record.id} runs ${describeCadence(current)}: slow it with a longer "every", not a cron. ${SLOWER_ONLY}`);
+    }
+    if (cadence.intervalMs <= current.intervalMs) {
+      throw new Error(`${describeCadence(cadence)} isn't slower than ${describeCadence(current)}. ${SLOWER_ONLY}`);
+    }
+    // The slot it last had plus the new interval: the phase stays, and the
+    // next firing is never sooner than the one already due.
+    const next = new Date(Date.parse(record.nextFireAt) - current.intervalMs + cadence.intervalMs);
+    if (Number.isNaN(next.getTime()) || next.getTime() > LATEST_SLOT_MS) {
+      throw new Error(`${describeCadence(cadence)} is too long to schedule. To stop the schedule, cancel it.`);
+    }
+    return next;
+  }
+  if (cadence.kind !== 'cron') {
+    throw new Error(`Schedule ${record.id} runs ${describeCadence(current)}: slow it with a cron that fires at some of those times, not an interval. ${SLOWER_ONLY}`);
+  }
+  const wider = parseCronExpression(current.expression);
+  const narrower = parseCronExpression(cadence.expression);
+  if (!cronFiresOnlyWhen(narrower, wider)) {
+    throw new Error(`"${cadence.expression}" fires at times "${current.expression}" doesn't, so it isn't only slower. ${SLOWER_ONLY}`);
+  }
+  if (cronFiresOnlyWhen(wider, narrower)) {
+    throw new Error(`"${cadence.expression}" fires at the same times as "${current.expression}", so nothing would change.`);
+  }
+  const next = nextFireAfter(cadence, now);
+  if (next === undefined) {
+    throw new Error(`"${cadence.expression}" never fires. To stop the schedule, cancel it.`);
+  }
+  return next;
+};
+
 /**
  * Metadata a firing's session carries. The schedule id is what the
  * permission carve-out resolves the approved destination from, and
@@ -361,6 +459,12 @@ export interface SchedulerHandle {
   list(agentId: string): Promise<ScheduleRecord[]>;
   /** True when a schedule of this agent's was cancelled; false when nothing matched. */
   cancel(agentId: string, scheduleId: string): Promise<boolean>;
+  /**
+   * Slow one of this agent's recurring schedules to `cadence`
+   * (`planScheduleExtension` says what counts as slower). The row as it is
+   * now, or undefined when no schedule of this agent's has that id.
+   */
+  extend(agentId: string, scheduleId: string, cadence: ScheduleCadence): Promise<ScheduleRecord | undefined>;
 }
 
 export const parseDestinationInput = (raw: unknown): ScheduleDestination | undefined => {
@@ -426,6 +530,7 @@ export const describeSchedule = (record: ScheduleRecord): JsonObject => ({
   id: record.id,
   agentId: record.agentId,
   cadence: describeCadence(record.cadence),
+  ...(record.approvedCadence ? { approvedCadence: describeCadence(record.approvedCadence) } : {}),
   prompt: record.prompt,
   trust: record.trust ?? 'unknown',
   ...(record.destination ? { destination: canonicalDestination(record.destination) } : {}),

@@ -75,6 +75,7 @@ export const KERNEL_TOOL_NAMES = [
   'schedule.on',
   'schedule.list',
   'schedule.cancel',
+  'schedule.extend',
   'message.send',
   'message.say',
   'message.read',
