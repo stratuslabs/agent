@@ -114,7 +114,8 @@ const SLACK_BOT_SCOPES = [
   'mpim:history',
   'mpim:read',
   // The reaction a silent turn may leave on a message that needed no
-  // answer. An app installed without it stays silent, and the daemon log
+  // answer, and the :eyes: on a message that arrives while the agent is
+  // busy. An app installed without it leaves neither, and the daemon log
   // says once that the scope is missing.
   'reactions:write',
   'users:read',

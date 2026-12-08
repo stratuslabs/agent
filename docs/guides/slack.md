@@ -309,7 +309,10 @@ with the result of the tool it was running; one on Codex doesn't take
 messages mid-task yet, and they wait for its next turn. In a DM each message
 shows the status as soon as you send it, so a second message never makes
 the agent look idle; in a channel thread the status keeps saying what the
-running turn is doing until its reply posts.
+running turn is doing until its reply posts. Either way, a message you send
+while it is working gets an :eyes: reaction as soon as it arrives, so you
+can see it landed before the agent reaches it. Another agent's message, or
+an untagged one a `judge` agent only weighs, gets none.
 
 If you would rather watch the reply being written, set `stream`: the agent
 posts a `…` placeholder at once, edits it as the reply arrives, shows
@@ -668,10 +671,12 @@ already turns on for approval buttons; no scope is added.
 - **Reactions** — an agent that stays quiet on a message said to it that
   needs no answer (a thanks, a report) may leave one reaction on it instead:
   :+1:, :laughing:, :heart: or :tada:. Never on a message it only overheard,
-  and never in place of an answer a question or request is owed. It needs the
+  and never in place of an answer a question or request is owed. A message
+  from a person that arrives while the agent is busy gets :eyes: from the
+  daemon, so the sender can see it landed. Both need the
   `reactions:write` scope, which the manifest asks for. An app created before
   it should have the scope added under **OAuth & Permissions** and be
-  reinstalled; until then the agent stays silent, and the daemon log says
+  reinstalled; until then neither reaction appears, and the daemon log says
   once that the scope is missing.
 - **Images in a read** — `message.read` shows the agent the images on the
   messages it reads, at most 5 and 10 MB per read, held to the same limits

@@ -19418,6 +19418,177 @@ test('a reaction Slack already has, or one it refuses for another reason, never 
   assert.equal(warnings.filter((line) => line.includes('message_not_found')).length, 1, warnings.join('\n'));
 });
 
+/** A gateway whose turns on a message containing `hold` wait until released. */
+const heldGateway = (answer: (userMessage: string) => string = () => 'ok') => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const gateway: StubGateway = createStubGateway(async ({ sessionId, userMessage }) => {
+    if (userMessage.includes('hold')) {
+      await gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: 'c1', toolName: 'shell.run', input: {} } });
+      await gate;
+    }
+    return sessionWithReply(sessionId, answer(userMessage));
+  });
+  return { gateway, release };
+};
+
+const settleQueue = async (): Promise<void> => {
+  for (let tick = 0; tick < 50; tick += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+
+test('a person\'s message sent while the agent is busy gets :eyes: right away, and one to an idle agent gets none', async () => {
+  for (const replies of ['final', 'stream', 'texts'] as const) {
+    const { gateway, release } = heldGateway();
+    const { socket, web, adapter } = quietAdapter({ replies });
+    await adapter.start(gateway);
+    const first = socket.deliver('app_mention', mention('<@B-AVA> hold on this', { ts: '620.1' }));
+    await settleQueue();
+    // A follow-up in the thread while the first turn runs: tagged, and untagged.
+    const tagged = socket.deliver('message', channelMessage({ text: '<@B-AVA> please confirm receipt', ts: '620.2', thread: '620.1' }));
+    await settleQueue();
+    const untagged = socket.deliver('message', channelMessage({ text: 'and the logs too', ts: '620.3', thread: '620.1' }));
+    await settleQueue();
+
+    // Before the running turn ends, which is the point.
+    assert.deepEqual(web.reactions_added, [
+      { channel: 'C1', timestamp: '620.2', name: 'eyes' },
+      { channel: 'C1', timestamp: '620.3', name: 'eyes' },
+    ], replies);
+    release();
+    await Promise.all([first, tagged, untagged]);
+    // Sent once the agent is idle again: answered, no reaction.
+    await socket.deliver('message', channelMessage({ text: '<@B-AVA> thanks', ts: '620.4', thread: '620.1' }));
+    await adapter.stop();
+    assert.deepEqual(web.reactions_added.map((added) => added.timestamp), ['620.2', '620.3'], replies);
+  }
+});
+
+test('a DM sent while the agent is busy gets :eyes: too', async () => {
+  const { gateway, release } = heldGateway();
+  const { socket, web, adapter } = quietAdapter();
+  await adapter.start(gateway);
+  const first = socket.deliver('message', mention('hold on this', { type: 'message', ts: '630.1', channel: 'D1', channel_type: 'im' }));
+  await settleQueue();
+  const second = socket.deliver('message', mention('are you there?', { type: 'message', ts: '630.2', channel: 'D1', channel_type: 'im' }));
+  await settleQueue();
+  assert.deepEqual(web.reactions_added, [{ channel: 'D1', timestamp: '630.2', name: 'eyes' }]);
+  release();
+  await Promise.all([first, second]);
+  await adapter.stop();
+});
+
+test('a busy agent leaves no :eyes: on a message nobody addressed to it, or on another agent\'s', async () => {
+  // Judging: an untagged reply in her thread is a turn nobody asked for.
+  {
+    const { gateway, release } = heldGateway(() => '');
+    gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+    gateway.sessionRouting = async (sessionId) => (sessionId === 'slack:ava:T1:C1:640.0' ? { agentId: 'ava', metadata: {} } : undefined);
+    const { socket, web, adapter } = quietAdapter();
+    web.knownConversations.set('C1', { is_member: true });
+    await adapter.start(gateway);
+    const first = socket.deliver('message', channelMessage({ text: '<@B-AVA> hold on this', ts: '640.1', thread: '640.0' }));
+    await settleQueue();
+    const judged = socket.deliver('message', channelMessage({ text: 'kicking off the deploy', ts: '640.2', thread: '640.0' }));
+    await settleQueue();
+    release();
+    await Promise.all([first, judged]);
+    await adapter.stop();
+    assert.equal(gateway.dispatches.length, 2, 'the untagged reply still ran its turn');
+    assert.deepEqual(web.reactions_added, []);
+  }
+  // Another agent tagging her while she works.
+  {
+    const { socketAva, webAva, gateway, adapter } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const dispatch = gateway.dispatch.bind(gateway);
+    gateway.dispatch = async (input) => {
+      if (input.userMessage.includes('hold')) {
+        await gate;
+      }
+      return dispatch(input);
+    };
+    await adapter.start(gateway);
+    const first = socketAva.deliver('app_mention', mention('<@B-AVA> hold on this', { ts: '650.1' }));
+    await settleQueue();
+    const fromAgent = socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA> CI is red', ts: '650.2', thread: '650.1' }));
+    await settleQueue();
+    release();
+    await Promise.all([first, fromAgent]);
+    await adapter.stop();
+    assert.equal(gateway.dispatches.length, 2, 'the agent\'s mention still ran its turn');
+    assert.deepEqual(webAva.reactions_added, []);
+  }
+});
+
+test('a message a stop cancelled during its intake gets no :eyes:, though the stopped turn is still winding down', async () => {
+  // The running turn ignores the stop until released, as one finishing a tool call would.
+  const { gateway, release } = heldGateway();
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  let releaseLookup!: () => void;
+  const lookup = new Promise<void>((resolve) => {
+    releaseLookup = resolve;
+  });
+  const inner = web.users.info.bind(web.users);
+  web.users.info = async (args: { user: string }) => {
+    if (args.user === 'U-OTHER') {
+      await lookup;
+    }
+    return inner(args);
+  };
+  await adapter.start(gateway);
+  const first = socket.deliver('app_mention', mention('<@B-AVA> hold this long job', { ts: '670.1' }));
+  await settleQueue();
+  // Queued behind the turn, still awaiting its sender lookup when the stop lands.
+  const queued = socket.deliver('message', channelMessage({ text: 'and another', ts: '670.2', thread: '670.1', user: 'U-OTHER' }));
+  await new Promise((resolve) => setImmediate(resolve));
+  await socket.deliver('message', channelMessage({ text: 'stop', ts: '670.3', thread: '670.1' }));
+  releaseLookup();
+  await settleQueue();
+  assert.deepEqual(web.reactions_added, []);
+  release();
+  await Promise.all([first, queued]);
+  await adapter.stop();
+});
+
+test('a busy agent without reactions:write still answers, and says once that the scope is missing', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.reactionFails = slackError('missing_scope');
+  const warnings: string[] = [];
+  const { gateway, release } = heldGateway();
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    progressAfterMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(gateway);
+  const first = socket.deliver('app_mention', mention('<@B-AVA> hold on this', { ts: '660.1' }));
+  await settleQueue();
+  const second = socket.deliver('message', channelMessage({ text: '<@B-AVA> still there?', ts: '660.2', thread: '660.1' }));
+  const third = socket.deliver('message', channelMessage({ text: '<@B-AVA> hello?', ts: '660.3', thread: '660.1' }));
+  await settleQueue();
+  release();
+  await Promise.all([first, second, third]);
+  await adapter.stop();
+
+  // Every message still ran its turn; the scope is said once.
+  assert.equal(gateway.dispatches.length, 3);
+  const scope = warnings.filter((line) => line.includes('reactions:write'));
+  assert.equal(scope.length, 1, warnings.join('\n'));
+  assert.match(scope[0]!, /ava's Slack app can't add reactions/);
+  assert.match(scope[0]!, /busy/);
+});
+
 // A teammate added or removed while the daemon runs. The app stays
 // connected; who it admits and who may decide follow the list a reload reads.
 test('a reload gives a connected agent its new principals without reconnecting, and someone removed is refused again', async () => {

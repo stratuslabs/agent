@@ -380,9 +380,10 @@ export interface SlackWebLike {
   };
   /**
    * Puts an emoji reaction on a message: what a reply-optional turn that
-   * stays silent leaves instead of a reply, when it names one.
+   * stays silent leaves instead of a reply, when it names one, and the
+   * :eyes: on a person's message that arrives while the agent is busy.
    * Needs `reactions:write`, which the manifest asks for; an app without
-   * it stays silent and is told once. Optional so an older SDK or fake
+   * it leaves neither and is told once. Optional so an older SDK or fake
    * still runs, without reactions.
    */
   reactions?: {
