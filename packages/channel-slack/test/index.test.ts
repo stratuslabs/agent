@@ -5971,6 +5971,30 @@ test('an expired request retracts its own buttons', async () => {
   await adapter.stop();
 });
 
+test('a request a stop or restart cut short says it will be asked again, not that it was denied', async () => {
+  const { web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest());
+  await gateway.bus.emit({
+    type: 'tool.approval-resolved',
+    sessionId: 'slack:ava:T1:C1:100.1',
+    requestId: 'req-1',
+    answer: 'deny',
+    reason: 'interrupted',
+  });
+
+  const update = web.updates.at(-1);
+  assert.equal(buttonIds(update?.blocks).length, 0);
+  assert.match(update?.text ?? '', /it will ask again when it's back/);
+  assert.doesNotMatch(update?.text ?? '', /denied|Denied|Resolved/);
+
+  await adapter.stop();
+});
+
 test('a request that settles mid-post still has its buttons retracted', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

@@ -419,8 +419,12 @@ warning naming the file.
   checkpointed) cannot be. Those sessions come back marked `failed`, with a
   reason saying stratusd stopped while they were running and to send the
   message again, rather than claiming to still be running forever. This is
-  only for an ungraceful stop: a normal restart denies what is parked and
-  finishes the turns those denials release before it exits. The thread
+  only for an ungraceful stop. A normal stop or restart doesn't answer a
+  parked question for anyone: it takes the buttons down (Slack says it will
+  ask again), leaves the turn parked, and the next start asks again as
+  above. A sub-session's, a background task's or a sub-agent's question,
+  which the next start wouldn't ask again, is still denied at a normal stop,
+  and the turns those denials release finish before it exits. The thread
   hears about it too: a turn that fails with nobody rendering it is
   reported where it was asked, rather than going quiet and reading as an
   agent that never replied.

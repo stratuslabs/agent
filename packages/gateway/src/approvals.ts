@@ -18,6 +18,7 @@ import type {
   EventBus,
   Session,
 } from '@stratusagent/core';
+import { readPendingApproval, RunAbortedError } from '@stratusagent/core';
 import { isDelegatedSession, ROOT_SESSION_ID_METADATA_KEY } from '@stratusagent/agents';
 import type { SchedulerRuntime } from './schedules.ts';
 import type { ShardedSessionStore } from './sessions.ts';
@@ -44,6 +45,20 @@ export type SettleApproval = (
 export interface ParkedCall {
   settle: SettleApproval;
   pending: PendingApproval;
+  /**
+   * The session id its turn runs under here (`hostIdOf`), which is where a
+   * stop finds the turn's controller.
+   */
+  hostSessionId: string;
+  /**
+   * The next start asks this call again when a planned stop cuts its wait
+   * short: a call the runner checkpointed, on an ordinary turn. A
+   * sub-agent's, a background task's and a delegated session's are failed
+   * by the restart sweep instead, and a call a harness asked about has no
+   * checkpoint to ask from, so a stop answers those no, as before, and
+   * their turns carry on.
+   */
+  askedAgain: boolean;
 }
 
 /** A background task's worker waiting on a person, until `release` runs. */
@@ -67,6 +82,10 @@ export interface ApprovalBrokerDeps {
    */
   taskApprovalWait: (sessionId: string) => Promise<TaskApprovalWait | undefined>;
 }
+
+/** A host's planned stop or restart aborted this signal (`RunAbortedError.resumable`). */
+const plannedStop = (signal: AbortSignal | undefined): boolean =>
+  signal?.aborted === true && signal.reason instanceof RunAbortedError && signal.reason.resumable;
 
 export const createApprovalBroker = ({
   warn,
@@ -218,7 +237,7 @@ export const createApprovalBroker = ({
     delegatedFrom: ApprovalDelegationOrigin | undefined,
     taskId?: string,
   ): Promise<ApprovalOutcome> => new Promise<ApprovalOutcome>((resolve) => {
-    // A shutdown denies what is parked once, at the top of stop(). Turns
+    // A shutdown settles what is parked once, at the top of stop(). Turns
     // already running keep going through the drain, though, and one of them
     // can reach a gated tool AFTER that snapshot — finishing a provider
     // call, or moving to the next call in the same response. Parking it
@@ -240,7 +259,10 @@ export const createApprovalBroker = ({
     const requestId = randomUUID();
 
     let timer: NodeJS.Timeout | undefined;
-    const onAbort = (): void => settle('deny', 'cancelled');
+    // A planned stop's abort is no answer: the turn stays parked and the
+    // next start asks again (`ApprovalResolutionReason`).
+    const abortReason = (): ApprovalResolutionReason => plannedStop(request.signal) ? 'interrupted' : 'cancelled';
+    const onAbort = (): void => settle('deny', abortReason());
     /** Closes this request's wait on a person; set once it parks. */
     let releasePersonWait = (): void => {};
 
@@ -320,6 +342,13 @@ export const createApprovalBroker = ({
 
     pendingApprovals.set(requestId, {
       settle,
+      hostSessionId: hostIdOf(request.session),
+      // The runner writes the checkpoint onto this same session object
+      // before it asks, so this reads whether there is one to ask from.
+      askedAgain: readPendingApproval(request.session)?.call.id === request.call.id
+        && taskId === undefined
+        && !isDelegatedSession(request.session)
+        && !isHostSubAgent(request.session),
       pending: {
         requestId,
         sessionId: request.session.id,
@@ -364,7 +393,7 @@ export const createApprovalBroker = ({
     // the request rather than leaving it pending forever.
     if (request.signal) {
       if (request.signal.aborted) {
-        settle('deny', 'cancelled');
+        settle('deny', abortReason());
         return;
       }
       request.signal.addEventListener('abort', onAbort, { once: true });
