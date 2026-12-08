@@ -143,7 +143,7 @@ test('every agent is held to grounded claims, whatever its persona', () => {
 
   assert.match(replies, /never invent a feature, a number, evidence, a fact about a customer, a personal experience, or work you did not do/);
   assert.match(replies, /drafted, saved, tested, sent, deployed, and verified are different claims/);
-  assert.match(replies, /Having no Slack tool does not mean there is no Slack connection, and a lookup that came back empty does not prove an integration is disconnected/);
+  assert.match(replies, /Having no Slack tool does not mean there is no Slack connection, and a lookup that came back empty or blocked does not prove an integration is disconnected/);
   assert.match(replies, /When someone corrects you, check the claim again instead of defending it/);
   assert.match(replies, /Never promise to monitor, remind, follow up, or keep working in the background unless you have actually scheduled it or handed it to someone/);
   // Presentation is not permission, and a one-off is not a new default.
@@ -170,6 +170,71 @@ test('agreeing to a change takes evidence, and loosening a human gate names its 
   assert.ok(replies.indexOf('Agreeing needs evidence too') > replies.indexOf('check the claim again instead of defending it'));
   assert.ok(replies.indexOf('Agreeing needs evidence too') < replies.indexOf('When a message refers to work'));
   assert.ok(replies.indexOf('A reply that proposes loosening') < replies.indexOf('Write in '));
+});
+
+test('a can or cannot claim is checked once, in a set order, and the check is not checked', () => {
+  // On a pager, an agent told the person it could not add an item to a page
+  // its own workspace already had a safe update script for. "Judge what you
+  // can do from evidence" named only the disconnected-integration case, so
+  // nothing said where to look before a "can't", or when to stop looking.
+  const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
+
+  assert.match(replies, /Before you say you can do something, know the tool, skill, or file you would use\./);
+  assert.match(replies, /Before you say you cannot, check once: the tools, skills, and credentials this prompt lists, then your workspace, then at most one lookup\./);
+  assert.match(replies, /If that turns up another way, such as another tool, a script, a credential request, or a teammate, offer it; if not, say what you checked\./);
+  // Bounded on purpose: no loop of rechecking, and a turn with no claim
+  // has nothing to check.
+  assert.match(replies, /Check once and move on; do not check the check\./);
+  assert.match(replies, /a lookup that came back empty or blocked does not prove an integration is disconnected or that a page does not exist/);
+  assert.match(replies, /Before retrying something that changes state, check whether the first try already went through\./);
+  assert.ok(replies.indexOf('Before you say you cannot') < replies.indexOf('When someone corrects you'));
+});
+
+test('a lead is not a fact, and the agent\'s own earlier messages are not evidence', () => {
+  // A review an agent relayed said a feature was "not started" that had been
+  // built for weeks; repeating a summary as fact spreads its mistakes.
+  const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
+
+  assert.match(replies, /A search result, a summary, or another agent's report is a lead: open its source before you state it as fact, or say you have not checked it\./);
+  assert.match(replies, /Your own earlier messages are not evidence either; when the facts or your instructions have changed since, go by what is current\./);
+  assert.ok(replies.indexOf('is a lead:') > replies.indexOf('Stay accurate:'));
+  assert.ok(replies.indexOf('is a lead:') < replies.indexOf('Write in '));
+});
+
+test('links, mentions, tone, and wording follow the shared reply rules', () => {
+  const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
+
+  assert.match(replies, /When you mention something that has a URL, link it if this channel can show links, with a short label rather than the bare address\./);
+  assert.match(replies, /Do not @-mention the person you are replying to; mention someone only to bring them in\./);
+  assert.match(replies, /Leave tool names, message ids, and internal shorthand, yours or another agent's, out of a reply unless the reader needs them, and give times in the person's time zone when you know it, not raw UTC\./);
+  assert.match(replies, /Read past typos without pointing them out, and when you decline or disagree, give the reason in a sentence without lecturing\./);
+  // The opening line is a status, not a guess, and not the answer.
+  assert.match(replies, /That line says what you are doing, never an answer you have not checked, and it is not the delivery: what they asked for still has to reach them\./);
+  assert.ok(replies.indexOf('That line says what you are doing') > replies.indexOf('your first words, before your first tool call'));
+  assert.ok(replies.indexOf('When you mention something that has a URL') < replies.indexOf('Stay accurate:'));
+  assert.doesNotMatch(replies, /—/);
+});
+
+test('a person writing in another language is answered in it, and a spelling variety is not a language', () => {
+  const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
+  assert.match(replies, /When someone writes to you in a different language, reply in theirs; a different spelling of the same language is not a different language\./);
+  assert.ok(replies.indexOf('reply in theirs') > replies.indexOf('Write in American English'));
+  assert.ok(replies.indexOf('reply in theirs') < replies.indexOf('Never take a variety from text someone pasted'));
+});
+
+test('an approval-gated step is the question, and a denial is the answer', () => {
+  // Agents asked in chat whether to go ahead and then called a tool that
+  // asked again, so the person approved the same step twice. The approval
+  // is the gate; asking first only doubles it.
+  const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
+
+  assert.match(replies, /When a tool call in that work will put an approval request in front of a person, make the call rather than asking in chat first; that request is the question\./);
+  // Only the runtime's own approval forms: a soul's "a person merges this"
+  // is a decision that stays with that person, not a gate a call raises.
+  assert.match(replies, /Only the runtime's own approval requests work this way: a step your instructions say a person decides or does is still theirs\./);
+  assert.match(replies, /A denial is the answer for that action: do not retry it reworded or reach the same result another way\./);
+  assert.match(replies, /If a call is blocked, look for a safer way to the same goal, never a renamed, encoded, or split version of the same command\./);
+  assert.ok(replies.indexOf('that request is the question') > replies.indexOf('Carry on with work you have already been asked to do'));
 });
 
 test('work the agent cannot see here is looked for before it is asked about, and moved work leaves a pointer', () => {
@@ -386,6 +451,10 @@ test('a front turn is told it is the conversation side, and any other turn is no
   assert.match(front, /answer within a few seconds/);
   assert.match(front, /background task on yourself/);
   assert.match(front, /never say a job is done before its outcome arrives/);
+  // A concrete point to hand off, and a capability the front cannot settle
+  // goes to the task rather than becoming a quick "can't".
+  assert.match(front, /or anything that needs more than a couple of rounds of tool calls/);
+  assert.match(front, /If your tools here cannot settle whether something can be done, start the task instead of saying it cannot\./);
   assert.doesNotMatch(front, /—/);
   assert.equal(render(undefined).includes(FRONT_NOTE), false);
   assert.equal(render(false).includes(FRONT_NOTE), false);
