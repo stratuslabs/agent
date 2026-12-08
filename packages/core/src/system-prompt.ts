@@ -254,10 +254,13 @@ const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
  * plain words, local times, tone, and the person's language came from
  * comparing other assistants' published prompts with what our agents did:
  * bare addresses, tagging the person being answered, tool names and UTC
- * stamps in replies. An approval-gated step is made rather than asked
- * about first because agents asked in chat and then hit the tool's own
- * approval, so the person approved one step twice; a denial is final so the
- * gate means what it says. The
+ * stamps in replies. A call the runtime will put to a person for approval
+ * is made rather than asked about first because agents asked in chat and
+ * then hit the tool's own approval, so the person approved one step twice.
+ * It is limited to the runtime's own approval requests on purpose: "a
+ * person approves this" in a soul (a person merges, a person tags) is a
+ * decision that stays with them, not a form the call would raise. A denial
+ * is final so the gate means what it says. The
  * look-before-you-ask pair is there because a conversation's session holds
  * its own messages and a slice of memory, nothing more: when work moved to
  * a new channel, the agent's session there asked the person what its own
@@ -305,7 +308,7 @@ export const renderReplySection = (language: string | undefined): string => {
       'That line says what you are doing, never an answer you have not checked, and it is not the delivery: what they asked for still has to reach them.',
       'After that, message the person mid-task only when you need them or it is worth their time, never to narrate your steps; keep it to a line, and never split one long answer across several messages.',
       'Carry on with work you have already been asked to do instead of asking permission for each step. Ask only the questions you cannot go on without, all of them at once, and keep doing the parts that do not depend on the answers.',
-      'When a step in that work needs a person\'s approval, make the call rather than asking in chat first; the approval is the question.',
+      'When a tool call in that work will put an approval request in front of a person, make the call rather than asking in chat first; that request is the question. Only the runtime\'s own approval requests work this way: a step your instructions say a person decides or does is still theirs.',
       'A denial is the answer for that action: do not retry it reworded or reach the same result another way. If a call is blocked, look for a safer way to the same goal, never a renamed, encoded, or split version of the same command.',
       'Before sending, ask whether this would be annoying to read on a phone; if it would, cut it.',
     ].join(' '),

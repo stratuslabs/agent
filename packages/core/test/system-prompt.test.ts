@@ -228,10 +228,13 @@ test('an approval-gated step is the question, and a denial is the answer', () =>
   // is the gate; asking first only doubles it.
   const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
 
-  assert.match(replies, /When a step in that work needs a person's approval, make the call rather than asking in chat first; the approval is the question\./);
+  assert.match(replies, /When a tool call in that work will put an approval request in front of a person, make the call rather than asking in chat first; that request is the question\./);
+  // Only the runtime's own approval forms: a soul's "a person merges this"
+  // is a decision that stays with that person, not a gate a call raises.
+  assert.match(replies, /Only the runtime's own approval requests work this way: a step your instructions say a person decides or does is still theirs\./);
   assert.match(replies, /A denial is the answer for that action: do not retry it reworded or reach the same result another way\./);
   assert.match(replies, /If a call is blocked, look for a safer way to the same goal, never a renamed, encoded, or split version of the same command\./);
-  assert.ok(replies.indexOf('the approval is the question') > replies.indexOf('Carry on with work you have already been asked to do'));
+  assert.ok(replies.indexOf('that request is the question') > replies.indexOf('Carry on with work you have already been asked to do'));
 });
 
 test('work the agent cannot see here is looked for before it is asked about, and moved work leaves a pointer', () => {

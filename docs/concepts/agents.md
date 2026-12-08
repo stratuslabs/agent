@@ -143,10 +143,12 @@ working (see [How replies appear](../guides/slack.md#how-replies-appear)). It
 carries on with work it was already asked to do instead of asking
 permission for each step, and asks only the questions it cannot go on
 without, all at once, while it keeps doing what does not depend on them.
-When a step needs a person's approval, it makes the call instead of asking
-in chat first, since the approval is the question; a denial is final for
-that action, and a blocked call gets a safer route to the same goal, never
-a reworded copy of the same command.
+When a tool call will put an approval request in front of a person, it
+makes the call instead of asking in chat first, since that request is the
+question. This covers only the runtime's own approval requests: a step its
+instructions say a person decides or does stays with that person. A denial
+is final for that action, and a blocked call gets a safer route to the same
+goal, never a reworded copy of the same command.
 That first line says what it is doing, never an answer it has not checked,
 and it is not the delivery. It links anything that has a URL when the
 channel can show links, does not @-mention the person it is replying to,
