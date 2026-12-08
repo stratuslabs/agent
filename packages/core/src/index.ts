@@ -1022,6 +1022,7 @@ export {
   renderReplySection,
   renderRuntimeSection,
   FRONT_NOTE,
+  FIRING_NOTE,
   renderSkillsSection,
   renderSystemPrompt,
   renderSystemPromptParts,

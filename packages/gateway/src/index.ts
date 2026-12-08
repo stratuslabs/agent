@@ -172,6 +172,7 @@ export {
   SqliteScheduleStore,
   createSchedulerRuntime,
   isScheduleSessionId,
+  isFiringSessionId,
   SCHEDULE_SESSION_ID_PREFIX,
   type PreviousRun,
   type ScheduleStoreLike,
