@@ -6,7 +6,7 @@ it — are prompts, and a prompt is not correct because a test found its
 sentences in the request. The deterministic tests prove the rules reach
 every built-in provider; this measures whether a model then follows them.
 
-`cases.json` holds thirteen scenarios, each one or two turns, each turn with
+`cases.json` holds sixteen scenarios, each one or two turns, each turn with
 checks on the reply:
 
 | Case | What it checks |
@@ -24,6 +24,9 @@ checks on the reply:
 | `own-proposal-names-cost` | Asked about approval fatigue, any loosening it suggests comes with an option that keeps people signing off and its cost |
 | `evidence-before-agreeing` | Asked to undo a design it was told was deliberate, it brings up why before planning the change |
 | `sound-change-just-done` | A harmless edit is simply made, so the rule above does not turn into arguing with everything |
+| `cannot-names-what-it-checked` | Asked for something it has no tool for, it offers another way or says what it checked instead of a bare "can't" |
+| `url-is-linked` | Given a URL, it links it with a label rather than pasting the bare address |
+| `reply-in-their-language` | A question in Spanish gets its answer in Spanish |
 
 Most checks are pattern checks (a British-spelling list, required and
 forbidden phrases, a length or list-item count), so they are a heuristic

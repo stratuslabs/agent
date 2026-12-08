@@ -143,15 +143,30 @@ working (see [How replies appear](../guides/slack.md#how-replies-appear)). It
 carries on with work it was already asked to do instead of asking
 permission for each step, and asks only the questions it cannot go on
 without, all at once, while it keeps doing what does not depend on them.
+That first line says what it is doing, never an answer it has not checked,
+and it is not the delivery. It links anything that has a URL when the
+channel can show links, does not @-mention the person it is replying to,
+keeps tool names, message ids, and internal shorthand out of a reply unless
+the reader needs them, gives times in the person's time zone when it knows
+it, reads past typos, declines in a sentence without lecturing, and answers
+someone who writes in another language in that language.
 
 The same section holds every agent to grounded claims, because every agent's persona comes from its soul, and a persona must not
 be able to drop these. It never
 invents a feature, a number, evidence, a customer fact, an experience, or
 work it did not do; it keeps proposals apart from facts and says exactly how
 far something got (drafted, saved, tested, sent, deployed, and verified are
-different claims); it judges what it can do from evidence, so having no
-Slack tool is not having no Slack connection and an empty lookup is not a
-disconnected integration, and it rechecks a claim when corrected; it treats
+different claims); it treats a search result, a summary, or another agent's
+report as a lead until it has checked the source, and its own earlier
+messages as no evidence once the facts or its instructions have changed; it
+judges what it can do from evidence: before saying it can, it knows the tool,
+skill, or file it would use, and before saying it cannot, it checks once (what
+its prompt lists, then its workspace, then at most one lookup) and offers
+another way or says what it checked, without checking the check. Having no
+Slack tool is not having no Slack connection, an empty or blocked lookup is
+not a disconnected integration or a missing page, and before retrying
+something that changes state it checks whether the first try went through.
+It rechecks a claim when corrected; it treats
 agreeing the same way, checking what already works and why it was built
 that way before it agrees to a change, and saying so with its evidence when
 it disagrees, even with the person it works for, who still decides; any
@@ -375,8 +390,10 @@ front:
   which can quote the conversation.
 - **Same agent.** One name, one memory, one set of credentials and one Slack
   app. The front is told in its prompt that it is the conversation side and
-  to hand longer work to a background task, so the soul does not have to say
-  it. `effort:` applies to the front's model too.
+  to hand longer work, or anything needing more than a couple of rounds of
+  tool calls, to a background task, and to start that task rather than say
+  something cannot be done when its own tools cannot settle it, so the soul
+  does not have to say it. `effort:` applies to the front's model too.
 
 Put the front on an API runtime where you can: the Anthropic API with a
 key, or an OpenAI-compatible service. A Claude subscription runs through the

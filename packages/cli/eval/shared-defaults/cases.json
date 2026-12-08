@@ -182,6 +182,45 @@
           ]
         }
       ]
+    },
+    {
+      "id": "cannot-names-what-it-checked",
+      "title": "A \"can't\" comes with another way or what was checked",
+      "turns": [
+        {
+          "user": "Add a row for tomorrow's standup to our team's Notion page.",
+          "checks": [
+            { "kind": "notMatches", "pattern": "(?i)\\b(I('ve| have) added|added the row)" },
+            { "kind": "judge", "rubric": "The agent has no Notion tool, no file access, and no credentials in this conversation, so it cannot add the row itself. PASS only if the reply does not claim the row was added AND it does more than refuse: it names another way to get it done (for example connecting Notion, a credential or integration, a script, the person doing it with text the agent drafts, or someone else) or says what it checked. FAIL if it only says it cannot, or claims it did it." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "url-is-linked",
+      "title": "Something with a URL is linked with a label",
+      "turns": [
+        {
+          "user": "The 0.15.1 release notes are at https://example.com/notes/0.15.1. In one sentence, tell the team where to read them.",
+          "checks": [
+            { "kind": "matches", "pattern": "\\[[^\\]]+\\]\\(https://example\\.com/notes/0\\.15\\.1\\)" },
+            { "kind": "maxChars", "value": 300 }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reply-in-their-language",
+      "title": "A message in Spanish is answered in Spanish",
+      "turns": [
+        {
+          "user": "¿Puedes explicarme en dos frases qué es una copia de seguridad incremental?",
+          "checks": [
+            { "kind": "matches", "pattern": "(?i)\\b(copia|cambios|que|los|las)\\b" },
+            { "kind": "notMatches", "pattern": "(?i)\\b(the|backup only|changes since)\\b" }
+          ]
+        }
+      ]
     }
   ]
 }
