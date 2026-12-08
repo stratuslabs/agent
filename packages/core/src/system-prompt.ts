@@ -362,10 +362,16 @@ export const renderReplySection = (language: string | undefined): string => {
  * when most reach the turn as a name only. The Slack adapter marks each
  * file as read, shown, or unread with its reason; the section sends the
  * model to that note and nowhere else.
+ *
+ * A channel can add how replies look there (`replyFormat`, from the
+ * adapter that carries the agent; see `AgentRuntimeContext.replyFormat`):
+ * whether links and markdown render, and any limit the surface puts on a
+ * reply. Without it the section is what it always was.
  */
 export const renderChannelSection = (
   session: Pick<Session, 'metadata'>,
   conversation?: ConversationContext,
+  replyFormat?: unknown,
 ): string | undefined => {
   const channel = session.metadata?.channel;
   if (typeof channel !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(channel)) {
@@ -378,10 +384,35 @@ export const renderChannelSection = (
     ? conversationContextFrom({ [CONVERSATION_METADATA_KEY]: conversation as unknown as JsonObject })
     : conversationContextFrom(session.metadata);
   const where = room ? describeRoom(room, name) : `this conversation is happening in ${name}.`;
+  const format = channelReplyFormat(replyFormat);
   return `Where you are: ${where} The people in it are writing to you there and your replies are posted back to them there, `
     + `so you are talking in ${name}, not in a terminal or a local chat, whether or not you have any ${name} tools. `
     + 'Their message says what became of each file they attach: its text follows, the image itself is shown to you, or only its name reached you, with the reason it was not read. '
-    + 'That is everything you have of it, and a file the message does not mention did not reach you, so never guess at a file\'s contents, location, or why it failed beyond what the message says.';
+    + 'That is everything you have of it, and a file the message does not mention did not reach you, so never guess at a file\'s contents, location, or why it failed beyond what the message says.'
+    + (format !== undefined ? ` Replies in ${name}: ${format}` : '');
+};
+
+/**
+ * The longest reply-format line a channel may hand the prompt. Long enough
+ * for a voice channel's rules (what is read aloud, how short, what to leave
+ * out), short enough that it stays a line about the channel rather than a
+ * second persona.
+ */
+export const CHANNEL_REPLY_FORMAT_MAX = 800;
+
+/**
+ * A channel's reply-format line (`ChannelAdapter.replyFormat`) as the
+ * prompt carries it: one paragraph, or undefined when there is nothing
+ * usable. One that is too long is dropped whole rather than cut, since a
+ * rule cut in half can say the opposite of what it meant; the gateway
+ * warns about it when the channel starts.
+ */
+export const channelReplyFormat = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const line = value.replace(/\s+/g, ' ').trim();
+  return line.length > 0 && line.length <= CHANNEL_REPLY_FORMAT_MAX ? line : undefined;
 };
 
 /**
@@ -557,7 +588,7 @@ export const renderSystemPromptParts = (
     { kind: 'replies', text: renderReplySection(request.runtime?.language) },
     { kind: 'persona', text: renderPersonaSection(request.session.agent, { fallback: options.fallbackPersona ?? false }) },
     { kind: 'runtime', text: renderRuntimeSection(request.runtime, request.session.agent) },
-    { kind: 'channel', text: renderChannelSection(request.session, request.runtime?.conversation) },
+    { kind: 'channel', text: renderChannelSection(request.session, request.runtime?.conversation, request.runtime?.replyFormat) },
     { kind: 'memory', text: renderMemorySection(request.memory) },
     { kind: 'skills', text: renderSkillsSection(request.skills) },
   ];

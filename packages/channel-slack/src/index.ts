@@ -44,6 +44,7 @@ import type { Handover } from './handover.ts';
 import type { PendingApprovalPost, PendingCredentialPost } from './pending-posts.ts';
 import type { PendingIntake } from './pending-intake.ts';
 import { slackErrorCode } from './slack-errors.ts';
+import { SLACK_REPLY_FORMAT } from './mrkdwn.ts';
 import {
   defaultFetchFile,
   onlySlackFileHost,
@@ -2437,6 +2438,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     requestCredential,
     credentialReplaceForms: true,
     credentialEnvForms: true,
+    replyFormat: SLACK_REPLY_FORMAT,
 
     async start(gateway) {
       gatewayRef = gateway;

@@ -1405,6 +1405,17 @@ const renderTables = (text: string): string => {
 };
 
 /**
+ * What the adapter tells its agents about how a reply looks in Slack
+ * (`ChannelAdapter.replyFormat`), which reaches the system prompt of every
+ * Slack turn. Every claim in it is something `toSlackMrkdwn` below does, and
+ * the tests hold it to that: an agent told links render, writing them as
+ * Markdown, needs them to arrive as links.
+ */
+export const SLACK_REPLY_FORMAT = 'Slack shows links, bold, italics, lists, quotes, and code. '
+  + 'Write ordinary Markdown, with links as [label](url), and it is converted for Slack; '
+  + 'headings show as bold lines and tables as a plain-text grid.';
+
+/**
  * The links in a token stream and the emphasis pairs around them — the one
  * reading of emphasis, shared by conversion and by a table cell shedding its
  * markers, so the two cannot disagree about what a `*` is.
