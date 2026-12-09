@@ -51,7 +51,7 @@ const validityBound = (value: unknown, field: string): string | undefined => {
   }
   const parsed = Date.parse(raw);
   if (!isIsoInstant(raw)) {
-    throw new Error(`${field} must be an ISO-8601 instant such as 2026-04-01 or 2026-04-01T00:00:00Z — a time needs Z or an offset, `
+    throw new Error(`${field} must be an ISO-8601 instant such as 2026-04-01 or 2026-04-01T00:00:00Z; a time needs Z or an offset, `
       + `or it means something different on every machine. ${raw} is not one, and nothing was stored.`);
   }
   return new Date(parsed).toISOString();
@@ -125,7 +125,7 @@ export const MEMORY_TOOL_NAME = 'memory.remember';
  */
 export const createRememberTool = (store: AgentMemoryStore): Tool => ({
   name: MEMORY_TOOL_NAME,
-  description: 'Save a fact to your long-term memory so you can recall it in future conversations on any channel.',
+  description: 'Save a fact to your long-term memory so you can recall it in future conversations on any channel. Never save a key, token, or password. When a fact you saved has changed, save the new one with supersedes rather than leaving two that disagree.',
   // The agent's own memory, keyed to the agent and read by nobody else.
   risk: 'safe',
   parameters: {
@@ -142,7 +142,7 @@ export const createRememberTool = (store: AgentMemoryStore): Tool => ({
       about: {
         type: 'array',
         items: { type: 'string' },
-        description: 'The people, systems, or projects this fact concerns. These are how you will find it later, so include the names you would search for — aliases included.',
+        description: 'The people, systems, or projects this fact concerns. These are how you will find it later, so include the names you would search for, aliases included.',
       },
       validFrom: { type: 'string', description: 'ISO-8601 instant this becomes true, if it is not true yet. Optional.' },
       validUntil: { type: 'string', description: 'ISO-8601 instant this stops being true, if you know one. Optional.' },
@@ -199,7 +199,7 @@ export const createRecallTool = (store: Pick<AgentMemoryStore, 'search'>, option
   const now = clockOf(options);
   return {
     name: RECALL_TOOL_NAME,
-    description: 'Search your long-term memory for facts you have remembered. Your prompt carries only the pinned facts and a short recent tail — use this to find everything else, including facts that have expired.',
+    description: 'Search your long-term memory for facts you have remembered. Your prompt carries only the pinned facts and a short recent tail; use this to find everything else, including facts that have expired.',
     risk: 'safe',
     // A search: what it counts toward ranking is derived, never the record.
     readOnly: true,
@@ -280,7 +280,7 @@ export const createForgetTool = (store: AgentMemoryStore): Tool => ({
     }
     const forgotten = await store.forget(session.agent.id, id);
     if (!forgotten) {
-      throw new Error(`No live memory entry with id ${id} belongs to this agent — nothing was forgotten.`);
+      throw new Error(`No live memory entry with id ${id} belongs to this agent, so nothing was forgotten.`);
     }
     return { forgotten: true, id };
   },
@@ -301,7 +301,7 @@ export const PIN_TOOL_NAME = 'memory.pin';
  */
 export const createPinTool = (store: AgentMemoryStore): Tool => ({
   name: PIN_TOOL_NAME,
-  description: 'Keep one of your remembered facts in front of you every turn. The pinned set is small and capped — pin only what you always need.',
+  description: 'Keep one of your remembered facts in front of you every turn. The pinned set is small and capped, so pin only what you always need.',
   risk: 'safe',
   parameters: {
     type: 'object',
@@ -322,7 +322,7 @@ export const createPinTool = (store: AgentMemoryStore): Tool => ({
       }
       const unpinned = await store.unpin(session.agent.id, id);
       if (!unpinned) {
-        throw new Error(`No pin of yours names id ${id} — nothing was unpinned.`);
+        throw new Error(`No pin of yours names id ${id}, so nothing was unpinned.`);
       }
       return { pinned: false, id };
     }
