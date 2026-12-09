@@ -631,6 +631,18 @@ already turns on for approval buttons; no scope is added.
 
 ## Worth knowing
 
+- **A mention that got no turn.** Every message that names an agent, or is
+  a DM to it, either starts a turn or leaves one line in the daemon log
+  saying why not, such as
+  `slack: ava took no turn on message 1712.5 in C123, which names it: Slack marks it message_changed, not a new message someone posted (event message, subtype message_changed, edited yes)`.
+  The usual reasons are an edit (Slack sends it as a change to the old
+  message, and agents answer messages, not changes), a tag that carries only
+  a file the agent could not open, and a bot that is not one of the agent's
+  team agents (or any bot, with agent mentions off). A sender who is not a
+  listed principal and an agent at its tag limit have their own lines. The
+  line never carries the message's text, and comes once per message however
+  many times Slack delivers it. A mention with no turn and no line was never
+  delivered to that agent's app: check that the app is in the channel.
 - **Tokens are gateway infrastructure secrets.** They live under
   `channels.slack.<agentId>` in `~/.stratus/credentials.json` and are never
   resolved through the agent-scoped credential allowlist — an agent must not

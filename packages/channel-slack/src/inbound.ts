@@ -108,7 +108,7 @@ const addSilentReaction = async (
 };
 
 /** What createInbound closes over: values createSlackChannelAdapter owns. */
-export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 'threadOwner' | 'followUpWinner'>, Pick<Admitter, 'stopTurns' | 'admit'> {
+export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 'threadOwner' | 'followUpWinner'>, Pick<Admitter, 'stopTurns' | 'admit' | 'noteSkipped'> {
   options: SlackAdapterOptions;
   log: (line: string) => void;
   warn: (line: string) => void;
@@ -179,6 +179,7 @@ export const createInbound = ({
   followUpWinner,
   stopTurns,
   admit,
+  noteSkipped,
 }: InboundDeps) => {
   const handleInbound = async (connection: AgentConnection, args: SlackSocketEventArgs): Promise<void> => {
     // Decided before the ack, never after it — see `admit`. That block is
@@ -397,6 +398,7 @@ export const createInbound = ({
         admitted.fromAgent === undefined &&
         mentions(event.text ?? '', connection.botUserId);
       if (!bareTag && cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0) {
+        noteSkipped(connection, event, 'it carries only files the agent could not open, and nothing else was said', true);
         return undefined;
       }
       // A team agent goes by the name the operator gave it, not a profile

@@ -19707,3 +19707,125 @@ test('a reload between no principals list and an empty one applies, since the tw
   assert.equal(setup.logs.filter((line) => line.startsWith('slack: ava now admits')).length, 2, setup.logs.join('\n'));
   await setup.adapter.stop();
 });
+
+/**
+ * Skip lines: a message that names an agent, or is a DM to it, leaves either
+ * a turn or one log line saying why it got none, so a missing turn with no
+ * line means Slack never delivered the message to that app.
+ */
+const skipLogAdapter = (agent: Partial<import('../src/index.ts').SlackAgentConfig> = {}) => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const logs: string[] = [];
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'on it'));
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', ...agent }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    log: (line) => logs.push(line),
+    warn: (line) => logs.push(line),
+  });
+  return { socket, gateway, adapter, logs, skips: () => logs.filter((line) => line.includes('took no turn on')) };
+};
+
+/** A `message_changed` event: Slack's notice that message `original` now reads `text`. */
+const editOf = (ts: string, original: string, text: string, overrides: { user?: string; channel?: string; channel_type?: string } = {}) => ({
+  body: { team_id: 'T1', event_id: `evt-edit-${ts}` },
+  event: {
+    type: 'message',
+    subtype: 'message_changed',
+    channel: overrides.channel ?? 'C1',
+    channel_type: overrides.channel_type ?? 'channel',
+    ts,
+    message: { type: 'message', user: overrides.user ?? 'U-DYLAN', text, ts: original, edited: { user: overrides.user ?? 'U-DYLAN', ts } },
+  },
+});
+
+test('an edit that names the agent leaves one skip line with its subtype and edited flag', async () => {
+  const { socket, gateway, adapter, skips } = skipLogAdapter();
+  await adapter.start(gateway);
+  await socket.deliver('message', editOf('300.5', '300.1', '<@B-AVA> look at this'));
+  // A second edit of the same message is the same message.
+  await socket.deliver('message', editOf('300.6', '300.1', '<@B-AVA> look at this one'));
+  // An edit that names nobody here says nothing.
+  await socket.deliver('message', editOf('300.7', '300.2', 'never mind'));
+  // A person's edit in a DM to the agent is said to it, named or not.
+  await socket.deliver('message', editOf('300.8', '300.3', 'typo', { channel: 'D1', channel_type: 'im' }));
+  await adapter.stop();
+
+  assert.equal(gateway.dispatches.length, 0);
+  assert.deepEqual(skips(), [
+    'slack: ava took no turn on message 300.1 in C1, which names it: Slack marks it message_changed, not a new message someone posted (event message, subtype message_changed, edited yes)',
+    'slack: ava took no turn on message 300.3 in D1, which is a DM to it: Slack marks it message_changed, not a new message someone posted (event message, subtype message_changed, edited yes)',
+  ]);
+});
+
+test('an edit of a mention that already got its turn leaves no skip line', async () => {
+  const { socket, gateway, adapter, skips } = skipLogAdapter({ principals: ['U-DYLAN'] });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> hi', { ts: '301.1' }));
+  await socket.deliver('message', editOf('301.2', '301.1', '<@B-AVA> hi there'));
+  await adapter.stop();
+
+  assert.equal(gateway.dispatches.length, 1);
+  assert.deepEqual(skips(), []);
+});
+
+test('the agent\'s own edits and bookkeeping that names nobody leave no skip line', async () => {
+  const { socket, gateway, adapter, skips } = skipLogAdapter({ principals: ['U-DYLAN'] });
+  await adapter.start(gateway);
+  // Its own streamed reply in a DM, edited as it grows.
+  await socket.deliver('message', editOf('302.2', '302.1', 'working on it, <@B-AVA> here', { user: 'B-AVA', channel: 'D1', channel_type: 'im' }));
+  // A deletion carries no text, and a join names nobody.
+  await socket.deliver('message', { body: { team_id: 'T1', event_id: 'evt-del' }, event: { type: 'message', subtype: 'message_deleted', channel: 'D1', channel_type: 'im', ts: '302.3' } });
+  await socket.deliver('message', { body: { team_id: 'T1', event_id: 'evt-join' }, event: { type: 'message', subtype: 'channel_join', user: 'U-NEW', text: '<@U-NEW> has joined the channel', channel: 'C1', ts: '302.4' } });
+  // An ordinary mention gets its turn, and so no line.
+  await socket.deliver('app_mention', mention('<@B-AVA> hi', { ts: '302.5' }));
+  await adapter.stop();
+
+  assert.equal(gateway.dispatches.length, 1);
+  assert.deepEqual(skips(), []);
+});
+
+test('a mention carrying only a file the agent cannot open leaves a skip line', async () => {
+  const { socket, gateway, adapter, skips } = skipLogAdapter({ principals: ['U-DYLAN'] });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA>', { ts: '303.1', subtype: 'file_share', files: [{ name: 'design.bin' }] }));
+  await adapter.stop();
+
+  assert.equal(gateway.dispatches.length, 0);
+  assert.deepEqual(skips(), [
+    'slack: ava took no turn on message 303.1 in C1, which names it: it carries only files the agent could not open, and nothing else was said (event app_mention, subtype file_share, edited no)',
+  ]);
+});
+
+test('a team agent\'s tag with agent mentions off leaves one skip line', async () => {
+  const { socketAva, gateway, adapter, logs } = agentMentionAdapter();
+  await adapter.start(gateway);
+  // Both subscriptions deliver it: one line.
+  await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA> hi', ts: '304.1' }));
+  await socketAva.deliver('message', botMention({ user: 'U-NOVA', text: '<@B-AVA> hi', ts: '304.1', type: 'message' }));
+  // A bot message that names nobody here says nothing.
+  await socketAva.deliver('message', botMention({ user: 'U-NOVA', text: 'status: green', ts: '304.2', type: 'message' }));
+  await adapter.stop();
+
+  assert.equal(gateway.dispatches.length, 0);
+  assert.deepEqual(logs.filter((line) => line.includes('took no turn on')), [
+    'slack: ava took no turn on message 304.1 in C1, which names it: it is from a bot, and agent mentions are off (event app_mention, subtype none, edited no)',
+  ]);
+});
+
+test('a bot that is not a team agent, or a bookkeeping subtype from one, leaves a skip line', async () => {
+  const { socketAva, gateway, adapter, logs } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
+  await adapter.start(gateway);
+  await socketAva.deliver('app_mention', botMention({ user: 'U-STRANGER-BOT', text: '<@B-AVA> hi', ts: '305.1' }));
+  await socketAva.deliver('message', botMention({ user: 'U-NOVA', text: '<@B-AVA> pinned', ts: '305.2', type: 'message', subtype: 'pinned_item' }));
+  await adapter.stop();
+
+  assert.equal(gateway.dispatches.length, 0);
+  assert.deepEqual(logs.filter((line) => line.includes('took no turn on')), [
+    'slack: ava took no turn on message 305.1 in C1, which names it: it is from a bot that is not one of its team agents (event app_mention, subtype none, edited no)',
+    'slack: ava took no turn on message 305.2 in C1, which names it: Slack marks it pinned_item, not a new post from that bot (event message, subtype pinned_item, edited no)',
+  ]);
+});

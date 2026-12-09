@@ -996,6 +996,9 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     await droppingExpired;
   };
 
+  /** Whether `alreadySeen` has had `key`, without recording it. */
+  const hasSeen = (key: string): boolean => seenEvents.has(key);
+
   const alreadySeen = (key: string): boolean => {
     if (seenEvents.has(key)) {
       return true;
@@ -2049,7 +2052,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
   });
 
   // `gatewayRef` is read late: `start` sets it after the adapter is built.
-  const { stopTurns, teamAgentFor, answersAgentMention, admit } = createAdmitter({
+  const { stopTurns, teamAgentFor, answersAgentMention, admit, noteSkipped } = createAdmitter({
     log,
     renderers,
     intakeInFlight,
@@ -2061,6 +2064,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     getGateway: () => gatewayRef,
     track,
     alreadySeen,
+    hasSeen,
     agentConfigFor,
     homeOwners,
     listensOf,
@@ -2122,6 +2126,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     followUpWinner,
     stopTurns,
     admit,
+    noteSkipped,
   });
 
   /**
