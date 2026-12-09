@@ -3941,9 +3941,10 @@ test('a message with attachments tells the turn what arrived and that it cannot 
   await adapter.stop();
 
   // The turn is told the names and told it cannot open them, so it can say
-  // the true thing instead of answering as though it had read the log.
+  // the true thing instead of answering as though it had read the log. A
+  // file with no type could be text, and with no URL it is not downloaded.
   assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
-    "Dylan: here's the log\n[Attached, name only: server.log (could not be downloaded); crash dump (not a kind of file that can be read here). You have only the names, so say so rather than guessing at what is in them.]",
+    "Dylan: here's the log\n[Attached, name only: server.log, crash dump (could not be downloaded). You have only the names, so say so rather than guessing at what is in them.]",
   ]);
 });
 
@@ -8558,6 +8559,99 @@ test('a text file too large for the message is saved to the workspace, labelled,
   // names the exact canonical path, and was made before the file existed.
   assert.deepEqual(records, [{ agentId: 'ava', path: saved, trust: 'unknown', existed: false }]);
   assert.equal(fetchedLimits[0], 10 * 1024 * 1024);
+});
+
+test('a text file of a kind Slack does not name is read as text, and a binary one is named as unreadable', async () => {
+  // A design saved as `.pen` is JSON, but Slack labels an extension it does
+  // not know as an octet stream, and the turn got only its name. A file of
+  // unknown kind is downloaded within the same caps and read when its bytes
+  // are text; one that is not is still a name, and the note says why.
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'read it'));
+  const warnings: string[] = [];
+  const fetched: string[] = [];
+  const bodies: Record<string, Buffer> = {
+    'https://files.slack.com/F1/download': Buffer.from('{"version":"2.0","children":[]}\n'),
+    'https://files.slack.com/F2/download': Buffer.from('{"kind":"sketch"}\n'),
+    // A zip's header: every byte is ASCII, so it decodes as UTF-8, and only
+    // its NUL bytes say it is not text.
+    'https://files.slack.com/F3/download': Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00]),
+    'https://files.slack.com/F4/download': PNG_BYTES,
+  };
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    warn: (line) => warnings.push(line),
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    fetchFile: async (url) => {
+      fetched.push(url);
+      return { status: 200, contentType: 'application/octet-stream', body: bodies[url] ?? Buffer.alloc(0) };
+    },
+  });
+  await adapter.start(gateway);
+
+  await socket.deliver('message', dmWithFiles('evt-pen', '975.0', 'the design', [
+    { id: 'F1', name: 'card-detail.pen', mimetype: 'application/octet-stream', size: 32, url_private_download: 'https://files.slack.com/F1/download' },
+    { id: 'F2', name: 'sketch.fig2', mimetype: 'application/x-sketch-thing', size: 18, url_private_download: 'https://files.slack.com/F2/download' },
+    { id: 'F3', name: 'bundle.bin', size: 10, url_private_download: 'https://files.slack.com/F3/download' },
+    { id: 'F4', name: 'shot.dat', mimetype: 'application/octet-stream', size: PNG_BYTES.length, url_private_download: 'https://files.slack.com/F4/download' },
+    { id: 'F5', name: 'huge.pen', mimetype: 'application/octet-stream', size: 50_000_000, url_private_download: 'https://files.slack.com/F5/download' },
+    { id: 'F6', name: 'deck.pdf', mimetype: 'application/pdf', size: 10, url_private_download: 'https://files.slack.com/F6/download' },
+  ]));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
+    'the design'
+      + '\n[Attached: card-detail.pen. Its contents follow.]\n{"version":"2.0","children":[]}\n[End of card-detail.pen]'
+      + '\n[Attached: sketch.fig2. Its contents follow.]\n{"kind":"sketch"}\n[End of sketch.fig2]'
+      + '\n[Attached, name only: bundle.bin, shot.dat (not readable as text or as an image); huge.pen (too large to read here); deck.pdf (not a kind of file that can be read here). You have only the names, so say so rather than guessing at what is in them.]',
+  ]);
+  // The one over the cap and the PDF, a kind known not to be text, are never downloaded.
+  assert.deepEqual(fetched, [
+    'https://files.slack.com/F1/download',
+    'https://files.slack.com/F2/download',
+    'https://files.slack.com/F3/download',
+    'https://files.slack.com/F4/download',
+  ]);
+  assert.equal(warnings.filter((line) => /bundle\.bin/.test(line) && /NUL/.test(line)).length, 1);
+  assert.equal(warnings.filter((line) => /shot\.dat/.test(line) && /not UTF-8/.test(line)).length, 1);
+});
+
+test('a large text file of a kind Slack does not name is saved to the workspace like any text file', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'reading it'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'slack-saved-pen-'));
+  const { store, records } = attachmentStoreAt(root);
+  const big = `{"children":[${'{"type":"frame"},'.repeat(10_000)}{}]}\n`;
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    attachmentStore: store,
+    fetchFile: async () => ({ status: 200, contentType: 'application/octet-stream', body: Buffer.from(big) }),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', dmWithFiles('evt-big-pen', '976.0', '', [
+    { id: 'F1', name: 'design.pen', mimetype: 'application/octet-stream', size: Buffer.byteLength(big), url_private_download: 'https://files.slack.com/F1/download' },
+  ]));
+  await adapter.stop();
+
+  const dir = path.join(await realpath(root), 'ava', 'attachments', 'slack');
+  const names = await readdir(dir);
+  assert.equal(names.length, 1);
+  assert.match(names[0]!, /^[0-9a-z]+-F1-design\.pen$/);
+  const saved = path.join(dir, names[0]!);
+  assert.equal(await readFile(saved, 'utf8'), big);
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
+    `\n[Attached: design.pen, ${Math.ceil(Buffer.byteLength(big) / 1024)} KB, too large to include here. It is saved in full at ${saved}. Read it with your file tools, in parts if it is long.]`,
+  ]);
+  assert.deepEqual(records, [{ agentId: 'ava', path: saved, trust: 'unknown', existed: false }]);
 });
 
 test('a saved attachment never writes through a link at its name, and a failed record saves nothing', async () => {
@@ -15261,6 +15355,55 @@ test('a stop the gateway finds nothing running for is an ordinary message to the
 // Stop also stops the background tasks the conversation started, and says
 // which.
 
+/** The gateway's word that a background task has ended, the way settling sends it. */
+const taskEnded = (gateway: StubGateway, sessionId: string, taskId: string, type: 'task.completed' | 'task.failed' | 'task.cancelled' | 'task.interrupted' | 'task.waiting-approval' = 'task.cancelled') =>
+  gateway.bus.emit({ type, sessionId, agentId: 'ava', taskId, workerSessionId: `task:${taskId}`, workerAgentId: 'ava' });
+
+test('the line naming a stopped background task waits until every task it names has ended', async () => {
+  const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
+  gateway.abortTurns = () => 0;
+  let written!: (ids: string[]) => void;
+  gateway.stopTasks = () => ({ open: 2, stopped: new Promise<string[]>((resolve) => { written = resolve; }) });
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+  const session = 'slack:ava:T1:C1:100.1';
+
+  await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.2', thread_ts: '100.1' }));
+  await socket.settled();
+  // t_A ends between its stop being written and this call hearing so.
+  await taskEnded(gateway, session, 't_A');
+  written(['t_A', 't_B']);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(web.posts.length, 0, 't_B is still running');
+
+  // Not an end, another conversation's task, and a task the stop did not name.
+  await taskEnded(gateway, session, 't_B', 'task.waiting-approval');
+  await taskEnded(gateway, 'slack:ava:T1:C1:999.1', 't_B');
+  await taskEnded(gateway, session, 't_C');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(web.posts.length, 0, 'nothing has ended t_B');
+
+  await taskEnded(gateway, session, 't_B', 'task.failed');
+  await until(() => web.posts.length === 1);
+  await adapter.stop();
+  assert.deepEqual(web.posts.map((post) => [post.channel, post.text, post.thread_ts]), [['C1', 'Stopped by <@U-DYLAN>: background tasks `t_A`, `t_B`.', '100.1']]);
+});
+
+test('a stop whose task never ends says nothing about it, and the adapter still stops', async () => {
+  const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
+  gateway.abortTurns = () => 0;
+  gateway.stopTasks = () => ({ open: 1, stopped: Promise.resolve(['t_A']) });
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+
+  await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.2', thread_ts: '100.1' }));
+  await socket.settled();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await adapter.stop();
+  assert.equal(gateway.dispatches.length, 0, 'the stop is not a turn');
+  assert.deepEqual(web.posts, []);
+});
+
 test("an approver's stop with no turn running stops the thread's background tasks and names them in one line", async () => {
   const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
   gateway.abortTurns = () => 0;
@@ -15274,6 +15417,8 @@ test("an approver's stop with no turn running stops the thread's background task
 
   await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.2', thread_ts: '100.1' }));
   await socket.settled();
+  await taskEnded(gateway, 'slack:ava:T1:C1:100.1', 't_A');
+  await taskEnded(gateway, 'slack:ava:T1:C1:100.1', 't_B');
   await until(() => web.posts.length === 1);
   await adapter.stop();
 
@@ -15293,6 +15438,7 @@ test("an approver's stop stops the running turn and the thread's background task
   await until(() => signals.length === 1);
   await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.2', thread: '100.1' }));
   await socket.settled();
+  await taskEnded(gateway, 'slack:ava:T1:C1:100.1', 't_A', 'task.interrupted');
   await until(() => web.posts.some((post) => post.text?.includes('background task') === true));
 
   assert.equal(signals.length, 1, 'the stop is not a turn');
@@ -15349,6 +15495,7 @@ test("an approver's stop in a DM stops the tasks that DM started and says so the
 
   await socket.deliver('message', mention('stop', { type: 'message', ts: '300.2', channel: 'D1', channel_type: 'im' }));
   await socket.settled();
+  await taskEnded(gateway, asked[0] ?? '', 't_A', 'task.completed');
   await until(() => web.posts.length === 1);
   await adapter.stop();
 
@@ -19550,6 +19697,202 @@ test('a reaction Slack already has, or one it refuses for another reason, never 
   // Already there is what was wanted; a refusal is said, and nothing more.
   assert.equal(warnings.filter((line) => line.includes('already_reacted')).length, 0, warnings.join('\n'));
   assert.equal(warnings.filter((line) => line.includes('message_not_found')).length, 1, warnings.join('\n'));
+});
+
+/** A gateway whose turns on a message containing `hold` wait until released. */
+const heldGateway = (answer: (userMessage: string) => string = () => 'ok') => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const gateway: StubGateway = createStubGateway(async ({ sessionId, userMessage }) => {
+    if (userMessage.includes('hold')) {
+      await gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: 'c1', toolName: 'shell.run', input: {} } });
+      await gate;
+    }
+    return sessionWithReply(sessionId, answer(userMessage));
+  });
+  return { gateway, release };
+};
+
+const settleQueue = async (): Promise<void> => {
+  for (let tick = 0; tick < 50; tick += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+
+test('a person\'s message sent while the agent is busy gets :eyes: right away, and one to an idle agent gets none', async () => {
+  for (const replies of ['final', 'stream', 'texts'] as const) {
+    const { gateway, release } = heldGateway();
+    const { socket, web, adapter } = quietAdapter({ replies });
+    await adapter.start(gateway);
+    const first = socket.deliver('app_mention', mention('<@B-AVA> hold on this', { ts: '620.1' }));
+    await settleQueue();
+    // A follow-up in the thread while the first turn runs: tagged, and untagged.
+    const tagged = socket.deliver('message', channelMessage({ text: '<@B-AVA> please confirm receipt', ts: '620.2', thread: '620.1' }));
+    await settleQueue();
+    const untagged = socket.deliver('message', channelMessage({ text: 'and the logs too', ts: '620.3', thread: '620.1' }));
+    await settleQueue();
+
+    // Before the running turn ends, which is the point.
+    assert.deepEqual(web.reactions_added, [
+      { channel: 'C1', timestamp: '620.2', name: 'eyes' },
+      { channel: 'C1', timestamp: '620.3', name: 'eyes' },
+    ], replies);
+    release();
+    await Promise.all([first, tagged, untagged]);
+    // Sent once the agent is idle again: answered, no reaction.
+    await socket.deliver('message', channelMessage({ text: '<@B-AVA> thanks', ts: '620.4', thread: '620.1' }));
+    await adapter.stop();
+    assert.deepEqual(web.reactions_added.map((added) => added.timestamp), ['620.2', '620.3'], replies);
+  }
+});
+
+test('a DM sent while the agent is busy gets :eyes: too', async () => {
+  const { gateway, release } = heldGateway();
+  const { socket, web, adapter } = quietAdapter();
+  await adapter.start(gateway);
+  const first = socket.deliver('message', mention('hold on this', { type: 'message', ts: '630.1', channel: 'D1', channel_type: 'im' }));
+  await settleQueue();
+  const second = socket.deliver('message', mention('are you there?', { type: 'message', ts: '630.2', channel: 'D1', channel_type: 'im' }));
+  await settleQueue();
+  assert.deepEqual(web.reactions_added, [{ channel: 'D1', timestamp: '630.2', name: 'eyes' }]);
+  release();
+  await Promise.all([first, second]);
+  await adapter.stop();
+});
+
+test('busyReaction false turns the :eyes: off for that agent, and leaves the reaction a silent turn names', async () => {
+  for (const busyReaction of [false, true]) {
+    const { gateway, release } = heldGateway();
+    const { socket, web, adapter } = quietAdapter({ busyReaction });
+    await adapter.start(gateway);
+    const first = socket.deliver('app_mention', mention('<@B-AVA> hold on this', { ts: '640.1' }));
+    await settleQueue();
+    const second = socket.deliver('message', channelMessage({ text: '<@B-AVA> please confirm receipt', ts: '640.2', thread: '640.1' }));
+    await settleQueue();
+    assert.deepEqual(web.reactions_added.map((added) => added.name), busyReaction ? ['eyes'] : [], String(busyReaction));
+    release();
+    await Promise.all([first, second]);
+    await adapter.stop();
+    assert.deepEqual(web.reactions_added.map((added) => added.name), busyReaction ? ['eyes'] : [], String(busyReaction));
+  }
+  // The switch is only for the :eyes:. A silent turn's own reaction still lands.
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReaction(sessionId, 'thumbsup'));
+  gateway.sessionRouting = routingOver(new Map([['slack:ava:T1:C1:650.0', '2026-01-01T00:00:00.000Z']]));
+  const { socket, web, adapter } = quietAdapter({ busyReaction: false });
+  await adapter.start(gateway);
+  await socket.deliver('message', channelMessage({ text: 'thanks, that works', ts: '650.1', thread: '650.0' }));
+  await adapter.stop();
+  assert.deepEqual(web.reactions_added, [{ channel: 'C1', timestamp: '650.1', name: '+1' }]);
+});
+
+test('a busy agent leaves no :eyes: on a message nobody addressed to it, or on another agent\'s', async () => {
+  // Judging: an untagged reply in her thread is a turn nobody asked for.
+  {
+    const { gateway, release } = heldGateway(() => '');
+    gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+    gateway.sessionRouting = async (sessionId) => (sessionId === 'slack:ava:T1:C1:640.0' ? { agentId: 'ava', metadata: {} } : undefined);
+    const { socket, web, adapter } = quietAdapter();
+    web.knownConversations.set('C1', { is_member: true });
+    await adapter.start(gateway);
+    const first = socket.deliver('message', channelMessage({ text: '<@B-AVA> hold on this', ts: '640.1', thread: '640.0' }));
+    await settleQueue();
+    const judged = socket.deliver('message', channelMessage({ text: 'kicking off the deploy', ts: '640.2', thread: '640.0' }));
+    await settleQueue();
+    release();
+    await Promise.all([first, judged]);
+    await adapter.stop();
+    assert.equal(gateway.dispatches.length, 2, 'the untagged reply still ran its turn');
+    assert.deepEqual(web.reactions_added, []);
+  }
+  // Another agent tagging her while she works.
+  {
+    const { socketAva, webAva, gateway, adapter } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const dispatch = gateway.dispatch.bind(gateway);
+    gateway.dispatch = async (input) => {
+      if (input.userMessage.includes('hold')) {
+        await gate;
+      }
+      return dispatch(input);
+    };
+    await adapter.start(gateway);
+    const first = socketAva.deliver('app_mention', mention('<@B-AVA> hold on this', { ts: '650.1' }));
+    await settleQueue();
+    const fromAgent = socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA> CI is red', ts: '650.2', thread: '650.1' }));
+    await settleQueue();
+    release();
+    await Promise.all([first, fromAgent]);
+    await adapter.stop();
+    assert.equal(gateway.dispatches.length, 2, 'the agent\'s mention still ran its turn');
+    assert.deepEqual(webAva.reactions_added, []);
+  }
+});
+
+test('a message a stop cancelled during its intake gets no :eyes:, though the stopped turn is still winding down', async () => {
+  // The running turn ignores the stop until released, as one finishing a tool call would.
+  const { gateway, release } = heldGateway();
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  let releaseLookup!: () => void;
+  const lookup = new Promise<void>((resolve) => {
+    releaseLookup = resolve;
+  });
+  const inner = web.users.info.bind(web.users);
+  web.users.info = async (args: { user: string }) => {
+    if (args.user === 'U-OTHER') {
+      await lookup;
+    }
+    return inner(args);
+  };
+  await adapter.start(gateway);
+  const first = socket.deliver('app_mention', mention('<@B-AVA> hold this long job', { ts: '670.1' }));
+  await settleQueue();
+  // Queued behind the turn, still awaiting its sender lookup when the stop lands.
+  const queued = socket.deliver('message', channelMessage({ text: 'and another', ts: '670.2', thread: '670.1', user: 'U-OTHER' }));
+  await new Promise((resolve) => setImmediate(resolve));
+  await socket.deliver('message', channelMessage({ text: 'stop', ts: '670.3', thread: '670.1' }));
+  releaseLookup();
+  await settleQueue();
+  assert.deepEqual(web.reactions_added, []);
+  release();
+  await Promise.all([first, queued]);
+  await adapter.stop();
+});
+
+test('a busy agent without reactions:write still answers, and says once that the scope is missing', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.reactionFails = slackError('missing_scope');
+  const warnings: string[] = [];
+  const { gateway, release } = heldGateway();
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    progressAfterMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(gateway);
+  const first = socket.deliver('app_mention', mention('<@B-AVA> hold on this', { ts: '660.1' }));
+  await settleQueue();
+  const second = socket.deliver('message', channelMessage({ text: '<@B-AVA> still there?', ts: '660.2', thread: '660.1' }));
+  const third = socket.deliver('message', channelMessage({ text: '<@B-AVA> hello?', ts: '660.3', thread: '660.1' }));
+  await settleQueue();
+  release();
+  await Promise.all([first, second, third]);
+  await adapter.stop();
+
+  // Every message still ran its turn; the scope is said once.
+  assert.equal(gateway.dispatches.length, 3);
+  const scope = warnings.filter((line) => line.includes('reactions:write'));
+  assert.equal(scope.length, 1, warnings.join('\n'));
+  assert.match(scope[0]!, /ava's Slack app can't add reactions/);
+  assert.match(scope[0]!, /busy/);
 });
 
 // A teammate added or removed while the daemon runs. The app stays

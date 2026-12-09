@@ -623,33 +623,51 @@ const TEXT_APPLICATION_TYPES = new Set([
   'application/sql',
 ]);
 const TEXT_EXTENSIONS = /\.(md|markdown|txt|text|csv|tsv|json|ya?ml|toml|xml|log|ini|conf)$/i;
+/**
+ * Kinds Slack names that are known not to be text: documents and archives.
+ * Downloading one only to find that out would spend the message's download
+ * deadline on nothing, so these stay names without a download.
+ */
+const BINARY_APPLICATION_TYPE = /^application\/(?:pdf|zip|gzip|x-gzip|x-tar|x-bzip2|x-7z-compressed|x-rar-compressed|vnd\.rar|msword|vnd\.ms-.*|vnd\.openxmlformats-.*|vnd\.oasis\.opendocument\..*|vnd\.apple\..*)$/;
 
 /**
- * Whether a file is text the model can be handed as it is. Slack's
- * mimetype comes from the uploader's client and a Markdown file can arrive
- * as `text/markdown`, `text/plain`, or an octet stream, so an unhelpful
- * type falls back to the name. HTML is left out: a sign-in page is HTML
- * too, and a file of it could not be told apart from Slack refusing one.
+ * Whether a file is text the model can be handed as it is: `text` when its
+ * type or name says so, `maybe` when neither says what it is, or nothing.
+ * Slack's mimetype comes from the uploader's client and a Markdown file can
+ * arrive as `text/markdown`, `text/plain`, or an octet stream, so an
+ * unhelpful type falls back to the name. A name Slack does not know (a
+ * `.pen` design is JSON) arrives as an octet stream or an `application/*`
+ * type of its own, so such a file is downloaded and read only if its bytes
+ * turn out to be text. HTML is left out: a sign-in page is HTML too, and a
+ * file of it could not be told apart from Slack refusing one.
  */
-const isTextAttachment = (file: SlackInboundFile): boolean => {
+const textKindOf = (file: SlackInboundFile): 'text' | 'maybe' | undefined => {
   const mimetype = file.mimetype?.toLowerCase();
   if (mimetype === 'text/html') {
-    return false;
+    return undefined;
   }
   if (mimetype !== undefined && (mimetype.startsWith('text/') || TEXT_APPLICATION_TYPES.has(mimetype))) {
-    return true;
+    return 'text';
   }
   const name = file.name ?? file.title;
-  return (mimetype === undefined || mimetype === 'application/octet-stream') && name !== undefined && TEXT_EXTENSIONS.test(name);
+  const unlabelled = mimetype === undefined || mimetype === '' || mimetype === 'application/octet-stream';
+  if (unlabelled && name !== undefined && TEXT_EXTENSIONS.test(name)) {
+    return 'text';
+  }
+  if (unlabelled || (mimetype.startsWith('application/') && !BINARY_APPLICATION_TYPE.test(mimetype))) {
+    return 'maybe';
+  }
+  return undefined;
 };
 
 /**
  * The text files among a message's attachments, read so the turn gets
  * their contents rather than their names. A Markdown plan attached in a
  * DM reached the agent as a filename, and it told the person it had no
- * way to read Slack at all. Anything that is not UTF-8 text, is over the
- * caps, or comes back as a page stays in `unread` and is named in the
- * note, exactly as before; the warning says why.
+ * way to read Slack at all. A file of a kind nothing names is read the
+ * same way when its bytes are UTF-8 with no NUL in them. Anything that is
+ * not text, is over the caps, or comes back as a page stays in `unread`
+ * and is named in the note, exactly as before; the warning says why.
  */
 export const readTextAttachments = async (
   files: readonly SlackInboundFile[],
@@ -671,7 +689,8 @@ export const readTextAttachments = async (
   let total = 0;
   for (const file of files) {
     const url = file.url_private_download ?? file.url_private;
-    if (!isTextAttachment(file)) {
+    const kind = textKindOf(file);
+    if (kind === undefined) {
       // An image the image reader already refused keeps its own reason.
       unread.push(file);
       if (!reasons.has(file)) {
@@ -710,7 +729,7 @@ export const readTextAttachments = async (
       skip(file, error instanceof Error && error.name === 'TimeoutError' ? 'timed-out' : 'failed');
       continue;
     }
-    // HTML is never a file read here (see isTextAttachment), so an HTML
+    // HTML is never a file read here (see textKindOf), so an HTML
     // body is Slack's sign-in page: what a token without files:read gets.
     const contentType = download.contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
     const head = download.body.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
@@ -729,6 +748,13 @@ export const readTextAttachments = async (
       text = new TextDecoder('utf-8', { fatal: true }).decode(download.body);
     } catch {
       warn(`slack: ${fileLabel(file)} is not UTF-8 text; the turn is told it cannot be read.`);
+      skip(file, 'unreadable');
+      continue;
+    }
+    // Plain ASCII decodes as UTF-8, and so does a zip's header: for a file
+    // only its bytes can vouch for, a NUL is what says it is not text.
+    if (kind === 'maybe' && download.body.includes(0)) {
+      warn(`slack: ${fileLabel(file)} has NUL bytes, so it is not read as text; the turn is told it cannot be read.`);
       skip(file, 'unreadable');
       continue;
     }

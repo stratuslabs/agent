@@ -317,7 +317,24 @@ with the result of the tool it was running; one on Codex doesn't take
 messages mid-task yet, and they wait for its next turn. In a DM each message
 shows the status as soon as you send it, so a second message never makes
 the agent look idle; in a channel thread the status keeps saying what the
-running turn is doing until its reply posts.
+running turn is doing until its reply posts. Either way, a message you send
+while it is working gets an :eyes: reaction as soon as it arrives, so you
+can see it landed before the agent reaches it. Another agent's message, or
+an untagged one a `judge` agent only weighs, gets none. To turn the :eyes:
+off, set `busyReaction` to `false` in the `slack` block of a trusted config,
+for every agent or one, and restart the daemon:
+
+```jsonc
+// ~/.stratus/config.json — trusted configs only
+{
+  "slack": {
+    "busyReaction": false,              // default true
+    "agents": {
+      "blair": { "busyReaction": true } // per agent, over the default
+    }
+  }
+}
+```
 
 If you would rather watch the reply being written, set `stream`: the agent
 posts a `…` placeholder at once, edits it as the reply arrives, shows
@@ -437,9 +454,10 @@ asked (usually a plugin's) gets 2 seconds, then the turn ends without it.
 Its result says it was left behind and may still be running.
 
 The same `stop` ends the [background tasks](../reference/config.md#background-tasks)
-that conversation started, and one more line names them: "Stopped by @you:
-background task `t_…`." Each task's outcome then arrives in the
-conversation as cancelled. With only tasks running, `stop` still stops them
+that conversation started, and once every one of them has ended, one more
+line names them: "Stopped by @you: background task `t_…`." Until then a
+task may still be finishing a tool call. Each task's outcome then arrives in
+the conversation as cancelled. With only tasks running, `stop` still stops them
 rather than reaching the agent as a message.
 
 Only the agent's approvers (`approvals.slackApprovers`) can stop it. From
@@ -474,7 +492,9 @@ Text files are read too. Attach a Markdown plan, a CSV, a JSON file, or a
 log, and its contents reach the agent with your message, up to 100 KB a
 file and 200 KB a message. A larger text file, up to 10 MB, is saved under
 the agent's workspace in `attachments/slack/`, and the agent is told the
-path so it can read it with its file tools. The saved file keeps the
+path so it can read it with its file tools. A file of a kind Slack doesn't
+know, such as a `.pen` design, is downloaded and read the same way when its
+contents turn out to be text. The saved file keeps the
 sender's trust label, so reading it back counts as reading what that person
 sent. An agent keeps up to 256 MB, and 1,000 files, of saved attachments; past that, a new one
 reaches the agent by name only and the daemon log says which directory to
@@ -695,10 +715,12 @@ already turns on for approval buttons; no scope is added.
 - **Reactions** — an agent that stays quiet on a message said to it that
   needs no answer (a thanks, a report) may leave one reaction on it instead:
   :+1:, :laughing:, :heart: or :tada:. Never on a message it only overheard,
-  and never in place of an answer a question or request is owed. It needs the
+  and never in place of an answer a question or request is owed. A message
+  from a person that arrives while the agent is busy gets :eyes: from the
+  daemon, so the sender can see it landed. Both need the
   `reactions:write` scope, which the manifest asks for. An app created before
   it should have the scope added under **OAuth & Permissions** and be
-  reinstalled; until then the agent stays silent, and the daemon log says
+  reinstalled; until then neither reaction appears, and the daemon log says
   once that the scope is missing.
 - **Images in a read** — `message.read` shows the agent the images on the
   messages it reads, at most 5 and 10 MB per read, held to the same limits

@@ -15,12 +15,22 @@ import {
   type GatewayLike,
   type ListensMode,
   RunAbortedError,
+  type TaskEvent,
 } from '@stratusagent/core';
 import { neutralizeMentions } from './posts.ts';
 import type { ReplyRenderer } from './reply.ts';
 import type { AgentConnection } from './connection.ts';
 import type { SlackAgentConfig, SlackInboundEvent, SlackSocketEventArgs } from './index.ts';
 import type { ThreadTracking } from './threads.ts';
+
+/** One Stop's line about background tasks, waiting for them to end. */
+interface TaskStop {
+  ended: Set<string>;
+  waiting?: Set<string>;
+  named?: string[];
+  say: (stopped: string[]) => Promise<void>;
+  failed: (error: unknown) => void;
+}
 
 /**
  * Message subtypes that are another agent's bot speaking: a plain
@@ -161,6 +171,48 @@ export const createAdmitter = ({
   followUpWinner,
 }: AdmitterDeps) => {
   /**
+   * A person's Stop that reached background tasks, by the conversation that
+   * started them, until the line naming them goes out. `ended` collects the
+   * tasks that end while the stops are still being written; `waiting` is
+   * what is left once `stopped` names them. Dropped when the adapter stops:
+   * a task still running then is cut off, and its outcome says so.
+   */
+  const taskStops = new Map<string, TaskStop[]>();
+
+  const forgetTaskStop = (sessionId: string, stop: TaskStop): void => {
+    const left = (taskStops.get(sessionId) ?? []).filter((entry) => entry !== stop);
+    if (left.length === 0) {
+      taskStops.delete(sessionId);
+    } else {
+      taskStops.set(sessionId, left);
+    }
+  };
+
+  /**
+   * A background task's end (`task.completed`, `failed`, `cancelled` or
+   * `interrupted` on the gateway's bus): settling sends it once the worker's
+   * turn is over. The Stop line waiting on it goes out when the last task it
+   * names has ended. A task no Stop here is waiting on changes nothing.
+   */
+  const noteTaskEnded = (event: TaskEvent): void => {
+    for (const stop of taskStops.get(event.sessionId) ?? []) {
+      if (stop.waiting === undefined) {
+        stop.ended.add(event.taskId);
+        continue;
+      }
+      if (stop.waiting.delete(event.taskId) && stop.waiting.size === 0) {
+        forgetTaskStop(event.sessionId, stop);
+        track(stop.say(stop.named ?? []).catch(stop.failed));
+      }
+    }
+  };
+
+  /** Forget every Stop still waiting on a task, when the adapter stops. */
+  const clearTaskStops = (): void => {
+    taskStops.clear();
+  };
+
+  /**
    * Everything about who a message is for that can be decided WITHOUT
    * AWAITING, run straight off the socket's own event emission — so for the
    * whole of it, this process is exactly as far through the conversation as
@@ -199,8 +251,10 @@ export const createAdmitter = ({
    * intake arrived after it, so it cancels the dispatched turns only.
    *
    * It also stops the background tasks this conversation started: a person
-   * who says stop means those too. Tasks alone make it a stop, and once
-   * their stops are written one line in `thread` names them.
+   * who says stop means those too. Tasks alone make it a stop, and one line
+   * in `thread` names the ones it stopped once every one of them has ended
+   * (`noteTaskEnded`), not when the stop is written: a worker inside a long
+   * tool call is still running then.
    */
   const stopTurns = (
     connection: AgentConnection,
@@ -236,18 +290,37 @@ export const createAdmitter = ({
       return false;
     }
     if (tasks !== undefined && openTasks > 0) {
-      track(tasks.stopped.then(async (stopped) => {
-        if (stopped.length === 0) {
-          return;
+      const stop: TaskStop = {
+        ended: new Set(),
+        say: async (stopped) => {
+          const named = stopped.map((id) => `\`${id}\``).join(', ');
+          await connection.web.chat.postMessage({
+            channel,
+            text: `Stopped by <@${userId}>: background task${stopped.length === 1 ? '' : 's'} ${named}.`,
+            ...(thread !== undefined ? { thread_ts: thread } : {}),
+          });
+        },
+        failed: (error) => {
+          log(`slack: could not say which background tasks ${userId} stopped in ${channel}: ${error instanceof Error ? error.message : String(error)}`);
+        },
+      };
+      // Listening before the stops are written, so a task that ends in
+      // between is still heard.
+      const waiting = taskStops.get(sessionId) ?? [];
+      waiting.push(stop);
+      taskStops.set(sessionId, waiting);
+      track(tasks.stopped.then((stopped) => {
+        stop.named = stopped;
+        stop.waiting = new Set(stopped.filter((id) => !stop.ended.has(id)));
+        stop.ended.clear();
+        if (stop.waiting.size === 0) {
+          forgetTaskStop(sessionId, stop);
+          return stopped.length === 0 ? undefined : stop.say(stopped).catch(stop.failed);
         }
-        const named = stopped.map((id) => `\`${id}\``).join(', ');
-        await connection.web.chat.postMessage({
-          channel,
-          text: `Stopped by <@${userId}>: background task${stopped.length === 1 ? '' : 's'} ${named}.`,
-          ...(thread !== undefined ? { thread_ts: thread } : {}),
-        });
-      }).catch((error: unknown) => {
-        log(`slack: could not say which background tasks ${userId} stopped in ${channel}: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+      }, (error: unknown) => {
+        forgetTaskStop(sessionId, stop);
+        stop.failed(error);
       }));
     }
     if (inIntake > 0) {
@@ -821,7 +894,7 @@ export const createAdmitter = ({
     return { ...admission, settled: false, replyOptional: true };
   };
 
-  return { stopTurns, teamAgentFor, answersAgentMention, admit, noteSkipped };
+  return { stopTurns, teamAgentFor, answersAgentMention, admit, noteTaskEnded, clearTaskStops, noteSkipped };
 };
 
 export type Admitter = ReturnType<typeof createAdmitter>;

@@ -72,17 +72,23 @@ const SLACK_REACTION_NAMES: Readonly<Record<SilentReaction, string>> = {
 };
 
 /**
- * Leaves the reaction a reply-optional turn named instead of a reply on
- * the message it was on. Never fails the turn, which has
- * already chosen silence: Slack answering `already_reacted` (a redelivered
- * message) is what was wanted, a missing `reactions:write` is said once
- * per app, and any other refusal is said and dropped.
+ * What a person's message gets when it arrives while this agent's turn in
+ * the same conversation is still going (Slack's name for :eyes:).
  */
-const addSilentReaction = async (
+const BUSY_REACTION = 'eyes';
+
+/**
+ * Puts one reaction (Slack's name for it) on a message. Never fails the
+ * turn it is for: Slack answering `already_reacted` (a redelivered message)
+ * is what was wanted, a missing `reactions:write` is said once per app, and
+ * any other refusal is said and dropped. Used for the reaction a
+ * reply-optional turn named instead of a reply, and for `BUSY_REACTION`.
+ */
+const addReaction = async (
   connection: AgentConnection,
   channel: string,
   timestamp: string,
-  reaction: SilentReaction,
+  name: string,
   warn: (line: string) => void,
 ): Promise<void> => {
   const reactions = connection.web.reactions;
@@ -90,7 +96,7 @@ const addSilentReaction = async (
     return;
   }
   try {
-    await reactions.add({ channel, timestamp, name: SLACK_REACTION_NAMES[reaction] });
+    await reactions.add({ channel, timestamp, name });
   } catch (error) {
     const code = slackErrorCode(error);
     if (code === 'already_reacted') {
@@ -99,7 +105,7 @@ const addSilentReaction = async (
     if (code === 'missing_scope') {
       if (!connection.reactionWarned.value) {
         connection.reactionWarned.value = true;
-        warn(`slack: ${connection.config.agentId}'s Slack app can't add reactions because it lacks the reactions:write scope, so its silent turns leave none. Add it to the app's manifest and reinstall the app.`);
+        warn(`slack: ${connection.config.agentId}'s Slack app can't add reactions because it lacks the reactions:write scope, so its silent turns and the messages it gets while busy show none. Add it to the app's manifest and reinstall the app.`);
       }
       return;
     }
@@ -578,6 +584,19 @@ export const createInbound = ({
         renderer.stoppedBy = stopped.by;
         renderer.controller.abort(new RunAbortedError(`${SLACK_STOP_REASON}${stopped.by}`));
       }
+      // A person's message that arrives while this conversation's turn is
+      // still going waits for it: the gateway hands it to that turn at its
+      // next tool step, or runs it next. Nothing else shows it arrived until
+      // then, which can be many minutes, so it gets :eyes: now. Not on a
+      // judged message, which nobody addressed to this agent, nor on another
+      // agent's, which nobody is watching for. An agent configured with
+      // `busyReaction: false` leaves it off.
+      if (
+        queue.length > 1 && renderer.stoppedBy === undefined && !judged && admitted.fromAgent === undefined
+        && connection.config.busyReaction !== false
+      ) {
+        track(addReaction(connection, event.channel, event.ts, BUSY_REACTION, warn));
+      }
       // In a DM each message is its own status key. A status under each
       // message sent while the agent works stacks one "Thinking…" per
       // message, so the turns ahead of this one move theirs to it: the
@@ -801,7 +820,7 @@ export const createInbound = ({
       if (renderer.mayStaySilent && !spoke && (reply ?? '').trim().length === 0) {
         const reaction = finished ? turnReactionFor(session, dispatchKey) : latestTurnReaction(session);
         if (reaction !== undefined) {
-          await addSilentReaction(connection, event.channel, event.ts, reaction, warn);
+          await addReaction(connection, event.channel, event.ts, SLACK_REACTION_NAMES[reaction], warn);
         }
       }
       if (spoke && threadKey !== undefined) {
