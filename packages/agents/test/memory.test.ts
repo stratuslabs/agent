@@ -321,8 +321,8 @@ test('memory.remember says never to save a secret and to supersede a changed fac
   const { createRememberTool, createRecallTool, createForgetTool, createPinTool } = await import('../src/tools/memory.ts');
   const store = {} as never;
   const remember = createRememberTool(store);
-  assert.match(remember.description, /Never save a key, token, or password\./);
-  assert.match(remember.description, /When a fact you saved has changed, save the new one with supersedes rather than leaving two that disagree\./);
+  assert.match(remember.description ?? '', /Never save a key, token, or password\./);
+  assert.match(remember.description ?? '', /When a fact you saved has changed, save the new one with supersedes rather than leaving two that disagree\./);
   for (const tool of [remember, createRecallTool(store), createForgetTool(store), createPinTool(store)]) {
     assert.doesNotMatch(JSON.stringify({ description: tool.description, parameters: tool.parameters }), /—/, tool.name);
   }
