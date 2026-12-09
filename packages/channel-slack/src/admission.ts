@@ -333,11 +333,12 @@ export const createAdmitter = ({
    * One log line for a message that names this agent, or is someone else's
    * DM to it, and gets no turn here, with the reason. Without it, a message
    * Slack never delivered to this app and one the adapter set aside look the
-   * same in the log; with it, a mention that got no turn and left no line
-   * was never delivered. Nothing for a message that names nobody here, so
-   * the log stays quiet, and never the message's text. An edit counts as
-   * the message it changes, and says nothing if that message already got
-   * its turn. `admitted` is a message admission took that ends with no turn
+   * same in the log; with it, a new mention that got no turn and left no
+   * line most likely was never delivered. Nothing for a message that names
+   * nobody here, so the log stays quiet, and never the message's text. An
+   * edit counts as the message it changes, and says nothing if this agent
+   * already saw that message, whether it answered it or only heard it.
+   * `admitted` is a message admission took that ends with no turn
    * after all, so the dedupe has it already. Returns undefined, so a skip
    * reads `return noteSkipped(…)`.
    */
