@@ -583,10 +583,18 @@ export interface ObserveInput {
  * Whether an abort leaves this session's turn for the next start rather
  * than failing it; see `RunAbortedError.resumable`. Exported for the host,
  * which tells the turn's caller the same thing the runner decided.
+ *
+ * A turn the stop found waiting on a person is left too, keyed or not:
+ * the question was never answered, so it is no decision, and its
+ * checkpoint stands as a crash leaves it for the next start to ask again
+ * (`recoverPendingApproval`).
  */
-export const leftForNextStart = (session: Pick<Session, 'messages'>, error: unknown): boolean => {
+export const leftForNextStart = (session: Pick<Session, 'messages'> & Partial<Pick<Session, 'metadata'>>, error: unknown): boolean => {
   if (!(error instanceof RunAbortedError) || !error.resumable) {
     return false;
+  }
+  if (readPendingApproval(session) !== undefined) {
+    return true;
   }
   const message = turnMessageOf(session);
   return turnKeyOf(message) !== undefined && message?.continuedAfterCrash !== true && message?.hostedLoop !== true;
@@ -611,6 +619,10 @@ export const leftForNextStart = (session: Pick<Session, 'messages'>, error: unkn
  */
 export const abortErrorFor = (signal: AbortSignal | undefined): RunAbortedError =>
   signal?.reason instanceof RunAbortedError ? signal.reason : new RunAbortedError();
+
+/** A host's planned stop or restart aborted this signal (`RunAbortedError.resumable`). */
+const plannedStop = (signal: AbortSignal | undefined): boolean =>
+  signal?.aborted === true && signal.reason instanceof RunAbortedError && signal.reason.resumable;
 
 const throwIfAborted = (signal: AbortSignal | undefined): void => {
   if (signal?.aborted) {
@@ -2689,10 +2701,20 @@ export class AgentRunner {
     } finally {
       // Cleared before anything executes and on every exit — an abort that
       // throws out of the policy must not leave the session looking parked
-      // on a question nobody is waiting for.
-      if (checkpointed) {
+      // on a question nobody is waiting for. Except a planned stop's: the
+      // question is still waiting, on the next start, which finds the
+      // checkpoint as a crash leaves it and asks again.
+      if (checkpointed && !plannedStop(signal)) {
         await this.checkpointPendingApproval(session, undefined);
       }
+    }
+
+    // Whatever the policy said once the stop reached it is no decision: a
+    // remote one answers "no" for a wait its turn's abort ended. So no
+    // answer is recorded, the call does not run, and the turn ends parked
+    // (`leftForNextStart`).
+    if (checkpointed && plannedStop(signal)) {
+      throw abortErrorFor(signal);
     }
 
     if (movedTwice) {

@@ -18,6 +18,7 @@ import {
   type EventBus,
   type JsonObject,
   lastResponseIsAnswer,
+  leftForNextStart,
   PENDING_APPROVAL_METADATA_KEY,
   readPendingApproval,
   recordTurnFailure,
@@ -322,19 +323,29 @@ export const createRecovery = ({
         // retired it, and the firing is over either way — a recovery that
         // failed has durably failed its session, which is as finished as
         // completing. The scheduler decides whether there is a row to
-        // retire, and only this firing's own.
+        // retire, and only this firing's own. Except a firing a stop left
+        // parked again: it is not over, and the row is still its
+        // approval's scope, which the next start's sweep keeps too.
         const scheduleId = session.metadata?.[SCHEDULE_ID_METADATA_KEY];
-        if (typeof scheduleId === 'string') {
+        if (typeof scheduleId === 'string' && !(await stillParked(sessionId))) {
           scheduler.retireSpentOneShot(scheduleId, sessionId);
         }
       }
     } catch (error) {
+      const after = await store.get(sessionId).catch(() => undefined);
+      // A planned stop or restart cut the re-asked wait short. That is no
+      // answer, so the runner kept the checkpoint (`leftForNextStart`), and
+      // the next start asks again, as this one did. Keyed or not, it is
+      // neither a failure to report nor one to record.
+      if (after !== undefined && after.status === 'pending_approval' && leftForNextStart(after, error)) {
+        log(`${sessionId}: stopped while asking again; the next start asks again`);
+        return;
+      }
       warn(`could not recover parked session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
       // A keyed item is a promise to its caller, and one whose recovery
       // cannot even start (its agent gone, its provider unresolvable) would
       // otherwise stay parked for every later start and redelivery to try
       // again. An unkeyed one keeps waiting for a sweep that can, as before.
-      const after = await store.get(sessionId).catch(() => undefined);
       const key = after === undefined ? undefined : turnKeyOf(turnMessageOf(after));
       if (after !== undefined && key !== undefined && after.status === 'pending_approval' && workItemState(after, key) === 'unfinished') {
         await failParked(after, ABANDONED_TURN_ERROR).catch(() => {});
@@ -348,6 +359,10 @@ export const createRecovery = ({
    * can find a call to re-enter, and announced where surfaces can hear it.
    */
   const failOrphanedDelegation = (session: Session): Promise<void> => failParked(session, ORPHANED_DELEGATION_ERROR);
+
+  /** Whether a stop left this session parked on its question for the next start. */
+  const stillParked = async (sessionId: string): Promise<boolean> =>
+    (await store.get(sessionId).catch(() => undefined))?.status === 'pending_approval';
 
   const failParked = async (session: Session, error: string): Promise<void> => {
     const metadata = { ...(session.metadata ?? {}) };
@@ -376,10 +391,11 @@ export const createRecovery = ({
    * transcript instead, with its dangling calls closed as interrupted
    * (`settleAbandonedTurn`); the rest are failed.
    *
-   * Note what this is *not* for. A graceful stop denies everything parked
-   * and drains the turns those denials release, so an operator restarting
-   * the daemon normally has nothing here. These are the turns a crash, a
-   * SIGKILL, or a lost machine left behind.
+   * Note what this is *not* for. A graceful stop leaves an ordinary turn's
+   * parked question for the next start (the sweep above asks it again),
+   * denies the rest and drains the turns those denials release, so an
+   * operator restarting the daemon normally has nothing here. These are
+   * the turns a crash, a SIGKILL, or a lost machine left behind.
    */
   const listAbandonedTurns = async (): Promise<string[]> => {
     if (!store.listIdsByStatus) {

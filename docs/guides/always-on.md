@@ -240,7 +240,7 @@ redeliver to an app that was not connected. A turn that ignores its abort
 does not keep them connected past the window. A channel's own
 drain is a loop rather than a single snapshot, because a turn finishing
 inside the drain still hands it work to deliver — the retraction that takes
-the buttons off an approval denied by the shutdown is exactly that, and it
+the buttons off an approval the shutdown withdrew is exactly that, and it
 is waited for rather than raced.
 
 ## Login, not power-on

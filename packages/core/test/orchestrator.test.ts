@@ -1695,6 +1695,100 @@ test('a recovered turn resumes the exact parked call without replaying what alre
   assert.ok(providerTurns() >= 2, `expected the loop to continue, saw ${providerTurns()} provider turn(s)`);
 });
 
+/**
+ * Runs until the gated call parks, then stops the run with `reason` while
+ * it waits, the way a daemon's stop does. The policy answers as the
+ * remote one does when its turn is aborted mid-wait: a "no" it never got
+ * from a person.
+ */
+const parkThenStop = async (reason: RunAbortedError, sessionId: string) => {
+  const harness = parkedTurnHarness();
+  const events: string[] = [];
+  const bus = new EventBus();
+  bus.subscribe((event) => {
+    events.push(event.type);
+  });
+  let parked!: () => void;
+  const parkedNow = new Promise<void>((resolve) => { parked = resolve; });
+  const controller = new AbortController();
+  const runner = new AgentRunner({
+    provider: harness.provider,
+    tools: harness.tools,
+    store: harness.store,
+    bus,
+    approvals: {
+      approve: ({ risk, signal }) => {
+        if (risk === 'safe') {
+          return Promise.resolve(true);
+        }
+        parked();
+        return new Promise<boolean>((resolve) => {
+          signal?.addEventListener('abort', () => resolve(false), { once: true });
+        });
+      },
+    },
+  });
+  const ended = runner.run({
+    sessionId,
+    agent: { id: 'ava', name: 'Ava', tools: ['*'] },
+    userMessage: 'go',
+    signal: controller.signal,
+  }).then(() => undefined, (error: unknown) => error);
+  await parkedNow;
+  controller.abort(reason);
+  return { ...harness, events, error: await ended };
+};
+
+test('a planned stop while a call waits on a person leaves it parked, and the next start asks again', async () => {
+  const stopped = await parkThenStop(new RunAbortedError('stratusd is restarting', { resumable: true }), 'planned-stop');
+
+  assert.ok(stopped.error instanceof RunAbortedError && stopped.error.resumable, String(stopped.error));
+  const left = await stopped.store.get('planned-stop');
+  // Exactly what a crash mid-wait leaves: still parked, the checkpoint
+  // whole, and no answer recorded for the call. Unkeyed, too: a crash's
+  // parked turn is recovered either way.
+  assert.equal(left?.status, 'pending_approval');
+  assert.deepEqual(readPendingApproval(left!)?.call, { id: 'c2', toolName: 'gated', input: {} });
+  assert.deepEqual(readPendingApproval(left!)?.remaining.map((call) => call.id), ['c3']);
+  assert.deepEqual(pairing(left!).results, ['c1'], 'the parked call has no result, not a denial');
+  assert.equal(left?.lastError, undefined);
+  assert.deepEqual(stopped.ran, ['first']);
+  assert.ok(!stopped.events.includes('tool.denied'), stopped.events.join(','));
+  assert.ok(!stopped.events.includes('session.failed'), stopped.events.join(','));
+
+  // The next start asks about the same call, and a yes runs it once.
+  const asked: string[] = [];
+  const revived = new AgentRunner({
+    provider: stopped.provider,
+    tools: stopped.tools,
+    store: stopped.store,
+    approvals: {
+      async approve({ call, risk }) {
+        if (risk !== 'safe') {
+          asked.push(call.id);
+        }
+        return true;
+      },
+    },
+  });
+  const recovered = await revived.recoverPendingApproval('planned-stop');
+  assert.deepEqual(asked, ['c2']);
+  assert.deepEqual(stopped.ran, ['first', 'gated', 'third']);
+  assert.equal(recovered?.status, 'completed');
+  assert.deepEqual(pairing(recovered!).results, ['c1', 'c2', 'c3']);
+});
+
+test('a stop that is not a planned one still ends a waiting call and fails the turn', async () => {
+  const stopped = await parkThenStop(new RunAbortedError('Stopped from Slack by U1'), 'person-stop');
+
+  assert.ok(stopped.error instanceof RunAbortedError && !stopped.error.resumable, String(stopped.error));
+  const left = await stopped.store.get('person-stop');
+  assert.equal(left?.status, 'failed');
+  assert.equal(left?.lastError, 'Stopped from Slack by U1');
+  assert.equal(readPendingApproval(left!), undefined, 'nothing is left for a restart to ask again');
+  assert.deepEqual(stopped.ran, ['first']);
+});
+
 test('a recovered turn\'s failure counts toward the repeated-failure stop', async () => {
   // A recovered turn is one the provider already took. Leaving its result
   // out of the count let a call denied after a restart be asked about a

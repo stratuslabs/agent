@@ -628,6 +628,30 @@ test('a one-shot fires once and its row is retired after the firing settles', as
   store.close();
 });
 
+test('a one-shot whose firing a stop left waiting on a person keeps its row for the next start', async () => {
+  const home = await newHome();
+  const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));
+  let firing: string | undefined;
+  const runtime = runtimeWith(store, {
+    // What a planned stop does to a firing parked on a person: the turn is
+    // cut off, and its session is left parked for the next start to ask again.
+    dispatch: async (input) => {
+      firing = input.sessionId;
+      throw new Error('stopping');
+    },
+    sessionStatus: async (sessionId) => (sessionId === firing ? 'pending_approval' : 'completed'),
+  });
+  const at = new Date(Date.now() - 5).toISOString();
+  store.insert(record({ id: 'once', cadence: { kind: 'at', at }, nextFireAt: at }));
+  await runtime.start();
+  await waitFor(() => firing !== undefined, 'the one-shot to fire');
+  runtime.stop();
+  await runtime.drain();
+  // The row is that question's scope, as the start sweep keeps it.
+  assert.ok(store.get('once'), 'the parked firing\'s row stays');
+  store.close();
+});
+
 test('a restart during a firing does not double-run it', async () => {
   const home = await newHome();
   const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));

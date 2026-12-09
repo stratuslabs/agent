@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   AgentRunner,
   InMemorySessionStore,
+  PENDING_APPROVAL_METADATA_KEY,
   RunAbortedError,
   ToolRegistry,
   isLatestTurn,
@@ -344,4 +345,22 @@ test('a turn whose own message was unkeyed is keyed by a message it took in, so 
   assert.equal(leftForNextStart(session, new RunAbortedError('stopping', { resumable: true })), true);
   delete opening.absorbedKeys;
   assert.equal(leftForNextStart(session, new RunAbortedError('stopping', { resumable: true })), false);
+});
+
+test('a turn a planned stop cut off while it waited on a person is left for the next start, keyed or not', () => {
+  const session = steeredTranscript();
+  const opening = session.messages[2]!;
+  delete opening.idempotencyKey;
+  delete opening.absorbedKeys;
+  const planned = new RunAbortedError('stopping', { resumable: true });
+  assert.equal(leftForNextStart(session, planned), false);
+
+  // Parked: the next start asks the call again whatever the turn's key, as
+  // it does after a crash.
+  const call = { id: 'c9', toolName: 'gated', input: {} };
+  session.metadata = { ...session.metadata, [PENDING_APPROVAL_METADATA_KEY]: { call, remaining: [], parkedAt: '2026-12-08T00:00:00.000Z' } };
+  assert.equal(leftForNextStart(session, planned), true);
+  // Only for a planned stop.
+  assert.equal(leftForNextStart(session, new RunAbortedError('Stopped from Slack by U1')), false);
+  assert.equal(leftForNextStart(session, new Error('boom')), false);
 });

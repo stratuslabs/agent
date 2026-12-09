@@ -3464,12 +3464,32 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     const passesClosed = memoryPassHost.close().catch((error: unknown) => {
       warn(`memory passes did not close cleanly: ${error instanceof Error ? error.message : String(error)}`);
     });
-    // Deny what is parked before draining, or the drain waits out every
+    // Settle what is parked before draining, or the drain waits out every
     // outstanding approval timeout — a shutdown would hang for as long as
-    // the longest request had left. Each denial is a real decision the
-    // turn continues from, so the drain below still finishes those turns.
+    // the longest request had left. An ordinary turn's question is no
+    // more answered for the daemon going away, so its turn is cut off with
+    // the planned stop's abort: the runner keeps the checkpoint and records
+    // no answer, and the next start asks the same call again, as it does
+    // after a crash (the broker tells channels it was `interrupted`). The
+    // rest are denied, a real decision the turn continues from, so the drain
+    // below still finishes those turns: a sub-agent's, a background task's
+    // and a delegated session's, which the restart sweep would fail rather
+    // than ask again, and any whose turn this process doesn't hold.
+    const cutOff = new RunAbortedError(kind === 'stop' ? STOPPING_TURN_ERROR : RESTARTING_TURN_ERROR, { resumable: true });
     for (const parked of [...pendingApprovals.values()]) {
-      parked.settle('deny', 'cancelled');
+      const turns = parked.askedAgain ? turnControllers.get(parked.hostSessionId) : undefined;
+      if (turns !== undefined && turns.size > 0) {
+        for (const controller of turns) {
+          controller.abort(cutOff);
+        }
+        // Settled here as well, after the abort, for a policy that waits
+        // without handing the broker its turn's signal: it still gets an
+        // answer to return, and the runner, reading the aborted signal,
+        // records none of it. Once only: the abort may have settled it.
+        parked.settle('deny', 'interrupted');
+      } else {
+        parked.settle('deny', 'cancelled');
+      }
     }
     // Everything a restart's window has to cover, in the order a stop
     // does it. The approval resolutions reach their subscribers before the
