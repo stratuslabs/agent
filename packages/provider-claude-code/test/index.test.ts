@@ -78,14 +78,15 @@ test('generate runs a turn through the Agent SDK and returns the result text', a
   assert.equal(call.prompt, 'Hello there');
   const options = call.options as {
     model?: string;
-    systemPrompt?: string;
+    systemPrompt?: { type?: string; prompt?: string; snapshot?: boolean };
     tools?: string[];
     maxTurns?: number;
     env?: Record<string, string | undefined>;
   };
   assert.equal(options.model, DEFAULT_CLAUDE_CODE_MODEL);
-  assert.match(options.systemPrompt ?? '', /You are Ava\. Be warm and concise\./);
-  assert.match(options.systemPrompt ?? '', /The user prefers short answers\./);
+  assert.equal(options.systemPrompt?.type, 'custom');
+  assert.match(options.systemPrompt?.prompt ?? '', /You are Ava\. Be warm and concise\./);
+  assert.match(options.systemPrompt?.prompt ?? '', /The user prefers short answers\./);
   // No built-in Claude Code tools, one turn per generate.
   assert.deepEqual(options.tools, []);
   assert.equal(options.maxTurns, 1);
@@ -132,7 +133,7 @@ test('the Claude Code path sends the shared defaults the host resolved', async (
 
   await provider.generate({ session: createSession(), runtime: { language: 'en-GB', model: { provider: 'anthropic', model: 'claude-opus-5', fallback: { provider: 'openai', model: 'gpt-5' }, onFallback: true } } });
 
-  const prompt = (calls[0]!.options as { systemPrompt?: string }).systemPrompt ?? '';
+  const prompt = (calls[0]!.options as { systemPrompt?: { prompt?: string } }).systemPrompt?.prompt ?? '';
   // The shared defaults reach the model on this path: the language the
   // host resolved, the accuracy rules, and what is serving the turn.
   assert.match(prompt, /Write in British English \(en-GB\)/);
@@ -1057,6 +1058,46 @@ test('the first turn records the SDK session id, and the next one resumes it', a
   assert.equal((calls[1]!.options as { resume?: string }).resume, 'sdk-abc');
   assert.equal(calls[1]!.prompt, 'And now?');
   assert.doesNotMatch(calls[1]!.prompt, /Conversation so far:/);
+});
+
+// The machine's calendar date, as the provider writes it.
+const localDate = (date: Date): string => [
+  date.getFullYear(),
+  String(date.getMonth() + 1).padStart(2, '0'),
+  String(date.getDate()).padStart(2, '0'),
+].join('-');
+
+test('a resumed turn asks for the current system prompt and date, never the session\'s first one', async () => {
+  const { queryFn, calls } = createFakeQuery([
+    { type: 'system', subtype: 'init', session_id: 'sdk-abc' },
+    { type: 'result', subtype: 'success', is_error: false, result: 'Hi.', session_id: 'sdk-abc' },
+  ]);
+  const provider = createClaudeCodeProvider({ authToken: 'sk-ant-oat-test', queryFn });
+  const session = createSession();
+  await provider.generate({ session, memory: [] });
+
+  // An operator edits the soul between two turns of one conversation.
+  session.agent = { ...session.agent, instructions: 'Be brief and exact.' };
+  session.messages.push(
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: new Date().toISOString() },
+    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: new Date().toISOString() },
+  );
+  await provider.generate({ session, memory: [] });
+
+  type SystemPrompt = { type?: string; prompt?: string; snapshot?: boolean };
+  const [first, resumed] = calls.map((call) => (call.options as { systemPrompt?: SystemPrompt; resume?: string }));
+  assert.equal(resumed!.resume, 'sdk-abc');
+  // The CLI's own default records the first request's prompt and sends
+  // that record on every resume. Off for every query, so each one gets
+  // the prompt as it is now.
+  for (const options of [first!, resumed!]) {
+    assert.equal(options.systemPrompt?.type, 'custom');
+    assert.equal(options.systemPrompt?.snapshot, false);
+    assert.match(options.systemPrompt?.prompt ?? '', new RegExp(`Today's date is ${localDate(new Date())}\\.`));
+  }
+  assert.match(first!.systemPrompt?.prompt ?? '', /Be warm and concise\./);
+  assert.match(resumed!.systemPrompt?.prompt ?? '', /Be brief and exact\./);
+  assert.doesNotMatch(resumed!.systemPrompt?.prompt ?? '', /Be warm and concise\./);
 });
 
 test('an SDK session that no longer exists replays history into a fresh one', async () => {

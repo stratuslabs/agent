@@ -33,9 +33,11 @@ export const OUTCOME_TEXT: Record<string, string> = {
   'decided:once': 'Allowed once',
   'decided:deny': 'Denied',
   'timeout:deny': 'Expired without an answer — denied',
-  // Covers both endings that reach here: the turn was aborted, and the
-  // daemon shut down with the request still outstanding.
+  // The turn was stopped, or the daemon shut down with the request still
+  // outstanding for a turn its next start won't ask again.
   'cancelled:deny': 'Cancelled before anyone answered — denied',
+  // A stop or restart cut the wait short; the next start asks again.
+  'interrupted:deny': 'Stratus stopped before anyone answered — it will ask again when it\'s back',
   'undeliverable:deny': 'Could not be put to an approver — denied',
 };
 

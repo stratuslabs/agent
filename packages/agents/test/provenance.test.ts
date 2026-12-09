@@ -414,6 +414,7 @@ test('schedule.list marks the call at the lowest label among the prompts it retu
     async create() { throw new Error('not under test'); },
     async list(agentId) { return records.filter((record) => record.agentId === agentId); },
     async cancel() { return false; },
+    async extend() { return undefined; },
   });
   const list = tools.find((tool) => tool.name === SCHEDULE_LIST_TOOL_NAME)!;
 

@@ -45,7 +45,7 @@ interface CapturedCall {
 type QueryOptions = {
   env?: Record<string, string | undefined>;
   resume?: string;
-  systemPrompt?: string;
+  systemPrompt?: { prompt?: string };
 };
 
 /**
@@ -58,7 +58,7 @@ const createCapturingQuery = (respond?: (call: CapturedCall) => Promise<void> | 
   let minted = 0;
   const queryFn = ((params: { options?: QueryOptions }) => {
     const options = params.options ?? {};
-    const agent = /You are (\w+)/.exec(options.systemPrompt ?? '')?.[1] ?? 'unknown';
+    const agent = /You are (\w+)/.exec(options.systemPrompt?.prompt ?? '')?.[1] ?? 'unknown';
     const call: CapturedCall = {
       agent,
       token: options.env?.CLAUDE_CODE_OAUTH_TOKEN,

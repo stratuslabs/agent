@@ -488,6 +488,21 @@ export interface ClaudeCodeProviderConfig {
 
 const DEFAULT_IDLE_TIMEOUT_MS = 600_000;
 
+/** The machine's calendar date, YYYY-MM-DD: the same day the CLI dates a session with. */
+const localDate = (now: Date): string => [
+  now.getFullYear(),
+  String(now.getMonth() + 1).padStart(2, '0'),
+  String(now.getDate()).padStart(2, '0'),
+].join('-');
+
+// The CLI dates a session once, with a "Today's date is" note it saves in
+// the session's history and shows again on every resume, so a conversation
+// that runs past midnight would go on believing it is still the day it
+// started. The system prompt is rendered for every request (see `snapshot`
+// below), so the current date goes there.
+const currentDateLine = (now: Date): string =>
+  `Today's date is ${localDate(now)}. A date in an earlier note in this conversation is the day that note was written.`;
+
 // One shared reading of what an agent is told about itself — persona,
 // memory, skills — rendered by the kernel rather than per provider package.
 // This runtime always sends a system prompt, so an agent with no
@@ -496,10 +511,13 @@ const createSystemPrompt = (
   request: ProviderRequest,
   systemPrompt: string | undefined,
 ): string =>
-  renderSystemPromptSections(request, {
-    ...(systemPrompt ? { preamble: systemPrompt } : {}),
-    fallbackPersona: true,
-  }).join('\n\n');
+  [
+    ...renderSystemPromptSections(request, {
+      ...(systemPrompt ? { preamble: systemPrompt } : {}),
+      fallbackPersona: true,
+    }),
+    currentDateLine(new Date()),
+  ].join('\n\n');
 
 // Forwards the kernel's abort signal into an AbortController the Agent SDK
 // understands, so aborting a turn terminates the underlying query.
@@ -780,7 +798,13 @@ export const createClaudeCodeProvider = ({
     const options: Options = {
       model,
       ...(effort ? { effort } : {}),
-      systemPrompt: createSystemPrompt(request, systemPrompt),
+      // Rendered fresh for every request, resumed ones included. By default
+      // the CLI records a session's system prompt on its first request and
+      // sends that record on every resume, so an edited soul, a new memory
+      // or a different channel would never reach a conversation already
+      // under way. The price is the prompt cache starting over after the
+      // prompt changes, which the API provider already pays.
+      systemPrompt: { type: 'custom', prompt: createSystemPrompt(request, systemPrompt), snapshot: false },
       // No built-in Claude Code tools: Stratus owns the tool surface.
       tools: [],
       maxTurns: maxTurns ?? (bridgedTools ? DEFAULT_MAX_TURNS : 1),

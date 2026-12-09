@@ -2,7 +2,7 @@
 
 Talk to your agents in Slack — **each agent as its own Slack app**, with its
 own avatar, presence, and DMs. Threads are resumable conversations that
-survive daemon restarts (a turn parked on an approval when the daemon died is re-asked afterwards, one that was still running is continued, and either reply still lands in the thread; a Slack redelivery of a message already answered starts no second turn), and a reply arrives once it is finished, with Slack's own "is thinking…" status while the agent works. Socket Mode
+survive daemon restarts (a turn parked on an approval when the daemon stopped or died is re-asked afterwards, one that was still running is continued, and either reply still lands in the thread; a Slack redelivery of a message already answered starts no second turn), and a reply arrives once it is finished, with Slack's own "is thinking…" status while the agent works. Socket Mode
 means no public ingress: a Mac Mini behind NAT is fine.
 
 ## Install the channel
@@ -659,6 +659,11 @@ already turns on for approval buttons; no scope is added.
   line per row with each value named by its column. The
   full list of what is converted is in the
   [`@stratusagent/channel-slack` README](../../packages/channel-slack/README.md).
+  Agents are told this as well, in a line at the end of the prompt's
+  "Where you are" section: links, emphasis, lists, quotes, and code show,
+  ordinary Markdown with `[label](url)` links is converted, and headings and
+  tables come out as bold lines and a plain-text grid. So an agent links
+  what it mentions instead of guessing whether Slack can show a link.
 - **Bookmarks** — a `message.read` of a channel's top level also returns the
   channel's bookmarks. It needs the `bookmarks:read` scope, which the
   manifest asks for. An app created before it should have the scope added

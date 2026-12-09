@@ -18,21 +18,25 @@ import {
 import {
   canonicalDestination,
   DEFAULT_EVENT_MAX_PER_HOUR,
+  describeCadence,
   isWithinQuietHours,
   MESSAGE_SEND_TOOL_NAME,
   nextFireAfter,
+  planScheduleExtension,
   SCHEDULE_ID_METADATA_KEY,
   SCHEDULED_TURN_METADATA_KEY,
   type ScheduleCreateInput,
   type ScheduleDestination,
   type ScheduleRecord,
   type SchedulerHandle,
+  DELEGATED_SESSION_ID_MARKER,
 } from '@stratusagent/agents';
 import { assertDerivedStatePathSync } from '@stratusagent/state';
 
 import type { EventTrigger } from './event-intake.ts';
 import type { EventFiringRow, SqliteEventStore } from './events.ts';
 import { tightenSqliteFile } from './sessions.ts';
+import { SUB_AGENT_SESSION_ID_MARKER } from './session-keys.ts';
 
 /**
  * Durable schedules, in the same database sessions live in — a schedule
@@ -192,6 +196,19 @@ export const SCHEDULE_SESSION_ID_PREFIX = 'schedule:';
 /** Whether a session id belongs to the reserved scheduled-firing namespace. */
 export const isScheduleSessionId = (sessionId: string): boolean =>
   sessionId.startsWith(SCHEDULE_SESSION_ID_PREFIX);
+
+/**
+ * Whether a session id is a firing's own session (`schedule:<id>:<slot>`,
+ * or an event trigger's `schedule:<id>:event-<hash>`) rather than a run one
+ * of its turns started beneath it. An `agent.spawn` sub-agent and an
+ * `agent.delegate` worker take ids that extend their parent's, so they
+ * share the namespace without being the firing: nobody saved their
+ * instruction as a schedule, and they report to the turn that started them.
+ */
+export const isFiringSessionId = (sessionId: string): boolean =>
+  isScheduleSessionId(sessionId)
+  && !sessionId.includes(SUB_AGENT_SESSION_ID_MARKER)
+  && !sessionId.includes(DELEGATED_SESSION_ID_MARKER);
 
 /** The longest prefix of `text` that fits in `bytes` of UTF-8, never splitting a character. */
 export const utf8Prefix = (text: string, bytes: number): string => {
@@ -354,6 +371,20 @@ const renderUndeliveredNotice = (
   const run = record.cadence.kind === 'event' ? 'event-triggered run' : 'scheduled run';
   return `${record.agentId}'s ${run} didn't report here. A message.send in it failed: ${quoted}`
     + `${/[.!?…]$/.test(quoted) ? '' : '.'} Schedule ${record.id}, session ${sessionId}.`;
+};
+
+/**
+ * The runtime's own line where a schedule reports, when its agent slows it:
+ * slowing needs no approval, so the people who approved the schedule hear
+ * about it where they read its reports.
+ */
+const renderSlowedNotice = (before: ScheduleRecord, after: ScheduleRecord): string => {
+  const approved = after.approvedCadence !== undefined
+    && describeCadence(after.approvedCadence) !== describeCadence(before.cadence)
+    ? ` (approved as ${describeCadence(after.approvedCadence)})`
+    : '';
+  return `${after.agentId} slowed schedule ${after.id} from ${describeCadence(before.cadence)} to ${describeCadence(after.cadence)}${approved}.`
+    + ` Next run: ${after.nextFireAt}.`;
 };
 
 export interface SchedulerLimits {
@@ -839,6 +870,38 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
       }
       return deleted;
     },
+    async extend(agentId, scheduleId, cadence) {
+      // From the read to the write with no await between, so no tick in
+      // this process claims the row in the gap. The write is conditional on
+      // the slot read, and the new slot is never one that was already due,
+      // so a tick that read the row while it was due finds that slot gone
+      // and fires nothing, instead of writing the old cadence back with its
+      // claim.
+      const current = store.get(scheduleId);
+      if (!current || current.agentId !== agentId) {
+        // Ownership before existence, as for cancel.
+        return undefined;
+      }
+      const next = planScheduleExtension(current, cadence, clock());
+      const slowed: ScheduleRecord = {
+        ...current,
+        cadence,
+        approvedCadence: current.approvedCadence ?? current.cadence,
+        nextFireAt: next.toISOString(),
+      };
+      if (!store.claimSlot(slowed, current.nextFireAt ?? '')) {
+        throw new Error(`Schedule ${scheduleId} fired or was cancelled while it was being slowed. schedule.list shows it as it is now; try again.`);
+      }
+      log(`schedule ${scheduleId} slowed by ${agentId}: ${describeCadence(current.cadence)} -> ${describeCadence(cadence)}, next firing ${slowed.nextFireAt}`);
+      if (slowed.destination !== undefined && options.notify) {
+        try {
+          await options.notify(agentId, slowed.destination, renderSlowedNotice(current, slowed));
+        } catch (error) {
+          warn(`schedule ${scheduleId}: slowed, but its note to ${canonicalDestination(slowed.destination)} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      return slowed;
+    },
   };
 
   /**
@@ -1160,7 +1223,7 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
       if (resumeFrom !== undefined) {
         await dropFallback(record.id, sessionId);
       }
-    }).finally(() => {
+    }).finally(async () => {
       activeFirings.delete(sessionId);
       const count = (runningPerAgent.get(record.agentId) ?? 1) - 1;
       if (count > 0) {
@@ -1169,9 +1232,14 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
         runningPerAgent.delete(record.agentId);
       }
       // A spent one-shot's row outlives its firing only as the approval's
-      // scope; once the turn is over, retire it.
+      // scope; once the turn is over, retire it. A firing a stop left
+      // parked on a person is not over: the next start asks again, so the
+      // row stays, as the start sweep keeps it.
       if (record.cadence.kind === 'at') {
-        store.delete(record.id);
+        const status = await sessionStatus(sessionId).catch(() => undefined);
+        if (status !== 'pending_approval') {
+          store.delete(record.id);
+        }
       }
     });
 

@@ -249,6 +249,14 @@ text follows, the image is shown, or only its name arrived with the reason
 it was not read ([Slack](../guides/slack.md)) — and that it has nothing more
 of a file than that.
 
+A channel can also say how replies look there, in one line at the end of
+that section: what renders (links, Markdown) and any limit the surface puts
+on a reply. Slack's says links, emphasis, lists, quotes, and code show, and
+that ordinary Markdown is converted for it
+([Slack](../guides/slack.md)). The line comes from the channel adapter
+carrying the agent, never from a message, and a channel that sets none adds
+nothing.
+
 Whether agents follow these rules is a model's behavior, not something a
 unit test can settle; `pnpm eval:defaults` runs a small set of scenarios
 against the configured model

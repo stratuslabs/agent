@@ -346,6 +346,7 @@ const main = async (): Promise<void> => {
       create: refuse('create schedules'),
       list: async () => [],
       cancel: async () => false,
+      extend: async () => undefined,
     })) {
       tools.register(scheduleTool);
     }

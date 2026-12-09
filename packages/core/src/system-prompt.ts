@@ -362,10 +362,16 @@ export const renderReplySection = (language: string | undefined): string => {
  * when most reach the turn as a name only. The Slack adapter marks each
  * file as read, shown, or unread with its reason; the section sends the
  * model to that note and nowhere else.
+ *
+ * A channel can add how replies look there (`replyFormat`, from the
+ * adapter that carries the agent; see `AgentRuntimeContext.replyFormat`):
+ * whether links and markdown render, and any limit the surface puts on a
+ * reply. Without it the section is what it always was.
  */
 export const renderChannelSection = (
   session: Pick<Session, 'metadata'>,
   conversation?: ConversationContext,
+  replyFormat?: unknown,
 ): string | undefined => {
   const channel = session.metadata?.channel;
   if (typeof channel !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(channel)) {
@@ -378,10 +384,35 @@ export const renderChannelSection = (
     ? conversationContextFrom({ [CONVERSATION_METADATA_KEY]: conversation as unknown as JsonObject })
     : conversationContextFrom(session.metadata);
   const where = room ? describeRoom(room, name) : `this conversation is happening in ${name}.`;
+  const format = channelReplyFormat(replyFormat);
   return `Where you are: ${where} The people in it are writing to you there and your replies are posted back to them there, `
     + `so you are talking in ${name}, not in a terminal or a local chat, whether or not you have any ${name} tools. `
     + 'Their message says what became of each file they attach: its text follows, the image itself is shown to you, or only its name reached you, with the reason it was not read. '
-    + 'That is everything you have of it, and a file the message does not mention did not reach you, so never guess at a file\'s contents, location, or why it failed beyond what the message says.';
+    + 'That is everything you have of it, and a file the message does not mention did not reach you, so never guess at a file\'s contents, location, or why it failed beyond what the message says.'
+    + (format !== undefined ? ` Replies in ${name}: ${format}` : '');
+};
+
+/**
+ * The longest reply-format line a channel may hand the prompt. Long enough
+ * for a voice channel's rules (what is read aloud, how short, what to leave
+ * out), short enough that it stays a line about the channel rather than a
+ * second persona.
+ */
+export const CHANNEL_REPLY_FORMAT_MAX = 800;
+
+/**
+ * A channel's reply-format line (`ChannelAdapter.replyFormat`) as the
+ * prompt carries it: one paragraph, or undefined when there is nothing
+ * usable. One that is too long is dropped whole rather than cut, since a
+ * rule cut in half can say the opposite of what it meant; the gateway
+ * warns about it when the channel starts.
+ */
+export const channelReplyFormat = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const line = value.replace(/\s+/g, ' ').trim();
+  return line.length > 0 && line.length <= CHANNEL_REPLY_FORMAT_MAX ? line : undefined;
 };
 
 /**
@@ -475,6 +506,21 @@ export const FRONT_NOTE =
   + 'Send a follow-up about a running job to it with agent.messageTask, answer "how is it going" from agent.tasks, '
   + 'and never say a job is done before its outcome arrives.';
 
+/**
+ * What a schedule's or event trigger's own firing is told (see
+ * `AgentRuntimeContext.firing`). Its message is an instruction saved when
+ * the schedule was set, and without this the agent answers it as a person
+ * typing: it trusts arguments written into it long ago, and posts "no
+ * change" on a run with nothing new, since it cannot tell that ending
+ * quietly is how a firing says nothing. The final reply line is what makes
+ * that possible: only `message.send` leaves a firing.
+ */
+export const FIRING_NOTE =
+  'This conversation is one of your own schedules or event triggers firing, not a person writing to you: it began with the instruction saved when that was set up. '
+  + 'Your final reply here is not posted anywhere; only message.send reaches anyone. '
+  + 'Tool names, arguments, ids and facts written into that instruction can be out of date, so check them against the tools and state you have now before you act on them. '
+  + 'When the instruction lets you stay quiet and nothing has changed since its last run, end without posting.';
+
 export const renderRuntimeSection = (
   runtime: AgentRuntimeContext | undefined,
   agent: Pick<AgentDefinition, 'credentials'>,
@@ -500,6 +546,9 @@ export const renderRuntimeSection = (
   }
   if (runtime.front === true) {
     lines.push(FRONT_NOTE);
+  }
+  if (runtime.firing === true) {
+    lines.push(FIRING_NOTE);
   }
   const credentials = agent.credentials ?? [];
   lines.push(
@@ -557,7 +606,7 @@ export const renderSystemPromptParts = (
     { kind: 'replies', text: renderReplySection(request.runtime?.language) },
     { kind: 'persona', text: renderPersonaSection(request.session.agent, { fallback: options.fallbackPersona ?? false }) },
     { kind: 'runtime', text: renderRuntimeSection(request.runtime, request.session.agent) },
-    { kind: 'channel', text: renderChannelSection(request.session, request.runtime?.conversation) },
+    { kind: 'channel', text: renderChannelSection(request.session, request.runtime?.conversation, request.runtime?.replyFormat) },
     { kind: 'memory', text: renderMemorySection(request.memory) },
     { kind: 'skills', text: renderSkillsSection(request.skills) },
   ];

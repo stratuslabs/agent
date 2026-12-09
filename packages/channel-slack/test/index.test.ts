@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -33,6 +33,7 @@ import {
   type SlackWebLike,
 } from '../src/index.ts';
 import { postToolPost } from '../src/reply.ts';
+import { SLACK_REPLY_FORMAT } from '../src/mrkdwn.ts';
 
 /**
  * The adapter with every agent on the `stream` reply mode, unless a test
@@ -433,6 +434,15 @@ const mention = (text: string, overrides: Partial<import('../src/index.ts').Slac
  * For tests that fill the in-memory records.
  */
 const silentMention = (ts: string, thread_ts: string) => mention('<@B-AVA>', { ts, thread_ts, files: [{ name: 'filler.bin' }] });
+
+test('the adapter tells its agents how replies look in Slack', () => {
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    createSocketClient: () => createFakeSocket(),
+    createWebClient: () => createFakeWeb('B-AVA', 'T1'),
+  });
+  assert.equal(adapter.replyFormat, SLACK_REPLY_FORMAT);
+});
 
 test('a channel mention dispatches with a thread-rooted session key and streams the reply', async () => {
   const socket = createFakeSocket();
@@ -5971,6 +5981,30 @@ test('an expired request retracts its own buttons', async () => {
   await adapter.stop();
 });
 
+test('a request a stop or restart cut short says it will be asked again, not that it was denied', async () => {
+  const { web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest());
+  await gateway.bus.emit({
+    type: 'tool.approval-resolved',
+    sessionId: 'slack:ava:T1:C1:100.1',
+    requestId: 'req-1',
+    answer: 'deny',
+    reason: 'interrupted',
+  });
+
+  const update = web.updates.at(-1);
+  assert.equal(buttonIds(update?.blocks).length, 0);
+  assert.match(update?.text ?? '', /it will ask again when it's back/);
+  assert.doesNotMatch(update?.text ?? '', /denied|Denied|Resolved/);
+
+  await adapter.stop();
+});
+
 test('a request that settles mid-post still has its buttons retracted', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
@@ -10515,6 +10549,106 @@ test('a repeat does not upload a file whose times were set back to before its tu
   await utimes(chart, new Date(recorded - 60_000), new Date(recorded - 60_000));
   const { web } = await replayWith(finishedTurnWithFile(chart, recorded));
   assert.deepEqual(web.uploads, []);
+});
+
+// ---- a tool's file is uploaded only as the file it is ---------------------
+
+/**
+ * A file only the daemon should read, and the two kinds of link an agent's
+ * shell could put where a tool's file was: a symbolic one and a hard one.
+ */
+const plantedLinks = async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-planted-'));
+  const secret = path.join(dir, 'credentials.json');
+  await writeFile(secret, 'the credential store');
+  const shot = path.join(dir, 'shot.png');
+  await writeFile(shot, 'png-bytes');
+  const linked = path.join(dir, 'linked.png');
+  await symlink(secret, linked);
+  const hard = path.join(dir, 'hard.png');
+  await link(secret, hard);
+  return { shot, linked, hard };
+};
+
+test('a tool\'s file swapped for a link is not uploaded, symbolic or hard, and its real files still are', async () => {
+  // The channel uploads by path after the tool returns, and the daemon
+  // reading it is held by no sandbox: a link the agent's shell put in the
+  // file's place would have it post whatever the link reaches.
+  const { shot, linked, hard } = await plantedLinks();
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const bus = new EventBus();
+  const warnings: string[] = [];
+  const gateway: GatewayLike = {
+    bus,
+    resolveApproval: () => false,
+    agents: () => [{ id: 'ava', name: 'Ava' }],
+    async dispatch(input) {
+      await bus.emit({
+        type: 'tool.completed',
+        sessionId: input.sessionId,
+        result: { callId: 'c1', toolName: 'browser.screenshot', ok: true, output: { file: linked, files: [hard, shot] } },
+      });
+      return sessionWithReply(input.sessionId, 'here you go');
+    },
+  };
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> screenshot please'));
+  await adapter.stop();
+
+  assert.deepEqual(web.uploads.map((entry) => [entry.filename, entry.contents]), [['shot.png', 'png-bytes']]);
+  assert.ok(warnings.some((line) => line.includes(linked) && line.includes('is a link')), warnings.join('\n'));
+  assert.ok(warnings.some((line) => line.includes(hard) && line.includes('another name')), warnings.join('\n'));
+  assert.equal(web.updates.at(-1)?.text, 'here you go');
+});
+
+test('a recovered turn\'s file swapped for a link is not posted', async () => {
+  const { linked } = await plantedLinks();
+  const { web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' },
+  ]);
+  gateway.sessionRouting = async () => ({
+    agentId: 'ava',
+    metadata: { channel: 'slack', team: 'T1', slackChannel: 'C1', slackThread: '100.1' },
+    reply: 'the recovered answer',
+  });
+  await adapter.start(gateway);
+  const sessionId = 'slack:ava:T1:C1:100.1';
+  await gateway.bus.emit({ type: 'tool.completed', sessionId, result: { callId: 'c1', toolName: 'browser.screenshot', ok: true, output: { file: linked } } });
+  await gateway.bus.emit({ type: 'session.completed', sessionId });
+  await adapter.stop();
+
+  assert.deepEqual(web.uploads, []);
+  assert.deepEqual(web.posts.map((post) => post.text), ['the recovered answer']);
+});
+
+test('a repeat does not upload a link, even one made before its turn', async () => {
+  // Older than the record, so no change time gives it away: the link
+  // itself is what is refused.
+  const { linked } = await plantedLinks();
+  const { web, warnings } = await replayWith(finishedTurnWithFile(linked, Date.now() + 1000));
+  assert.deepEqual(web.uploads, []);
+  assert.ok(warnings.some((line) => line.includes('is a link')), warnings.join('\n'));
+});
+
+test('an upload through resolveOutbound sends a file, and refuses a link', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.knownConversations.set('C-ENG', { is_member: true });
+  const adapter = await startedAdapterWith(web);
+  const connection = await adapter.resolveOutbound!({ agentId: 'ava', to: 'C-ENG' });
+  const { shot, linked, hard } = await plantedLinks();
+  await assert.rejects(() => connection.upload!(linked), /is a link/);
+  await assert.rejects(() => connection.upload!(hard), /another name/);
+  await connection.upload!(shot);
+  await adapter.stop();
+  assert.deepEqual(web.uploads.map((entry) => [entry.filename, entry.contents]), [['shot.png', 'png-bytes']]);
 });
 
 test('a redelivery the start-up sweep finished while it waited posts that outcome once, whoever posts it', async () => {

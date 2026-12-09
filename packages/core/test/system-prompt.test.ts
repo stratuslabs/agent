@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  CHANNEL_REPLY_FORMAT_MAX,
+  channelReplyFormat,
   conversationContextFrom,
   AgentRunner,
   DEFAULT_LANGUAGE,
@@ -9,6 +11,7 @@ import {
   isLanguageTag,
   renderSystemPromptParts,
   FRONT_NOTE,
+  FIRING_NOTE,
   renderSystemPromptSections,
   type MemoryEntry,
   type ModelProvider,
@@ -441,6 +444,39 @@ test('a channel name never reaches the prompt, and a person\'s only when it is p
   assert.equal(conversationContextFrom(undefined), undefined);
 });
 
+test('a channel can say how replies look there, and one that says nothing gets the section it always had', () => {
+  // The pager plugin put its reply rules in front of every message, and the
+  // shared rule "link it if this channel can show links" was a guess on
+  // every channel. The adapter that carries the agent says it once; the
+  // runtime hands it in per turn.
+  const channelOf = (runtime: object | undefined, metadata: object = { channel: 'slack' }): string | undefined => {
+    const input = { ...request(), ...(runtime !== undefined ? { runtime: runtime as never } : {}) };
+    input.session.metadata = metadata as never;
+    return renderSystemPromptParts(input).find((part) => part.kind === 'channel')?.text;
+  };
+
+  const plain = channelOf(undefined);
+  assert.ok(plain !== undefined);
+  assert.equal(channelOf({}), plain);
+  assert.equal(channelOf({ replyFormat: 'Links render.' }), `${plain} Replies in Slack: Links render.`);
+
+  // One paragraph, however the adapter wrote it.
+  assert.equal(channelOf({ replyFormat: '  Links render.\n\nTables do not.  ' }), `${plain} Replies in Slack: Links render. Tables do not.`);
+
+  // Nothing usable is the same as nothing said.
+  assert.equal(channelOf({ replyFormat: '   ' }), plain);
+  assert.equal(channelOf({ replyFormat: 42 }), plain);
+  assert.equal(channelOf({ replyFormat: 'x'.repeat(CHANNEL_REPLY_FORMAT_MAX + 1) }), plain);
+  assert.equal(channelOf({ replyFormat: 'x'.repeat(CHANNEL_REPLY_FORMAT_MAX) }), `${plain} Replies in Slack: ${'x'.repeat(CHANNEL_REPLY_FORMAT_MAX)}`);
+
+  // It belongs to the channel section, so a session no channel started has none.
+  assert.equal(channelOf({ replyFormat: 'Links render.' }, {}), undefined);
+
+  assert.equal(channelReplyFormat(' a\tb\n'), 'a b');
+  assert.equal(channelReplyFormat(''), undefined);
+  assert.equal(channelReplyFormat(undefined), undefined);
+});
+
 test('a front turn is told it is the conversation side, and any other turn is not', () => {
   const render = (front: boolean | undefined): string => {
     const input = { ...request(), runtime: { workspace: '/w', ...(front !== undefined ? { front } : {}) } };
@@ -458,6 +494,25 @@ test('a front turn is told it is the conversation side, and any other turn is no
   assert.doesNotMatch(front, /—/);
   assert.equal(render(undefined).includes(FRONT_NOTE), false);
   assert.equal(render(false).includes(FRONT_NOTE), false);
+});
+
+test('a schedule or trigger firing is told it is its own standing order, and any other turn is not', () => {
+  // A firing's message is a prompt saved days ago, and nothing told the
+  // agent so: it answered it like a person typing, trusted arguments
+  // written into it, and posted "no change" on runs with nothing new.
+  const render = (firing: boolean | undefined): string => {
+    const input = { ...request(), runtime: { workspace: '/w', ...(firing !== undefined ? { firing } : {}) } };
+    return renderSystemPromptParts(input).find((part) => part.kind === 'runtime')?.text ?? '';
+  };
+  const firing = render(true);
+  assert.ok(firing.includes(FIRING_NOTE));
+  assert.match(firing, /one of your own schedules or event triggers firing, not a person writing to you/);
+  assert.match(firing, /Your final reply here is not posted anywhere; only message\.send reaches anyone\./);
+  assert.match(firing, /can be out of date, so check them against the tools and state you have now/);
+  assert.match(firing, /When the instruction lets you stay quiet and nothing has changed since its last run, end without posting\./);
+  assert.doesNotMatch(firing, /—/);
+  assert.equal(render(undefined).includes(FIRING_NOTE), false);
+  assert.equal(render(false).includes(FIRING_NOTE), false);
 });
 
 test('a host that says how the agent runs tells it where its soul is, and that it is already loaded', () => {

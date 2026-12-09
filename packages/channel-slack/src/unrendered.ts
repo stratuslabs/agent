@@ -9,7 +9,6 @@
  * over there, and the adapter calls it exactly where they were. Nothing
  * here is public.
  */
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   CONVERSATION_METADATA_KEY,
@@ -29,6 +28,7 @@ import {
   type ReportedOutcome,
 } from './reply.ts';
 import type { AgentConnection } from './connection.ts';
+import { readNamedFile } from './uploads.ts';
 
 /** What createUnrenderedOutcomes closes over: values createSlackChannelAdapter owns. */
 export interface UnrenderedOutcomesDeps {
@@ -134,7 +134,7 @@ export const createUnrenderedOutcomes = ({
         continue;
       }
       try {
-        const data = await readFile(filePath);
+        const data = await readNamedFile(filePath);
         await connection.web.files.uploadV2({
           channel_id: channel,
           file: data,

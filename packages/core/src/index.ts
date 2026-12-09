@@ -367,7 +367,7 @@ export const isStoppedEarlyReason = (value: unknown): value is StoppedEarlyReaso
   typeof value === 'string' && (STOPPED_EARLY_REASONS as readonly string[]).includes(value);
 
 /** Reads the checkpoint off a session, if it is parked. */
-export const readPendingApproval = (session: Session): PendingApprovalRecord | undefined => {
+export const readPendingApproval = (session: Partial<Pick<Session, 'metadata'>>): PendingApprovalRecord | undefined => {
   const raw = session.metadata?.[PENDING_APPROVAL_METADATA_KEY];
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return undefined;
@@ -752,6 +752,9 @@ export class RunAbortedError extends Error {
    * continued once (`Message.continuedAfterCrash`) or one that could have
    * reached a harness (`Message.hostedLoop`), which are failed, and never
    * for an unkeyed turn, whose caller was promised nothing and is told now.
+   * A turn the abort finds waiting on a person is left parked, keyed or
+   * not, with its checkpoint, for the next start to ask again
+   * (`leftForNextStart`).
    */
   readonly resumable: boolean;
 
@@ -1007,6 +1010,8 @@ export {
 
 // The system prompt, in its own module (see the top of system-prompt.ts).
 export {
+  CHANNEL_REPLY_FORMAT_MAX,
+  channelReplyFormat,
   claudeModelBase,
   DEFAULT_LANGUAGE,
   describeEffort,
@@ -1022,6 +1027,7 @@ export {
   renderReplySection,
   renderRuntimeSection,
   FRONT_NOTE,
+  FIRING_NOTE,
   renderSkillsSection,
   renderSystemPrompt,
   renderSystemPromptParts,

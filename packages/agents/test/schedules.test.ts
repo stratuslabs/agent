@@ -17,9 +17,11 @@ import {
   nextFireAfter,
   parseCronExpression,
   parseInterval,
+  planScheduleExtension,
   SCHEDULE_AT_TOOL_NAME,
   SCHEDULE_CANCEL_TOOL_NAME,
   SCHEDULE_EVERY_TOOL_NAME,
+  SCHEDULE_EXTEND_TOOL_NAME,
   SCHEDULE_ON_TOOL_NAME,
   SCHEDULE_LIST_TOOL_NAME,
   type ScheduleCreateInput,
@@ -96,6 +98,91 @@ test('describeCadence renders the operator-facing line', () => {
   assert.equal(describeCadence({ kind: 'at', at: '2026-09-01T07:00:00.000Z' }), 'once at 2026-09-01T07:00:00.000Z');
 });
 
+// ---- slowing a schedule ------------------------------------------------------
+
+const recurring = (cadence: ScheduleRecord['cadence'], nextFireAt: string, overrides: Partial<ScheduleRecord> = {}): ScheduleRecord => ({
+  id: 'sched-1',
+  agentId: 'ava',
+  cadence,
+  prompt: 'check the repo',
+  createdAt: '2026-01-15T00:00:00.000Z',
+  nextFireAt,
+  ...overrides,
+});
+
+test('slowing an interval schedule keeps its phase: the last slot plus the new interval', () => {
+  const next = new Date(2026, 0, 15, 6, 40);
+  const record = recurring({ kind: 'every', intervalMs: 1_800_000 }, next.toISOString());
+  const planned = planScheduleExtension(record, { kind: 'every', intervalMs: 7_200_000 }, new Date(2026, 0, 15, 6, 15));
+  // Last slot 6:10, so the first slot at the new pace is 8:10, never sooner than 6:40.
+  assert.deepEqual(planned, new Date(2026, 0, 15, 8, 10));
+});
+
+test('an interval schedule only gets longer, and only as an interval', () => {
+  const record = recurring({ kind: 'every', intervalMs: 7_200_000 }, new Date().toISOString());
+  const now = new Date();
+  assert.throws(() => planScheduleExtension(record, { kind: 'every', intervalMs: 1_800_000 }, now), /isn't slower than every 2h/);
+  assert.throws(() => planScheduleExtension(record, { kind: 'every', intervalMs: 7_200_000 }, now), /isn't slower than every 2h/);
+  assert.throws(() => planScheduleExtension(record, { kind: 'cron', expression: '0 7 * * *' }, now), /longer "every"/);
+  // Past year 9999 a slot sorts as due on every tick, so that's refused, not stored.
+  assert.throws(() => planScheduleExtension(record, { kind: 'every', intervalMs: parseInterval('3000000d')! }, now), /too long to schedule/);
+});
+
+test('a cron schedule takes only a cron that fires at some of the times it already does', () => {
+  const now = new Date(2026, 0, 15, 21, 15); // a Thursday
+  const halfHourly = recurring({ kind: 'cron', expression: '10,40 * * * *' }, new Date(2026, 0, 15, 21, 40).toISOString());
+  assert.deepEqual(
+    planScheduleExtension(halfHourly, { kind: 'cron', expression: '10 */2 * * *' }, now),
+    new Date(2026, 0, 15, 22, 10),
+  );
+  // Fewer firings, but at minutes the current one never uses.
+  assert.throws(() => planScheduleExtension(halfHourly, { kind: 'cron', expression: '0 */2 * * *' }, now), /fires at times/);
+  // The same times spelled another way slow nothing.
+  assert.throws(() => planScheduleExtension(halfHourly, { kind: 'cron', expression: '40,10 * * * *' }, now), /same times/);
+  assert.throws(() => planScheduleExtension(halfHourly, { kind: 'every', intervalMs: 7_200_000 }, now), /a cron that fires/);
+
+  const daily = recurring({ kind: 'cron', expression: '0 9 * * *' }, new Date(2026, 0, 16, 9, 0).toISOString());
+  assert.deepEqual(planScheduleExtension(daily, { kind: 'cron', expression: '0 9 * * 1' }, now), new Date(2026, 0, 19, 9, 0));
+  assert.deepEqual(planScheduleExtension(daily, { kind: 'cron', expression: '0 9 * 3 *' }, now), new Date(2026, 2, 1, 9, 0));
+  // Matches no real date: that is a cancel, and says so.
+  assert.throws(() => planScheduleExtension(daily, { kind: 'cron', expression: '0 9 31 2 *' }, now), /never fires/);
+
+  // Day fields: Mondays only is not inside "the 1st of each month", and with
+  // both day fields set a day matches on either (vixie), so "the 1st, and
+  // Mondays" is not inside "Mondays" while "Mondays" is inside it.
+  const firsts = recurring({ kind: 'cron', expression: '0 9 1 * *' }, new Date(2026, 1, 1, 9, 0).toISOString());
+  assert.throws(() => planScheduleExtension(firsts, { kind: 'cron', expression: '0 9 * * 1' }, now), /fires at times/);
+  const mondays = recurring({ kind: 'cron', expression: '0 9 * * 1' }, new Date(2026, 0, 19, 9, 0).toISOString());
+  assert.throws(() => planScheduleExtension(mondays, { kind: 'cron', expression: '0 9 1 * 1' }, now), /fires at times/);
+  const firstsAndMondays = recurring({ kind: 'cron', expression: '0 9 1 * 1' }, new Date(2026, 0, 19, 9, 0).toISOString());
+  assert.deepEqual(planScheduleExtension(firstsAndMondays, { kind: 'cron', expression: '0 9 * * 1' }, now), new Date(2026, 0, 19, 9, 0));
+});
+
+test('a one-shot and an event trigger cannot be slowed', () => {
+  const now = new Date();
+  const once = recurring({ kind: 'at', at: new Date(Date.now() + 60_000).toISOString() }, new Date(Date.now() + 60_000).toISOString());
+  assert.throws(() => planScheduleExtension(once, { kind: 'every', intervalMs: 7_200_000 }, now), /only a recurring schedule/);
+  const trigger: ScheduleRecord = {
+    id: 'trig-1',
+    agentId: 'ava',
+    cadence: { kind: 'event', source: 'github', filter: { exact: { type: 'push' } } },
+    prompt: 'look',
+    createdAt: new Date().toISOString(),
+  };
+  assert.throws(() => planScheduleExtension(trigger, { kind: 'every', intervalMs: 7_200_000 }, now), /only a recurring schedule/);
+});
+
+test('a slowed schedule lists the cadence it was approved at beside the one it runs at', () => {
+  const record = recurring({ kind: 'every', intervalMs: 7_200_000 }, new Date().toISOString(), {
+    approvedCadence: { kind: 'every', intervalMs: 1_800_000 },
+  });
+  const described = describeSchedule(record);
+  assert.equal(described.cadence, 'every 2h');
+  assert.equal(described.approvedCadence, 'every 30m');
+  const { approvedCadence: _approved, ...asSet } = record;
+  assert.equal(describeSchedule(asSet).approvedCadence, undefined);
+});
+
 test('canonicalDestination normalizes the channel kind, never the native id', () => {
   assert.equal(canonicalDestination({ channel: 'Slack', to: 'C0123' }), 'slack:C0123');
   assert.notEqual(canonicalDestination({ channel: 'slack', to: 'c0123' }), 'slack:C0123');
@@ -106,12 +193,14 @@ test('canonicalDestination normalizes the channel kind, never the native id', ()
 interface HandleCalls {
   created: ScheduleCreateInput[];
   cancelled: Array<{ agentId: string; scheduleId: string }>;
+  extended: Array<{ agentId: string; scheduleId: string; cadence: ScheduleRecord['cadence'] }>;
 }
 
 const fakeHandle = (records: ScheduleRecord[] = []): SchedulerHandle & HandleCalls => {
   const handle: SchedulerHandle & HandleCalls = {
     created: [],
     cancelled: [],
+    extended: [],
     async create(input) {
       handle.created.push(input);
       return {
@@ -131,6 +220,11 @@ const fakeHandle = (records: ScheduleRecord[] = []): SchedulerHandle & HandleCal
       handle.cancelled.push({ agentId, scheduleId });
       return records.some((record) => record.id === scheduleId && record.agentId === agentId);
     },
+    async extend(agentId, scheduleId, cadence) {
+      handle.extended.push({ agentId, scheduleId, cadence });
+      const found = records.find((record) => record.id === scheduleId && record.agentId === agentId);
+      return found ? { ...found, cadence, approvedCadence: found.approvedCadence ?? found.cadence } : undefined;
+    },
   };
   return handle;
 };
@@ -141,7 +235,7 @@ const toolNamed = (tools: ReturnType<typeof createScheduleTools>, name: string) 
   return tool;
 };
 
-test('the schedule toolset splits risk: creation is gated, list and cancel are safe', () => {
+test('the schedule toolset splits risk: creation is gated, list, cancel and extend are safe', () => {
   const tools = createScheduleTools(fakeHandle());
   const byName = new Map(tools.map((tool) => [tool.name, tool.risk]));
   assert.equal(byName.get('schedule.every'), 'gated');
@@ -149,6 +243,8 @@ test('the schedule toolset splits risk: creation is gated, list and cancel are s
   assert.equal(byName.get('schedule.on'), 'gated');
   assert.equal(byName.get('schedule.list'), 'safe');
   assert.equal(byName.get('schedule.cancel'), 'safe');
+  // Slowing only ever removes firings a person already approved, like cancel.
+  assert.equal(byName.get('schedule.extend'), 'safe');
   // Only the listing changes nothing, so only it may run alongside other calls.
   assert.deepEqual(tools.filter((tool) => tool.readOnly === true).map((tool) => tool.name), ['schedule.list']);
 });
@@ -383,6 +479,45 @@ test('schedule.list and schedule.cancel act as the calling agent, never another'
   const cancelled = await cancel.execute({ id: 'sched-ava' }, sessionFor('ava')) as JsonObject;
   assert.equal(cancelled.cancelled, true);
   assert.deepEqual(handle.cancelled.at(-1), { agentId: 'ava', scheduleId: 'sched-ava' });
+});
+
+test('schedule.extend is safe, slows only the calling agent\'s schedule, and takes exactly one of every or cron', async () => {
+  const records: ScheduleRecord[] = [
+    {
+      id: 'sched-ava',
+      agentId: 'ava',
+      cadence: { kind: 'every', intervalMs: 1_800_000 },
+      prompt: 'mine',
+      createdAt: new Date().toISOString(),
+      nextFireAt: new Date().toISOString(),
+    },
+  ];
+  const handle = fakeHandle(records);
+  const extend = toolNamed(createScheduleTools(handle), SCHEDULE_EXTEND_TOOL_NAME);
+  assert.equal(extend.risk, 'safe');
+  assert.notEqual(extend.readOnly, true);
+  const session = sessionFor('ava');
+
+  await assert.rejects(() => extend.execute({ every: '2h' }, session), /non-empty "id"/);
+  await assert.rejects(() => extend.execute({ id: 'sched-ava' }, session), /exactly one/);
+  await assert.rejects(() => extend.execute({ id: 'sched-ava', every: '2h', cron: '0 7 * * *' }, session), /exactly one/);
+  await assert.rejects(() => extend.execute({ id: 'sched-ava', every: 'later' }, session), /Not an interval/);
+  await assert.rejects(() => extend.execute({ id: 'sched-ava', cron: 'hourly' }, session), /five fields/);
+  assert.equal(handle.extended.length, 0);
+
+  await assert.rejects(() => extend.execute({ id: 'sched-bea', every: '2h' }, session), /No schedule of yours has id sched-bea/);
+  await assert.rejects(() => extend.execute({ id: 'sched-ava', every: '2h' }, sessionFor('bea')), /No schedule of yours/);
+
+  const result = await extend.execute({ id: ' sched-ava ', every: '2h' }, session) as { extended: boolean; schedule: JsonObject };
+  assert.equal(result.extended, true);
+  assert.equal(result.schedule.cadence, 'every 2h');
+  assert.equal(result.schedule.approvedCadence, 'every 30m');
+  // Not the prompt: another session may have written it, at a lower label.
+  assert.equal(result.schedule.prompt, undefined);
+  assert.deepEqual(handle.extended.at(-1), { agentId: 'ava', scheduleId: 'sched-ava', cadence: { kind: 'every', intervalMs: 7_200_000 } });
+
+  await extend.execute({ id: 'sched-ava', cron: '10 */2 * * *' }, session);
+  assert.deepEqual(handle.extended.at(-1)?.cadence, { kind: 'cron', expression: '10 */2 * * *' });
 });
 
 // ---- message.send ------------------------------------------------------------

@@ -11,18 +11,21 @@ import {
   carriesKey,
   latestTurnReply,
   PENDING_APPROVAL_METADATA_KEY,
+  RunAbortedError,
   type JsonObject,
   type PluginContext,
   type ProviderResponse,
   type Session,
   type StratusEvent,
+  type ToolCall,
+  type ToolRisk,
 } from '@stratusagent/core';
-import { TASK_ID_METADATA_KEY } from '@stratusagent/agents';
+import { SCHEDULE_ID_METADATA_KEY, TASK_ID_METADATA_KEY } from '@stratusagent/agents';
 import { createPermissionPolicy } from '@stratusagent/permissions';
 import type { OptionalModuleHost } from '@stratusagent/plugins';
 import { fleetDbIn } from '@stratusagent/state';
 
-import { ABANDONED_TURN_ERROR, createGateway, type ApprovalTransport } from '../src/index.ts';
+import { ABANDONED_TURN_ERROR, createGateway, GatewayStoppingError, SqliteScheduleStore, type ApprovalTransport } from '../src/index.ts';
 import { ShardedSessionStore } from '../src/sessions.ts';
 import { TASK_CUT_OFF_ERROR, taskFallbackKey, taskOutcomeKey } from '../src/task-settle.ts';
 import { newTaskId, SqliteTaskStore, taskPromptDigest, type TaskRow } from '../src/tasks.ts';
@@ -115,8 +118,11 @@ const taskGateway = async (options: {
   stopDrainTimeoutMs?: number;
   /** Subscribed to the bus before the gateway starts, so the startup sweep's events are heard too. */
   onEvent?: (event: StratusEvent) => void;
-  /** Gated calls are asked through the gateway's approval broker, as `stratus serve` does, instead of allowed. */
-  approvals?: 'remote';
+  /**
+   * Gated calls are asked through the gateway's approval broker, as `stratus serve` does, instead of allowed.
+   * 'remote-unsignalled' asks without handing the broker the turn's signal, as a policy that ignores it would.
+   */
+  approvals?: 'remote' | 'remote-unsignalled';
   /** Each agent's turn time limit; the shared default for the rest. */
   turnTimeLimitMsFor?: (agentId: string) => number | undefined;
 } = {}) => {
@@ -279,7 +285,14 @@ const taskGateway = async (options: {
           approvals: (transport: ApprovalTransport) =>
             createPermissionPolicy({ mode: 'remote', request: transport.request, destinations: transport.destinations }),
         }
-      : { approvals: new AllowAllApprovalPolicy() }),
+      : options.approvals === 'remote-unsignalled'
+        ? {
+            approvals: (transport: ApprovalTransport) => ({
+              approve: async ({ session, call, risk }: { session: Session; call: ToolCall; risk: ToolRisk }) =>
+                risk === 'safe' || (await transport.request({ session, call, risk })).answer !== 'deny',
+            }),
+          }
+        : { approvals: new AllowAllApprovalPolicy() }),
     ...(options.tasks !== undefined ? { tasks: options.tasks } : {}),
     ...(options.held === true ? { held: true } : {}),
     ...(options.stopDrainTimeoutMs !== undefined ? { stopDrainTimeoutMs: options.stopDrainTimeoutMs } : {}),
@@ -1306,6 +1319,228 @@ test('approvals: a worker\'s gated call is asked in the conversation that starte
   } finally {
     await fixture.stop();
   }
+});
+
+test('approvals: an ordinary turn waiting on a person when the daemon stops is asked again by the next start, and runs once on a yes', async () => {
+  // Not a task: Mia is asked directly, and her gated call parks on the
+  // gateway's broker as it does under `stratus serve`.
+  const events: StratusEvent[] = [];
+  const fixture = await taskGateway({ approvals: 'remote', onEvent: (event) => events.push(event) });
+  const origin = 'fixture:mia:C90';
+  const turn = fixture.gateway.dispatch({
+    sessionId: origin,
+    agentId: 'mia',
+    userMessage: JSON.stringify({ tool: 'fixture.gated' }),
+    idempotencyKey: 'fixture:C90:1',
+    metadata: { channel: 'fixture', conversation: { kind: 'public', thread: true, threadRoot: '1700.1' } },
+  }).then(() => undefined, (error: unknown) => error);
+  let first: ReturnType<typeof fixture.gateway.pendingApprovals>[number] | undefined;
+  try {
+    await until('the turn to ask', () => fixture.gateway.pendingApprovals().length === 1);
+    first = fixture.gateway.pendingApprovals()[0];
+  } finally {
+    await fixture.stop();
+  }
+  assert.ok(first);
+
+  // Its caller hears the turn was cut short and goes on after the start.
+  const ended = await turn;
+  assert.ok(ended instanceof GatewayStoppingError, String(ended));
+  assert.match(ended.message, /cut short and continues when it is started again/);
+  // The question was withdrawn as interrupted, not denied, and nothing
+  // recorded an answer or failed the turn.
+  const resolved = events.find((event) => event.type === 'tool.approval-resolved' && event.requestId === first.requestId);
+  assert.equal(resolved?.type === 'tool.approval-resolved' ? resolved.reason : undefined, 'interrupted');
+  assert.equal(events.some((event) => event.type === 'tool.denied'), false);
+  assert.equal(events.some((event) => event.type === 'session.failed' && event.sessionId === origin), false);
+  let parkedAt: unknown;
+  await editSessions(fixture.home, async (store) => {
+    const left = await store.get(origin);
+    assert.equal(left?.status, 'pending_approval');
+    const record = left?.metadata?.[PENDING_APPROVAL_METADATA_KEY] as { call?: unknown; parkedAt?: unknown } | undefined;
+    assert.deepEqual(record?.call, first.call);
+    parkedAt = record?.parkedAt;
+    assert.equal(left?.messages.some((message) => message.toolResult?.callId === first.call.id), false);
+  });
+
+  // The next start asks the same call again, with the window it started with.
+  const next = await taskGateway({ approvals: 'remote', home: fixture.home });
+  try {
+    await until('the next start to ask again', () => next.gateway.pendingApprovals().length === 1);
+    const again = next.gateway.pendingApprovals()[0]!;
+    assert.equal(again.sessionId, origin);
+    assert.deepEqual(again.call, first.call);
+    assert.equal(again.parkedAt, parkedAt);
+    assert.equal(next.gateway.resolveApproval({ requestId: again.requestId, answer: 'once', actor: 'U1' }), true);
+    await until('the turn to finish', async () => (await next.gateway.store.get(origin))?.status === 'completed');
+    const done = (await next.gateway.store.get(origin))!;
+    assert.match(latestTurnReply(done) ?? '', /tool said: .*"ok":true,"output":"gated ran"/);
+    assert.equal(done.messages.filter((message) => message.toolResult?.callId === first.call.id).length, 1, 'the call ran once');
+  } finally {
+    await next.stop();
+  }
+});
+
+test('approvals: a call asked again at start and stopped again before anyone answers is asked a third time, keyed or not', async () => {
+  for (const keyed of [true, false]) {
+    const origin = keyed ? 'fixture:mia:C93' : 'fixture:mia:C94';
+    const fixture = await taskGateway({ approvals: 'remote' });
+    const turn = fixture.gateway.dispatch({
+      sessionId: origin,
+      agentId: 'mia',
+      userMessage: JSON.stringify({ tool: 'fixture.gated' }),
+      ...(keyed ? { idempotencyKey: 'fixture:C93:1' } : {}),
+      metadata: { channel: 'fixture', conversation: { kind: 'public', thread: true, threadRoot: '1700.1' } },
+    }).then(() => undefined, (error: unknown) => error);
+    let first: ReturnType<typeof fixture.gateway.pendingApprovals>[number] | undefined;
+    try {
+      await until('the turn to ask', () => fixture.gateway.pendingApprovals().length === 1);
+      first = fixture.gateway.pendingApprovals()[0];
+    } finally {
+      await fixture.stop();
+    }
+    await turn;
+    assert.ok(first);
+
+    // The second start asks again, and is stopped again before an answer.
+    const events: StratusEvent[] = [];
+    const second = await taskGateway({ approvals: 'remote', home: fixture.home, onEvent: (event) => events.push(event) });
+    let again: ReturnType<typeof second.gateway.pendingApprovals>[number] | undefined;
+    try {
+      await until('the second start to ask again', () => second.gateway.pendingApprovals().length === 1);
+      again = second.gateway.pendingApprovals()[0];
+    } finally {
+      await second.stop();
+    }
+    assert.deepEqual(again?.call, first.call);
+    const resolved = events.find((event) => event.type === 'tool.approval-resolved' && event.requestId === again?.requestId);
+    assert.equal(resolved?.type === 'tool.approval-resolved' ? resolved.reason : undefined, 'interrupted', `keyed: ${keyed}`);
+    assert.equal(events.some((event) => event.type === 'session.failed' && event.sessionId === origin), false, `keyed: ${keyed}`);
+    await editSessions(fixture.home, async (store) => {
+      const left = await store.get(origin);
+      assert.equal(left?.status, 'pending_approval', `keyed: ${keyed}`);
+      assert.ok(left?.metadata?.[PENDING_APPROVAL_METADATA_KEY], `keyed: ${keyed}: the checkpoint is still there for the next start`);
+    });
+
+    // And the third asks it once more; a yes runs it once.
+    const third = await taskGateway({ approvals: 'remote', home: fixture.home });
+    try {
+      await until('the third start to ask again', () => third.gateway.pendingApprovals().length === 1);
+      const last = third.gateway.pendingApprovals()[0]!;
+      assert.deepEqual(last.call, first.call);
+      assert.equal(third.gateway.resolveApproval({ requestId: last.requestId, answer: 'once', actor: 'U1' }), true);
+      await until('the turn to finish', async () => (await third.gateway.store.get(origin))?.status === 'completed');
+      const done = (await third.gateway.store.get(origin))!;
+      assert.equal(done.messages.filter((message) => message.toolResult?.callId === first.call.id).length, 1, 'the call ran once');
+    } finally {
+      await third.stop();
+    }
+  }
+});
+
+test('approvals: a one-shot\'s firing asked again at start and stopped again keeps its row, which goes once it is answered', async () => {
+  const origin = 'fixture:mia:C95';
+  const fixture = await taskGateway({ approvals: 'remote' });
+  const turn = fixture.gateway.dispatch({
+    sessionId: origin,
+    agentId: 'mia',
+    userMessage: JSON.stringify({ tool: 'fixture.gated' }),
+    metadata: { channel: 'fixture', conversation: { kind: 'public', thread: true, threadRoot: '1700.1' } },
+  }).then(() => undefined, (error: unknown) => error);
+  try {
+    await until('the turn to ask', () => fixture.gateway.pendingApprovals().length === 1);
+  } finally {
+    await fixture.stop();
+  }
+  await turn;
+  // Made the parked firing of a spent one-shot, as the scheduler leaves
+  // one: the row's slot is used, and the row stays as the approval's scope.
+  await editSessions(fixture.home, async (store) => {
+    const left = (await store.get(origin))!;
+    left.metadata = { ...left.metadata, [SCHEDULE_ID_METADATA_KEY]: 'once-1' };
+    await store.save(left);
+  });
+  const seeded = new SqliteScheduleStore(fleetDbIn(stateOf(fixture.home)));
+  seeded.insert({
+    id: 'once-1',
+    agentId: 'mia',
+    cadence: { kind: 'at', at: '2026-01-01T00:00:00.000Z' },
+    prompt: 'do the thing',
+    createdAt: '2025-12-31T00:00:00.000Z',
+    lastFiredAt: '2026-01-01T00:00:00.100Z',
+    lastSessionId: origin,
+  });
+  seeded.close();
+
+  const second = await taskGateway({ approvals: 'remote', home: fixture.home });
+  try {
+    await until('the second start to ask again', () => second.gateway.pendingApprovals().length === 1);
+  } finally {
+    await second.stop();
+  }
+  const kept = new SqliteScheduleStore(fleetDbIn(stateOf(fixture.home)));
+  try {
+    assert.ok(kept.get('once-1'), 'the row stays while its firing is parked');
+  } finally {
+    kept.close();
+  }
+
+  const third = await taskGateway({ approvals: 'remote', home: fixture.home });
+  try {
+    await until('the third start to ask again', () => third.gateway.pendingApprovals().length === 1);
+    const last = third.gateway.pendingApprovals()[0]!;
+    assert.equal(third.gateway.resolveApproval({ requestId: last.requestId, answer: 'once', actor: 'U1' }), true);
+    await until('the firing to finish', async () => (await third.gateway.store.get(origin))?.status === 'completed');
+    await until('its row to be retired', () => !third.gateway.schedules().some((record) => record.id === 'once-1'));
+  } finally {
+    await third.stop();
+  }
+});
+
+test('approvals: a stop still ends a wait whose policy never handed on the turn\'s signal, and leaves the call parked', async () => {
+  const events: StratusEvent[] = [];
+  const fixture = await taskGateway({ approvals: 'remote-unsignalled', onEvent: (event) => events.push(event) });
+  const origin = 'fixture:mia:C92';
+  const turn = fixture.gateway.dispatch({
+    sessionId: origin,
+    agentId: 'mia',
+    userMessage: JSON.stringify({ tool: 'fixture.gated' }),
+    metadata: { channel: 'fixture', conversation: { kind: 'public', thread: true, threadRoot: '1700.1' } },
+  }).then(() => undefined, (error: unknown) => error);
+  try {
+    await until('the turn to ask', () => fixture.gateway.pendingApprovals().length === 1);
+  } finally {
+    // Nothing but the stop can end this wait; a stop that only aborted the
+    // turn would wait on it forever.
+    await fixture.stop();
+  }
+  const ended = await turn;
+  assert.ok(ended instanceof RunAbortedError && ended.resumable, String(ended));
+  const resolved = events.find((event) => event.type === 'tool.approval-resolved');
+  assert.equal(resolved?.type === 'tool.approval-resolved' ? resolved.reason : undefined, 'interrupted');
+  await editSessions(fixture.home, async (store) => {
+    const left = await store.get(origin);
+    assert.equal(left?.status, 'pending_approval');
+    assert.ok(left?.metadata?.[PENDING_APPROVAL_METADATA_KEY], 'the checkpoint is still there for the next start');
+  });
+});
+
+test('approvals: a background task waiting on a person when the daemon stops is still answered no, and carries on', async () => {
+  // The restart sweep fails a parked worker rather than asking again, so a
+  // stop leaves it nothing to wait for: its question is denied as before.
+  const events: StratusEvent[] = [];
+  const fixture = await taskGateway({ approvals: 'remote', onEvent: (event) => events.push(event) });
+  let workerSessionId: string | undefined;
+  try {
+    const task = (fixture.delegated(await fixture.ask('fixture:ava:C91', { to: 'mia', prompt: 'GATED-91', background: true })).output as { task: string }).task;
+    await until('the worker to ask', () => fixture.gateway.pendingApprovals().length === 1);
+    workerSessionId = fixture.rows.get(task)?.workerSessionId;
+  } finally {
+    await fixture.stop();
+  }
+  const resolved = events.find((event) => event.type === 'tool.approval-resolved');
+  assert.equal(resolved?.type === 'tool.approval-resolved' ? resolved.reason : undefined, 'cancelled');
+  assert.ok(events.some((event) => event.type === 'tool.denied' && event.sessionId === workerSessionId));
 });
 
 test('approvals: a task is running again once its question is answered, denied or not', async () => {

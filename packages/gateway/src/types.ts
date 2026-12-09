@@ -188,6 +188,8 @@ export interface GatewayChannelAdapter {
   credentialReplaceForms?: boolean;
   /** See `ChannelAdapter.credentialEnvForms`. */
   credentialEnvForms?: boolean;
+  /** See `ChannelAdapter.replyFormat`. */
+  replyFormat?: string;
   /** See `ChannelAdapter.say`. */
   say?(request: { sessionId: string; agentId: string; text: string }): Promise<void>;
   /**

@@ -633,6 +633,20 @@ export interface ChannelAdapter {
   start(gateway: GatewayLike): Promise<void>;
   stop(): Promise<void>;
   /**
+   * How a reply looks in this channel, for the agent's system prompt: what
+   * renders (links, markdown, lists) and any limit the surface puts on a
+   * reply ("read aloud, keep it under 15 words"). One or two plain
+   * sentences, at most `CHANNEL_REPLY_FORMAT_MAX` characters; anything
+   * longer is ignored, with a warning when the channel starts.
+   *
+   * It reaches every turn this adapter carries, after "Where you are", so
+   * it is fixed text the adapter's own code wrote: never a channel's or a
+   * person's name, a message, or anything else someone outside the code
+   * chose. Optional: a channel that leaves it out gets the prompt it
+   * always had.
+   */
+  replyFormat?: string;
+  /**
    * The write side of an addressable destination — what `message.send` and
    * schedule-creation validation resolve. Optional because it is a
    * capability, not a courtesy: a transport with no concept of a

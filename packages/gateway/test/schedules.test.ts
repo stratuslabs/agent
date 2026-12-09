@@ -628,6 +628,30 @@ test('a one-shot fires once and its row is retired after the firing settles', as
   store.close();
 });
 
+test('a one-shot whose firing a stop left waiting on a person keeps its row for the next start', async () => {
+  const home = await newHome();
+  const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));
+  let firing: string | undefined;
+  const runtime = runtimeWith(store, {
+    // What a planned stop does to a firing parked on a person: the turn is
+    // cut off, and its session is left parked for the next start to ask again.
+    dispatch: async (input) => {
+      firing = input.sessionId;
+      throw new Error('stopping');
+    },
+    sessionStatus: async (sessionId) => (sessionId === firing ? 'pending_approval' : 'completed'),
+  });
+  const at = new Date(Date.now() - 5).toISOString();
+  store.insert(record({ id: 'once', cadence: { kind: 'at', at }, nextFireAt: at }));
+  await runtime.start();
+  await waitFor(() => firing !== undefined, 'the one-shot to fire');
+  runtime.stop();
+  await runtime.drain();
+  // The row is that question's scope, as the start sweep keeps it.
+  assert.ok(store.get('once'), 'the parked firing\'s row stays');
+  store.close();
+});
+
 test('a restart during a firing does not double-run it', async () => {
   const home = await newHome();
   const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));
@@ -1425,6 +1449,219 @@ test('an external message cannot ride a live firing\'s session to borrow the gra
   await gateway.stop();
   // The firing itself ran; the injection never did.
   assert.equal(fetchCalls, 1);
+});
+
+// ---- slowing a schedule --------------------------------------------------------
+
+test('extend slows a schedule in place: new cadence and slot, the approved cadence kept, nothing else changed', async () => {
+  const home = await newHome();
+  const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));
+  const notices: Array<{ agentId: string; destination: JsonObject; text: string }> = [];
+  const logs: string[] = [];
+  const runtime = runtimeWith(store, {
+    notify: async (agentId, destination, text) => {
+      notices.push({ agentId, destination: { ...destination }, text });
+    },
+    log: (line) => logs.push(line),
+  });
+  const slot = new Date(Date.now() + 20 * 60_000);
+  store.insert(record({
+    id: 'loop',
+    cadence: { kind: 'every', intervalMs: 1_800_000 },
+    nextFireAt: slot.toISOString(),
+    destination: { channel: 'slack', to: 'C-ENG', thread: '1700000000.000100' },
+    trust: 'external',
+    approvedBy: 'U-APPROVER',
+    createdBy: 'sess-0',
+    lastFiredAt: new Date(slot.getTime() - 1_800_000).toISOString(),
+    lastSessionId: 'schedule:loop:earlier',
+    stoppedEarlyStreak: 1,
+  }));
+  const before = store.get('loop')!;
+
+  const slowed = await runtime.handle.extend('ava', 'loop', { kind: 'every', intervalMs: 7_200_000 });
+  const after = store.get('loop')!;
+  assert.deepEqual(slowed, after);
+  assert.deepEqual(after.cadence, { kind: 'every', intervalMs: 7_200_000 });
+  assert.deepEqual(after.approvedCadence, { kind: 'every', intervalMs: 1_800_000 });
+  // The last slot plus the new interval: never sooner than the slot it had.
+  assert.equal(after.nextFireAt, new Date(slot.getTime() - 1_800_000 + 7_200_000).toISOString());
+  // What a person approved, and the run history, are as they were.
+  const { cadence: _cadence, approvedCadence: _approved, nextFireAt: _next, ...kept } = after;
+  const { cadence: _cadenceBefore, nextFireAt: _nextBefore, ...keptBefore } = before;
+  assert.deepEqual(kept, keptBefore);
+
+  // Where it reports hears it, in the thread it reports to.
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]?.agentId, 'ava');
+  assert.deepEqual(notices[0]?.destination, { channel: 'slack', to: 'C-ENG', thread: '1700000000.000100' });
+  assert.match(notices[0]!.text, /^ava slowed schedule loop from every 30m to every 2h\. Next run: /);
+  assert.ok(logs.some((line) => line.startsWith('schedule loop slowed by ava: every 30m -> every 2h')), logs.join('\n'));
+
+  // A second slowdown keeps the cadence a person approved, not the one before it.
+  await runtime.handle.extend('ava', 'loop', { kind: 'every', intervalMs: 86_400_000 });
+  assert.deepEqual(store.get('loop')?.approvedCadence, { kind: 'every', intervalMs: 1_800_000 });
+  assert.match(notices[1]!.text, /from every 2h to every 1d \(approved as every 30m\)/);
+  store.close();
+});
+
+test('extend refuses another agent\'s schedule, a faster or other-kind cadence, a one-shot and a trigger, and changes no row', async () => {
+  const home = await newHome();
+  const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));
+  const notices: string[] = [];
+  const runtime = runtimeWith(store, {
+    notify: async (_agentId, _destination, text) => {
+      notices.push(text);
+    },
+  });
+  store.insert(record({ id: 'mine', cadence: { kind: 'cron', expression: '10 */2 * * *' }, destination: { channel: 'slack', to: 'C-ENG' } }));
+  store.insert(record({ id: 'theirs', agentId: 'bea', cadence: { kind: 'every', intervalMs: 1_800_000 } }));
+  store.insert(record({ id: 'once', cadence: { kind: 'at', at: new Date(Date.now() + 60_000).toISOString() } }));
+  store.insert({
+    id: 'trigger',
+    agentId: 'ava',
+    cadence: { kind: 'event', source: 'github', filter: parseEventFilter({ exact: { type: 'push' } }) },
+    prompt: 'look at the push',
+    createdAt: new Date().toISOString(),
+  });
+  const rows = (): string[] => store.list().map((row) => JSON.stringify(row));
+  const before = rows();
+
+  assert.equal(await runtime.handle.extend('ava', 'theirs', { kind: 'every', intervalMs: 7_200_000 }), undefined);
+  assert.equal(await runtime.handle.extend('ava', 'missing', { kind: 'every', intervalMs: 7_200_000 }), undefined);
+  await assert.rejects(() => runtime.handle.extend('ava', 'mine', { kind: 'cron', expression: '10,40 * * * *' }), /fires at times/);
+  await assert.rejects(() => runtime.handle.extend('ava', 'mine', { kind: 'every', intervalMs: 86_400_000 }), /a cron that fires/);
+  await assert.rejects(() => runtime.handle.extend('ava', 'once', { kind: 'every', intervalMs: 7_200_000 }), /only a recurring schedule/);
+  await assert.rejects(() => runtime.handle.extend('ava', 'trigger', { kind: 'every', intervalMs: 7_200_000 }), /only a recurring schedule/);
+  assert.deepEqual(rows(), before);
+  assert.deepEqual(notices, []);
+  store.close();
+});
+
+test('a schedule that reports nowhere is slowed without a notice, and a notice that fails is only a warning', async () => {
+  const home = await newHome();
+  const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));
+  const warnings: string[] = [];
+  let posts = 0;
+  const runtime = runtimeWith(store, {
+    notify: async () => {
+      posts += 1;
+      throw new Error('slack: channel_not_found');
+    },
+    warn: (line) => warnings.push(line),
+  });
+  store.insert(record({ id: 'quiet', cadence: { kind: 'every', intervalMs: 1_800_000 } }));
+  store.insert(record({ id: 'loud', cadence: { kind: 'every', intervalMs: 1_800_000 }, destination: { channel: 'slack', to: 'C-GONE' } }));
+
+  await runtime.handle.extend('ava', 'quiet', { kind: 'every', intervalMs: 7_200_000 });
+  assert.equal(posts, 0);
+  const loud = await runtime.handle.extend('ava', 'loud', { kind: 'every', intervalMs: 7_200_000 });
+  assert.equal(posts, 1);
+  assert.deepEqual(loud?.cadence, { kind: 'every', intervalMs: 7_200_000 });
+  assert.deepEqual(store.get('loud')?.cadence, { kind: 'every', intervalMs: 7_200_000 });
+  assert.ok(warnings.some((line) => line.includes('schedule loud') && line.includes('channel_not_found')), warnings.join('\n'));
+  store.close();
+});
+
+test('a firing claimed from a row read before the schedule was slowed never runs, and never puts the old cadence back', async () => {
+  const home = await newHome();
+  const real = new SqliteScheduleStore(path.join(home, 'sessions.db'));
+  const fired: string[] = [];
+  const witnessFired = deferred<void>();
+  const slot = new Date(Date.now() - 5).toISOString();
+  let raced = false;
+
+  // The race, made deterministic: the agent slows the schedule after the
+  // due scan read its row and before the tick claims that row's slot.
+  const racingStore: typeof real = Object.create(real);
+  let runtime: ReturnType<typeof runtimeWith> | undefined;
+  racingStore.due = (nowIso: string) => {
+    const rows = real.due(nowIso);
+    if (!raced && rows.some((row) => row.id === 'loop')) {
+      raced = true;
+      void runtime!.handle.extend('ava', 'loop', { kind: 'every', intervalMs: 3_600_000 });
+    }
+    return rows;
+  };
+  runtime = runtimeWith(racingStore, {
+    dispatch: async (input) => {
+      fired.push(input.sessionId);
+      if (input.sessionId.startsWith('schedule:witness:')) {
+        witnessFired.resolve();
+      }
+    },
+  });
+
+  real.insert(record({ id: 'loop', cadence: { kind: 'every', intervalMs: 600_000 }, nextFireAt: slot }));
+  // A slot after the loop's, so the tick reaches the loop first.
+  real.insert(record({
+    id: 'witness',
+    agentId: 'bea',
+    cadence: { kind: 'every', intervalMs: 600_000 },
+    nextFireAt: new Date(Date.parse(slot) + 1).toISOString(),
+  }));
+  await runtime.start();
+  await witnessFired.promise;
+  runtime.stop();
+  await runtime.drain();
+
+  assert.equal(raced, true);
+  assert.deepEqual(fired.filter((sessionId) => sessionId.startsWith('schedule:loop:')), []);
+  const row = real.get('loop')!;
+  assert.deepEqual(row.cadence, { kind: 'every', intervalMs: 3_600_000 });
+  assert.equal(row.nextFireAt, new Date(Date.parse(slot) - 600_000 + 3_600_000).toISOString());
+  real.close();
+});
+
+test('through the gateway: a headless agent slows its own schedule with no approval, and its destination hears it', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', SCHEDULER_SOUL);
+  const seed = new SqliteScheduleStore(fleetDbPath({ homeDir: home }));
+  seed.insert(record({
+    id: 'loop',
+    cadence: { kind: 'cron', expression: '10,40 * * * *' },
+    nextFireAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    destination: { channel: 'slack', to: 'C-ENG', thread: '1.2' },
+  }));
+  seed.close();
+
+  let calls = 0;
+  const fetchFn = (async () => {
+    calls += 1;
+    return calls === 1
+      ? openAiToolCall('schedule_extend', { id: 'loop', cron: '10 */2 * * *' })
+      : openAiText('slowed to every 2 hours');
+  }) as typeof fetch;
+  const slack = fakeSlackChannel();
+  const asked: string[] = [];
+  const gateway = createGateway({
+    env: { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchFn },
+    idleTimeoutMs: 0,
+    channels: [slack],
+    approvals: (transport: ApprovalTransport) =>
+      createPermissionPolicy({ mode: 'headless', destinations: transport.destinations }),
+  });
+  gateway.bus.subscribe((event: StratusEvent) => {
+    if (event.type === 'tool.approval-requested') {
+      asked.push(event.call.toolName);
+    }
+  });
+  await gateway.start();
+  const result = await gateway.dispatch({ sessionId: 'slack-thread-9', agentId: 'ava', userMessage: 'nothing is moving, slow your loop down' });
+  const session = await gateway.store.get('slack-thread-9');
+  const [row] = gateway.schedules();
+  await gateway.stop();
+
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(asked, []);
+  const toolResult = session?.messages.find((message) => message.toolResult)?.toolResult;
+  assert.equal(toolResult?.ok, true, toolResult?.error);
+  assert.deepEqual(row?.cadence, { kind: 'cron', expression: '10 */2 * * *' });
+  assert.deepEqual(row?.approvedCadence, { kind: 'cron', expression: '10,40 * * * *' });
+  assert.equal(slack.posts.length, 1);
+  assert.equal(slack.posts[0]?.to, 'C-ENG');
+  assert.equal(slack.posts[0]?.thread, '1.2');
+  assert.match(slack.posts[0]!.text, /^ava slowed schedule loop from cron 10,40 \* \* \* \* to cron 10 \*\/2 \* \* \*\./);
 });
 
 test('cancelling from the operator surface stops the next firing', async () => {

@@ -12457,6 +12457,46 @@ test('stratus schedules shows an event trigger as waiting for events, not spent'
   await rm(home, { recursive: true, force: true });
 });
 
+test('stratus schedules shows a slowed schedule\'s approved cadence beside the one it runs at', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-sched-cli-'));
+  const { SqliteScheduleStore } = await import('@stratusagent/gateway');
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+  const store = new SqliteScheduleStore(fleetDbPath({ homeDir: home }));
+  store.insert({
+    id: 'sched-slow',
+    agentId: 'ava',
+    cadence: { kind: 'every', intervalMs: 7_200_000 },
+    approvedCadence: { kind: 'every', intervalMs: 1_800_000 },
+    prompt: 'work the queue',
+    createdAt: '2026-08-29T00:00:00.000Z',
+    nextFireAt: '2026-08-29T07:00:00.000Z',
+  });
+  store.insert({
+    id: 'sched-as-set',
+    agentId: 'ava',
+    cadence: { kind: 'every', intervalMs: 1_800_000 },
+    prompt: 'check the repo',
+    createdAt: '2026-08-29T00:00:01.000Z',
+    nextFireAt: '2026-08-29T07:00:00.000Z',
+  });
+  store.close();
+
+  const listing = createStreams();
+  assert.equal(await runCli({ argv: ['schedules'], streams: listing.streams, env }), 0);
+  const blocks = listing.output.stdout.split(/\n(?=sched-)/);
+  const slow = blocks.find((block) => block.startsWith('sched-slow')) ?? '';
+  const asSet = blocks.find((block) => block.startsWith('sched-as-set')) ?? '';
+  assert.match(slow, /^sched-slow  \[ava\]  every 2h \(approved as every 30m\)\n/);
+  assert.doesNotMatch(asSet, /approved as/);
+
+  const asJson = createStreams();
+  assert.equal(await runCli({ argv: ['schedules', '--format', 'json'], streams: asJson.streams, env }), 0);
+  const parsed = JSON.parse(asJson.output.stdout) as { schedules: Array<Record<string, unknown>> };
+  assert.equal(parsed.schedules.find((entry) => entry.id === 'sched-slow')?.approvedCadence, 'every 30m');
+  assert.equal(parsed.schedules.find((entry) => entry.id === 'sched-as-set')?.approvedCadence, undefined);
+  await rm(home, { recursive: true, force: true });
+});
+
 test('parseCommand reads the schedules command and its cancel form', () => {
   assert.deepEqual(parseCommand(['schedules']), { command: 'schedules', action: 'list', format: 'text' });
   assert.deepEqual(parseCommand(['schedule', 'list']), { command: 'schedules', action: 'list', format: 'text' });

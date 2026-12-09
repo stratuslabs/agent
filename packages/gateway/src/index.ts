@@ -32,6 +32,8 @@ import {
   SESSION_TRUST_METADATA_KEY,
   latestTurnReply,
   conversationContextFrom,
+  channelReplyFormat,
+  CHANNEL_REPLY_FORMAT_MAX,
   STRATUS_SKILL_ID,
   redactSecrets,
   matchesToolAllowlist,
@@ -172,6 +174,7 @@ export {
   SqliteScheduleStore,
   createSchedulerRuntime,
   isScheduleSessionId,
+  isFiringSessionId,
   SCHEDULE_SESSION_ID_PREFIX,
   type PreviousRun,
   type ScheduleStoreLike,
@@ -1189,15 +1192,35 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     metadata: JsonObject | undefined,
     // A sub-agent has no soul of its own, and its parent's is not its to edit.
     subAgent = false,
+    // The session's own metadata, when the caller has it: its channel is
+    // the one the prompt says the conversation is in. Recovery passes the
+    // session as `metadata` and leaves this out.
+    sessionMetadata?: JsonObject,
   ): AgentRuntimeContext => {
     const conversation = conversationContextFrom(metadata);
+    const replyFormat = replyFormatFor(source.definition.id, (sessionMetadata ?? metadata)?.channel);
     return {
       ...(source.soulPath !== undefined && !subAgent ? { soulPath: source.soulPath, soulReloads: true } : {}),
       workspace: agentWorkspaces.forAgent(source.definition.id),
       ...(config.language !== undefined ? { language: config.language } : {}),
       model: describeServingModel(config, onFallback),
       ...(conversation !== undefined ? { conversation } : {}),
+      ...(replyFormat !== undefined ? { replyFormat } : {}),
     };
+  };
+
+  /**
+   * What the channel a conversation is in says about how replies look
+   * there: the started adapter of that kind that carries this agent, the
+   * same one its replies go out through. Read off the adapter, never off a
+   * turn's metadata, which a caller can write.
+   */
+  const replyFormatFor = (agentId: string, kind: unknown): string | undefined => {
+    if (typeof kind !== 'string') {
+      return undefined;
+    }
+    const { adapter } = channelCarrying(kind, agentId, (candidate) => candidate.replyFormat !== undefined);
+    return channelReplyFormat(adapter?.replyFormat);
   };
 
   // ---- runner pool --------------------------------------------------------
@@ -3227,6 +3250,9 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
           return;
         }
         startedChannels.push(adapter);
+        if (adapter.replyFormat !== undefined && channelReplyFormat(adapter.replyFormat) === undefined) {
+          warn(`channel ${adapter.name}: its replyFormat is ignored, since it is not text of 1 to ${CHANNEL_REPLY_FORMAT_MAX} characters; its agents' prompts say nothing about how replies look there`);
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         if (!adapter.required) {
@@ -3439,12 +3465,32 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     const passesClosed = memoryPassHost.close().catch((error: unknown) => {
       warn(`memory passes did not close cleanly: ${error instanceof Error ? error.message : String(error)}`);
     });
-    // Deny what is parked before draining, or the drain waits out every
+    // Settle what is parked before draining, or the drain waits out every
     // outstanding approval timeout — a shutdown would hang for as long as
-    // the longest request had left. Each denial is a real decision the
-    // turn continues from, so the drain below still finishes those turns.
+    // the longest request had left. An ordinary turn's question is no
+    // more answered for the daemon going away, so its turn is cut off with
+    // the planned stop's abort: the runner keeps the checkpoint and records
+    // no answer, and the next start asks the same call again, as it does
+    // after a crash (the broker tells channels it was `interrupted`). The
+    // rest are denied, a real decision the turn continues from, so the drain
+    // below still finishes those turns: a sub-agent's, a background task's
+    // and a delegated session's, which the restart sweep would fail rather
+    // than ask again, and any whose turn this process doesn't hold.
+    const cutOff = new RunAbortedError(kind === 'stop' ? STOPPING_TURN_ERROR : RESTARTING_TURN_ERROR, { resumable: true });
     for (const parked of [...pendingApprovals.values()]) {
-      parked.settle('deny', 'cancelled');
+      const turns = parked.askedAgain ? turnControllers.get(parked.hostSessionId) : undefined;
+      if (turns !== undefined && turns.size > 0) {
+        for (const controller of turns) {
+          controller.abort(cutOff);
+        }
+        // Settled here as well, after the abort, for a policy that waits
+        // without handing the broker its turn's signal: it still gets an
+        // answer to return, and the runner, reading the aborted signal,
+        // records none of it. Once only: the abort may have settled it.
+        parked.settle('deny', 'interrupted');
+      } else {
+        parked.settle('deny', 'cancelled');
+      }
     }
     // Everything a restart's window has to cover, in the order a stop
     // does it. The approval resolutions reach their subscribers before the
