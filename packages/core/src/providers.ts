@@ -274,6 +274,15 @@ export interface AgentRuntimeContext {
    * runtime section tells the agent so, so no soul has to carry it.
    */
   front?: boolean;
+  /**
+   * True on a turn in a schedule's or event trigger's own firing session:
+   * its message is an instruction saved earlier, not a person typing, and
+   * its final reply is posted nowhere. Set by the host from the session's
+   * id, which only its scheduler can dispatch into, never from anything a
+   * message or a caller's metadata says. The runtime section tells the
+   * agent so (`FIRING_NOTE`).
+   */
+  firing?: boolean;
 }
 
 /**

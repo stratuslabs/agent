@@ -29,12 +29,14 @@ import {
   type ScheduleDestination,
   type ScheduleRecord,
   type SchedulerHandle,
+  DELEGATED_SESSION_ID_MARKER,
 } from '@stratusagent/agents';
 import { assertDerivedStatePathSync } from '@stratusagent/state';
 
 import type { EventTrigger } from './event-intake.ts';
 import type { EventFiringRow, SqliteEventStore } from './events.ts';
 import { tightenSqliteFile } from './sessions.ts';
+import { SUB_AGENT_SESSION_ID_MARKER } from './session-keys.ts';
 
 /**
  * Durable schedules, in the same database sessions live in — a schedule
@@ -194,6 +196,19 @@ export const SCHEDULE_SESSION_ID_PREFIX = 'schedule:';
 /** Whether a session id belongs to the reserved scheduled-firing namespace. */
 export const isScheduleSessionId = (sessionId: string): boolean =>
   sessionId.startsWith(SCHEDULE_SESSION_ID_PREFIX);
+
+/**
+ * Whether a session id is a firing's own session (`schedule:<id>:<slot>`,
+ * or an event trigger's `schedule:<id>:event-<hash>`) rather than a run one
+ * of its turns started beneath it. An `agent.spawn` sub-agent and an
+ * `agent.delegate` worker take ids that extend their parent's, so they
+ * share the namespace without being the firing: nobody saved their
+ * instruction as a schedule, and they report to the turn that started them.
+ */
+export const isFiringSessionId = (sessionId: string): boolean =>
+  isScheduleSessionId(sessionId)
+  && !sessionId.includes(SUB_AGENT_SESSION_ID_MARKER)
+  && !sessionId.includes(DELEGATED_SESSION_ID_MARKER);
 
 /** The longest prefix of `text` that fits in `bytes` of UTF-8, never splitting a character. */
 export const utf8Prefix = (text: string, bytes: number): string => {

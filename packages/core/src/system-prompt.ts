@@ -517,6 +517,21 @@ export const FRONT_NOTE =
   + 'Send a follow-up about a running job to it with agent.messageTask, answer "how is it going" from agent.tasks, '
   + 'and never say a job is done before its outcome arrives.';
 
+/**
+ * What a schedule's or event trigger's own firing is told (see
+ * `AgentRuntimeContext.firing`). Its message is an instruction saved when
+ * the schedule was set, and without this the agent answers it as a person
+ * typing: it trusts arguments written into it long ago, and posts "no
+ * change" on a run with nothing new, since it cannot tell that ending
+ * quietly is how a firing says nothing. The final reply line is what makes
+ * that possible: only `message.send` leaves a firing.
+ */
+export const FIRING_NOTE =
+  'This conversation is one of your own schedules or event triggers firing, not a person writing to you: it began with the instruction saved when that was set up. '
+  + 'Your final reply here is not posted anywhere; only message.send reaches anyone. '
+  + 'Tool names, arguments, ids and facts written into that instruction can be out of date, so check them against the tools and state you have now before you act on them. '
+  + 'When the instruction lets you stay quiet and nothing has changed since its last run, end without posting.';
+
 export const renderRuntimeSection = (
   runtime: AgentRuntimeContext | undefined,
   agent: Pick<AgentDefinition, 'credentials'>,
@@ -542,6 +557,9 @@ export const renderRuntimeSection = (
   }
   if (runtime.front === true) {
     lines.push(FRONT_NOTE);
+  }
+  if (runtime.firing === true) {
+    lines.push(FIRING_NOTE);
   }
   const credentials = agent.credentials ?? [];
   lines.push(

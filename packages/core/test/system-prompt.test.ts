@@ -11,6 +11,7 @@ import {
   isLanguageTag,
   renderSystemPromptParts,
   FRONT_NOTE,
+  FIRING_NOTE,
   memoryRegionHeading,
   UNADDRESSED_TURN_NOTE,
   renderSystemPromptSections,
@@ -524,6 +525,25 @@ test('a front turn is told it is the conversation side, and any other turn is no
   assert.doesNotMatch(front, /—/);
   assert.equal(render(undefined).includes(FRONT_NOTE), false);
   assert.equal(render(false).includes(FRONT_NOTE), false);
+});
+
+test('a schedule or trigger firing is told it is its own standing order, and any other turn is not', () => {
+  // A firing's message is a prompt saved days ago, and nothing told the
+  // agent so: it answered it like a person typing, trusted arguments
+  // written into it, and posted "no change" on runs with nothing new.
+  const render = (firing: boolean | undefined): string => {
+    const input = { ...request(), runtime: { workspace: '/w', ...(firing !== undefined ? { firing } : {}) } };
+    return renderSystemPromptParts(input).find((part) => part.kind === 'runtime')?.text ?? '';
+  };
+  const firing = render(true);
+  assert.ok(firing.includes(FIRING_NOTE));
+  assert.match(firing, /one of your own schedules or event triggers firing, not a person writing to you/);
+  assert.match(firing, /Your final reply here is not posted anywhere; only message\.send reaches anyone\./);
+  assert.match(firing, /can be out of date, so check them against the tools and state you have now/);
+  assert.match(firing, /When the instruction lets you stay quiet and nothing has changed since its last run, end without posting\./);
+  assert.doesNotMatch(firing, /—/);
+  assert.equal(render(undefined).includes(FIRING_NOTE), false);
+  assert.equal(render(false).includes(FIRING_NOTE), false);
 });
 
 test('a host that says how the agent runs tells it where its soul is, and that it is already loaded', () => {
