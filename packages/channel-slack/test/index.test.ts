@@ -3941,9 +3941,10 @@ test('a message with attachments tells the turn what arrived and that it cannot 
   await adapter.stop();
 
   // The turn is told the names and told it cannot open them, so it can say
-  // the true thing instead of answering as though it had read the log.
+  // the true thing instead of answering as though it had read the log. A
+  // file with no type could be text, and with no URL it is not downloaded.
   assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
-    "Dylan: here's the log\n[Attached, name only: server.log (could not be downloaded); crash dump (not a kind of file that can be read here). You have only the names, so say so rather than guessing at what is in them.]",
+    "Dylan: here's the log\n[Attached, name only: server.log, crash dump (could not be downloaded). You have only the names, so say so rather than guessing at what is in them.]",
   ]);
 });
 
@@ -8558,6 +8559,99 @@ test('a text file too large for the message is saved to the workspace, labelled,
   // names the exact canonical path, and was made before the file existed.
   assert.deepEqual(records, [{ agentId: 'ava', path: saved, trust: 'unknown', existed: false }]);
   assert.equal(fetchedLimits[0], 10 * 1024 * 1024);
+});
+
+test('a text file of a kind Slack does not name is read as text, and a binary one is named as unreadable', async () => {
+  // A design saved as `.pen` is JSON, but Slack labels an extension it does
+  // not know as an octet stream, and the turn got only its name. A file of
+  // unknown kind is downloaded within the same caps and read when its bytes
+  // are text; one that is not is still a name, and the note says why.
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'read it'));
+  const warnings: string[] = [];
+  const fetched: string[] = [];
+  const bodies: Record<string, Buffer> = {
+    'https://files.slack.com/F1/download': Buffer.from('{"version":"2.0","children":[]}\n'),
+    'https://files.slack.com/F2/download': Buffer.from('{"kind":"sketch"}\n'),
+    // A zip's header: every byte is ASCII, so it decodes as UTF-8, and only
+    // its NUL bytes say it is not text.
+    'https://files.slack.com/F3/download': Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00]),
+    'https://files.slack.com/F4/download': PNG_BYTES,
+  };
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    warn: (line) => warnings.push(line),
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    fetchFile: async (url) => {
+      fetched.push(url);
+      return { status: 200, contentType: 'application/octet-stream', body: bodies[url] ?? Buffer.alloc(0) };
+    },
+  });
+  await adapter.start(gateway);
+
+  await socket.deliver('message', dmWithFiles('evt-pen', '975.0', 'the design', [
+    { id: 'F1', name: 'card-detail.pen', mimetype: 'application/octet-stream', size: 32, url_private_download: 'https://files.slack.com/F1/download' },
+    { id: 'F2', name: 'sketch.fig2', mimetype: 'application/x-sketch-thing', size: 18, url_private_download: 'https://files.slack.com/F2/download' },
+    { id: 'F3', name: 'bundle.bin', size: 10, url_private_download: 'https://files.slack.com/F3/download' },
+    { id: 'F4', name: 'shot.dat', mimetype: 'application/octet-stream', size: PNG_BYTES.length, url_private_download: 'https://files.slack.com/F4/download' },
+    { id: 'F5', name: 'huge.pen', mimetype: 'application/octet-stream', size: 50_000_000, url_private_download: 'https://files.slack.com/F5/download' },
+    { id: 'F6', name: 'deck.pdf', mimetype: 'application/pdf', size: 10, url_private_download: 'https://files.slack.com/F6/download' },
+  ]));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
+    'the design'
+      + '\n[Attached: card-detail.pen. Its contents follow.]\n{"version":"2.0","children":[]}\n[End of card-detail.pen]'
+      + '\n[Attached: sketch.fig2. Its contents follow.]\n{"kind":"sketch"}\n[End of sketch.fig2]'
+      + '\n[Attached, name only: bundle.bin, shot.dat (not readable as text or as an image); huge.pen (too large to read here); deck.pdf (not a kind of file that can be read here). You have only the names, so say so rather than guessing at what is in them.]',
+  ]);
+  // The one over the cap and the PDF, a kind known not to be text, are never downloaded.
+  assert.deepEqual(fetched, [
+    'https://files.slack.com/F1/download',
+    'https://files.slack.com/F2/download',
+    'https://files.slack.com/F3/download',
+    'https://files.slack.com/F4/download',
+  ]);
+  assert.equal(warnings.filter((line) => /bundle\.bin/.test(line) && /NUL/.test(line)).length, 1);
+  assert.equal(warnings.filter((line) => /shot\.dat/.test(line) && /not UTF-8/.test(line)).length, 1);
+});
+
+test('a large text file of a kind Slack does not name is saved to the workspace like any text file', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'reading it'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'slack-saved-pen-'));
+  const { store, records } = attachmentStoreAt(root);
+  const big = `{"children":[${'{"type":"frame"},'.repeat(10_000)}{}]}\n`;
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    attachmentStore: store,
+    fetchFile: async () => ({ status: 200, contentType: 'application/octet-stream', body: Buffer.from(big) }),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', dmWithFiles('evt-big-pen', '976.0', '', [
+    { id: 'F1', name: 'design.pen', mimetype: 'application/octet-stream', size: Buffer.byteLength(big), url_private_download: 'https://files.slack.com/F1/download' },
+  ]));
+  await adapter.stop();
+
+  const dir = path.join(await realpath(root), 'ava', 'attachments', 'slack');
+  const names = await readdir(dir);
+  assert.equal(names.length, 1);
+  assert.match(names[0]!, /^[0-9a-z]+-F1-design\.pen$/);
+  const saved = path.join(dir, names[0]!);
+  assert.equal(await readFile(saved, 'utf8'), big);
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
+    `\n[Attached: design.pen, ${Math.ceil(Buffer.byteLength(big) / 1024)} KB, too large to include here. It is saved in full at ${saved}. Read it with your file tools, in parts if it is long.]`,
+  ]);
+  assert.deepEqual(records, [{ agentId: 'ava', path: saved, trust: 'unknown', existed: false }]);
 });
 
 test('a saved attachment never writes through a link at its name, and a failed record saves nothing', async () => {

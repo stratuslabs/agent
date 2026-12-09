@@ -164,7 +164,11 @@ YAML, a log — anything Slack labels `text/*` (HTML aside), a few text
 `application/*` types, or an unlabelled file whose name says it is one of
 those — is downloaded with the same `files:read` scope and set into the
 message after what was said, between `[Attached: plan.md. Its contents
-follow.]` and `[End of plan.md]`. A text file dropped in alone is a
+follow.]` and `[End of plan.md]`. A file whose type and name say nothing
+(an octet stream with an unfamiliar name, such as a `.pen` design, or an
+`application/*` type that is not a known document or archive) is downloaded
+within the same caps and read the same way when it is UTF-8 with no NUL
+bytes; otherwise it is unreadable. A text file dropped in alone is a
 question, like a screenshot. One file may be 100 KB and one message's text
 files 200 KB together, since read text joins the conversation and is sent
 again every turn. A larger one, up to 10 MB, is saved under the agent's
