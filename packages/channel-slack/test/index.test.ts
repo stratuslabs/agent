@@ -19707,3 +19707,86 @@ test('a reload between no principals list and an empty one applies, since the tw
   assert.equal(setup.logs.filter((line) => line.startsWith('slack: ava now admits')).length, 2, setup.logs.join('\n'));
   await setup.adapter.stop();
 });
+
+// ---- teammates addressed by name become real mentions ---------------------
+
+/** Ava and Bea on this daemon in one workspace, Cal in another, Nova on Ava's team list. */
+const teammateAdapter = (avaOverrides: Partial<SlackAdapterOptions['agents'][number]> = {}) => {
+  const sockets = { ava: createFakeSocket(), bea: createFakeSocket(), cal: createFakeSocket() };
+  const webs = { ava: createFakeWeb('B-AVA', 'T1'), bea: createFakeWeb('B-BEA', 'T1'), cal: createFakeWeb('B-CAL', 'T2') };
+  const byToken = (token: string): 'ava' | 'bea' | 'cal' => (token.endsWith('-a') ? 'ava' : token.endsWith('-b') ? 'bea' : 'cal');
+  const adapter = createAdapterAsShipped({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', agentMentions: { team: { Nova: 'U-NOVA' } }, ...avaOverrides },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b', agentMentions: {} },
+      { agentId: 'cal', appToken: 'xapp-c', botToken: 'xoxb-c' },
+    ],
+    editIntervalMs: 0,
+    progressAfterMs: 0,
+    createSocketClient: (appToken) => sockets[byToken(appToken)],
+    createWebClient: (botToken) => webs[byToken(botToken)],
+  });
+  return { sockets, webs, adapter };
+};
+
+test('a reply that opens with a teammate\'s name, or tags one with @, posts as a real mention that starts its turn', async () => {
+  const { sockets, webs, adapter } = teammateAdapter();
+  const reply = 'Bea, the release PR is green. @nova the page is live. @cal is in another workspace, `@bea` is code, and @Ava is me.';
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, sessionId.startsWith('slack:ava:') ? reply : 'on it'));
+  await adapter.start(gateway);
+  await sockets.ava.deliver('app_mention', mention('<@B-AVA> status?', { ts: '990.1' }));
+  assert.deepEqual(webs.ava.posts.map((post) => post.text), [
+    '<@B-BEA>, the release PR is green. <@U-NOVA> the page is live. @cal is in another workspace, `@bea` is code, and @Ava is me.',
+  ]);
+  // What Bea's socket gets for that post names it, so Bea answers.
+  await sockets.bea.deliver('message', botMention({ user: 'B-AVA', text: webs.ava.posts[0]?.text ?? '', ts: '990.2', thread: '990.1', type: 'message' }));
+  await adapter.stop();
+  assert.equal(gateway.dispatches.filter((dispatch) => dispatch.agentId === 'bea').length, 1);
+});
+
+test('on texts, only the opening of the whole reply addresses a teammate, and a reply that does goes out as one message', async () => {
+  for (const [reply, posted] of [
+    ['Main is green.\n\nBea, can you tag the release?', ['Main is green.', 'Bea, can you tag the release?']],
+    ['Bea, can you tag the release?\n\nThe notes are in the PR.', ['<@B-BEA>, can you tag the release?\n\nThe notes are in the PR.']],
+  ] as const) {
+    const { sockets, webs, adapter } = teammateAdapter({ replies: 'texts' });
+    const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, reply));
+    await adapter.start(gateway);
+    await sockets.ava.deliver('app_mention', mention('<@B-AVA> status?', { ts: '991.1' }));
+    await adapter.stop();
+    assert.deepEqual(webs.ava.posts.map((post) => post.text), posted, reply);
+  }
+});
+
+test('in stream mode, a reply that opens with a teammate\'s name is posted fresh as a mention, never edited in', async () => {
+  const { sockets, webs, adapter } = teammateAdapter({ replies: 'stream' });
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'Nova, CI is green on main.'));
+  await adapter.start(gateway);
+  await sockets.ava.deliver('app_mention', mention('<@B-AVA> tell nova', { ts: '992.1' }));
+  await sockets.ava.settled();
+  await adapter.stop();
+  assert.deepEqual(webs.ava.deletes.map((entry) => entry.ts), ['bot-ts-1']);
+  assert.equal(webs.ava.updates.some((entry) => entry.text?.includes('<@U-NOVA>')), false, 'no edit carries the tag');
+  assert.deepEqual(webs.ava.posts.map((post) => post.text), ['…', '<@U-NOVA>, CI is green on main.']);
+});
+
+test('message.send and message.say address teammates the same way', async () => {
+  const { sockets, webs, adapter } = teammateAdapter();
+  webs.ava.knownConversations.set('C-ENG', { is_member: true });
+  const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+    if (sessionId.startsWith('slack:ava:')) {
+      await adapter.say!({ sessionId, agentId: 'ava', text: '@bea I need your OK before I delete feature-x.' });
+    }
+    return sessionWithReply(sessionId, 'Done.');
+  });
+  await adapter.start(gateway);
+  await sockets.ava.deliver('app_mention', mention('<@B-AVA> clean up', { ts: '993.1' }));
+  const outbound = await adapter.resolveOutbound!({ agentId: 'ava', to: 'C-ENG' });
+  await outbound.post('Bea, the morning report is up. Ask nova, or @Nova, if it looks off.');
+  await adapter.stop();
+  assert.deepEqual(webs.ava.posts.map((post) => post.text), [
+    '<@B-BEA> I need your OK before I delete feature-x.',
+    'Done.',
+    '<@B-BEA>, the morning report is up. Ask nova, or <@U-NOVA>, if it looks off.',
+  ]);
+});
