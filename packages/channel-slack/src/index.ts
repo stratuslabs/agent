@@ -59,6 +59,7 @@ import { createThreadTracking } from './threads.ts';
 import { createAdmitter } from './admission.ts';
 import { createInbound } from './inbound.ts';
 import { readNamedFile } from './uploads.ts';
+import { addressTeammates } from './teammates.ts';
 import type {
   SlackAdapterOptions,
   SlackAgentConfig,
@@ -1072,6 +1073,29 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
   };
 
   /**
+   * `text` with the teammate agents it addresses by name (`@Name`, or
+   * `Name,` opening it) turned into real mentions of their bots. A
+   * teammate is another agent of this daemon's in this agent's workspace,
+   * by agent id, or one on its `agentMentions` team, by the name it is
+   * listed under. Whether the agent named answers is still its own
+   * `agentMentions` and hop limit's call.
+   */
+  const addressTeammatesOf = (connection: AgentConnection, text: string): string => {
+    const named: Array<[string, string]> = [];
+    for (const [agentId, identity] of botIdentities) {
+      if (identity.teamId === connection.teamId && identity.botUserId !== connection.botUserId) {
+        named.push([agentId, identity.botUserId]);
+      }
+    }
+    for (const [name, id] of Object.entries(connection.config.agentMentions?.team ?? {})) {
+      if (id !== connection.botUserId) {
+        named.push([name, id]);
+      }
+    }
+    return addressTeammates(text, named, connection.config.agentId);
+  };
+
+  /**
    * A display name as the model may read it: one line, bounded. It is text
    * its owner typed into their profile, and it lands in the speaker
    * position of a user turn (`Name: text`) or as `@Name` inside one — where
@@ -1892,7 +1916,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     };
     return {
       async post(text: string): Promise<OutboundMessageRef> {
-        const chunks = messageChunks(text.trim().length > 0 ? text : '(empty message)');
+        const chunks = messageChunks(addressTeammatesOf(connection, text.trim().length > 0 ? text : '(empty message)'));
         // Heard in the thread's session: its place is claimed
         // now, before Slack shows anything, and filled once we know what
         // Slack accepted.
@@ -1989,6 +2013,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     unrenderedFiles,
     getGateway: () => gatewayRef,
     tagsAnAgent,
+    addressTeammatesOf,
     connectionFor,
     overhearReply,
     slackStopper,
@@ -2105,6 +2130,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     noteReplayAnsweredAhead,
     keepForNextStart,
     tagsAnAgent,
+    addressTeammatesOf,
     authorFor,
     earlierContext,
     withFilesJustAbove,
