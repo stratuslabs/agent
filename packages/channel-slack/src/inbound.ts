@@ -128,6 +128,7 @@ export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 
   noteReplayAnsweredAhead: (connection: AgentConnection, channel: string, ts: string) => void;
   keepForNextStart: (entry: PendingIntake) => Promise<boolean>;
   tagsAnAgent: (connection: AgentConnection, text: string) => Promise<boolean>;
+  addressTeammatesOf: (connection: AgentConnection, text: string) => string;
   authorFor: (connection: AgentConnection, userId: string) => Promise<string>;
   earlierContext: (connection: AgentConnection, channel: string, thread: string | undefined, before: string, senderTrust: TrustLevel) => Promise<Array<{ message: string; metadata: JsonObject }>>;
   withFilesJustAbove: (connection: AgentConnection, event: SlackInboundEvent & { thread_ts: string }, speaker: string, name: string) => Promise<SlackInboundFile[]>;
@@ -162,6 +163,7 @@ export const createInbound = ({
   noteReplayAnsweredAhead,
   keepForNextStart,
   tagsAnAgent,
+  addressTeammatesOf,
   authorFor,
   earlierContext,
   withFilesJustAbove,
@@ -519,6 +521,7 @@ export const createInbound = ({
         streaming,
         texts: connection.config.replies === 'texts',
         tagsAnAgent: (text: string) => tagsAnAgent(connection, text),
+        addressTeammates: (text: string) => addressTeammatesOf(connection, text),
         statusThread: thread ?? event.ts,
         statusWarned: connection.statusWarned,
         ...(ahead ? { after: ahead } : {}),

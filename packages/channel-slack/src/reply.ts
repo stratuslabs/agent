@@ -549,6 +549,13 @@ export class ReplyRenderer {
    */
   private readonly tagsAnAgent: ((text: string) => Promise<boolean>) | undefined;
   /**
+   * The turn's words with the teammate agents they address made real
+   * mentions (`addressTeammates`), applied to everything it posts as a
+   * new message. Streamed edits are left as written: an edit notifies
+   * nobody, and a reply that tags an agent is posted fresh at the end.
+   */
+  private readonly addressTeammates: (text: string) => string;
+  /**
    * The thread the loading status belongs to: the reply's thread, or the
    * message itself in a DM, whose reply has no thread to key one on. A DM
    * message sent while this turn works moves it there (`moveStatus`).
@@ -615,6 +622,7 @@ export class ReplyRenderer {
       streaming?: boolean;
       texts?: boolean;
       tagsAnAgent?: (text: string) => Promise<boolean>;
+      addressTeammates?: (text: string) => string;
       statusThread?: string;
       statusWarned?: { value: boolean };
       after?: Promise<unknown>;
@@ -633,6 +641,7 @@ export class ReplyRenderer {
     this.streaming = options.streaming ?? true;
     this.texts = !this.streaming && options.texts === true;
     this.tagsAnAgent = options.tagsAnAgent;
+    this.addressTeammates = options.addressTeammates ?? ((text) => text);
     this.statusThread = options.statusThread ?? threadTs;
     this.statusWarned = options.statusWarned ?? { value: false };
     this.after = options.after ?? Promise.resolve();
@@ -1112,7 +1121,7 @@ export class ReplyRenderer {
           // A `message.say` line is one message in every reply mode: split
           // at its paragraphs, one call would post several, past the
           // per-turn cap (Codex on #513).
-          chunks = first ? await this.chunksOf(text) : [text];
+          chunks = first ? await this.chunksOf(text) : [this.addressTeammates(text)];
           for (const chunk of chunks) {
             // A part that tags another agent carries all of these words.
             const whole = chunks.length > 1 && await this.tagsAnAgent?.(chunk) ? text : undefined;
@@ -1474,11 +1483,12 @@ export class ReplyRenderer {
   /**
    * This turn's text as the messages it is posted as, in this agent's reply
    * mode: `texts` splits it a paragraph to a message unless it tags another
-   * agent.
+   * agent, a teammate it addresses by name included.
    */
   private async chunksOf(text: string): Promise<string[]> {
-    const texts = this.texts && !(await this.tagsAnAgent?.(text));
-    return messageChunks(text, texts ? 'texts' : undefined);
+    const addressed = this.addressTeammates(text);
+    const texts = this.texts && !(await this.tagsAnAgent?.(addressed));
+    return messageChunks(addressed, texts ? 'texts' : undefined);
   }
 
   private placeText(ts: string | undefined): void {

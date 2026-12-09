@@ -224,6 +224,14 @@ machines, turn on `agentMentions`:
 - Only a mention counts. An untagged message from another agent is never a
   turn, and a bot's mention doesn't take over the thread from the people
   in it.
+- An agent addresses a teammate the way a person would: `@Name` anywhere,
+  or `Name,` opening the message, goes out as a real mention of that
+  agent's bot, in replies, `message.say` and `message.send` alike. A
+  teammate is another of this daemon's agents in the same workspace, by its
+  agent id, or one listed in `team`, by its name there, in any case. The
+  name anywhere else, inside code or a link, or the agent's own name stays
+  plain text. People aren't matched by name; a person is tagged with
+  their `<@U…>`.
 - The reply goes in the thread the other agent posted in. Each daemon's own
   Slack app hears the mention, so this works across machines.
 - A tag carries the files its sender posted just above it. An agent that
