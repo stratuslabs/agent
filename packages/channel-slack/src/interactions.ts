@@ -25,7 +25,7 @@ import {
   credentialWhose,
   escapeSlackText,
 } from './prompts.ts';
-import type { SlackBlock, SlackSocketEventArgs } from './index.ts';
+import type { SlackBlock, SlackLogLine, SlackSocketEventArgs } from './index.ts';
 import type { ApprovalPrompts } from './approvals.ts';
 
 /**
@@ -67,7 +67,7 @@ const credentialModal = (post: PendingCredentialPost, requestId: string): SlackB
 
 /** What createInteractions closes over: values createSlackChannelAdapter owns. */
 export interface InteractionsDeps extends Pick<ApprovalPrompts, 'retireOrphanedPrompt'> {
-  warn: (line: string) => void;
+  warn: SlackLogLine;
   configuredAgents: Set<string>;
   renderers: Map<string, ReplyRenderer[]>;
   approvalPosts: Map<string, PendingApprovalPost>;
@@ -189,7 +189,7 @@ export const createInteractions = ({
       });
     } catch (error) {
       credentialsPosting.delete(request.requestId);
-      warn(`slack: could not post a credential request for ${request.agentId} to ${channel} (${error instanceof Error ? error.message : String(error)})`);
+      warn(`slack: could not post a credential request for ${request.agentId} to ${channel} (${error instanceof Error ? error.message : String(error)})`, { agentId: request.agentId });
       throw new Error(`Slack refused the post (${error instanceof Error ? error.message : String(error)}).`);
     }
     credentialsPosting.delete(request.requestId);
@@ -235,7 +235,7 @@ export const createInteractions = ({
     try {
       await post.connection.web.chat.update({ channel: post.channel, ts: post.ts, text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }] });
     } catch (error) {
-      warn(`slack: could not update the credential request for ${post.agentId} (${error instanceof Error ? error.message : String(error)})`);
+      warn(`slack: could not update the credential request for ${post.agentId} (${error instanceof Error ? error.message : String(error)})`, { agentId: post.agentId });
     }
   };
 
@@ -254,7 +254,7 @@ export const createInteractions = ({
     try {
       await post.connection.web.chat.update({ channel: post.channel, ts: post.ts, text, blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }] });
     } catch (error) {
-      warn(`slack: could not retire the credential request for ${post.agentId} (${error instanceof Error ? error.message : String(error)})`);
+      warn(`slack: could not retire the credential request for ${post.agentId} (${error instanceof Error ? error.message : String(error)})`, { agentId: post.agentId });
     }
   };
 
@@ -308,7 +308,7 @@ export const createInteractions = ({
     try {
       await connection.web.views.open({ trigger_id: triggerId, view: credentialModal(post, requestId) });
     } catch (error) {
-      warn(`slack: could not open the credential form for ${post.agentId} (${error instanceof Error ? error.message : String(error)})`);
+      warn(`slack: could not open the credential form for ${post.agentId} (${error instanceof Error ? error.message : String(error)})`, { agentId: post.agentId });
       await tellClicker(connection, args, 'The form could not be opened. Try the button again.');
     }
   };

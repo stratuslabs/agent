@@ -171,6 +171,56 @@ export const decisionLogLine = (decision: PermissionDecision): { level: 'log' | 
   return undefined;
 };
 
+/**
+ * Which agent, and which session, a daemon line is about, when it is about
+ * one. They become the record's own fields, which is what `stratus logs
+ * --agent` and `--session` filter on: a line without them shows only in
+ * the unfiltered log.
+ */
+export interface DaemonLineAbout {
+  agentId?: string;
+  sessionId?: string;
+}
+
+/** A daemon line's record in `stratusd.jsonl`. */
+export const daemonLogRecord = (level: 'info' | 'warn', msg: string, about: DaemonLineAbout | undefined, at: Date = new Date()): LogRecord => ({
+  ts: at.toISOString(),
+  level,
+  msg,
+  ...(about?.agentId !== undefined ? { agentId: about.agentId } : {}),
+  ...(about?.sessionId !== undefined ? { sessionId: about.sessionId } : {}),
+});
+
+type DaemonLine = (line: string, about?: DaemonLineAbout) => void;
+
+/**
+ * The daemon log's lines for one permission decision, each filed under
+ * the decision's agent and session.
+ *
+ * An allowed call is logged only when it ran because somebody once said
+ * "always": that is how something happened unattended, which is what an
+ * incident reconstruction needs to tell apart from a tool that was simply
+ * safe. Name and date, never input. Refusals, reviews and shadow decisions
+ * follow `decisionLogLine`.
+ */
+export const logDecision = (decision: PermissionDecision, log: DaemonLine, warn: DaemonLine): void => {
+  const about = { agentId: decision.agentId, sessionId: decision.sessionId };
+  if (decision.allowed) {
+    if (decision.grant) {
+      const by = decision.grant.grantedBy ? ` by ${decision.grant.grantedBy}` : '';
+      log(`${decision.agentId}: ${decision.toolName} ran under a standing grant (${describeToolGrant(decision.grant)}, granted ${decision.grant.grantedAt}${by}) (session ${decision.sessionId})`, about);
+    }
+    if (decision.destinationGrant) {
+      const by = decision.destinationGrant.grantedBy ? ` by ${decision.destinationGrant.grantedBy}` : '';
+      log(`${decision.agentId}: ${decision.toolName} ran under a standing grant (${describeDestinationGrant(decision.destinationGrant)}, granted ${decision.destinationGrant.grantedAt}${by}) (session ${decision.sessionId})`, about);
+    }
+  }
+  const entry = decisionLogLine(decision);
+  if (entry !== undefined) {
+    (entry.level === 'warn' ? warn : log)(entry.line, about);
+  }
+};
+
 export const runServe = async (
   command: ParsedServeCommand,
   streams: CliStreams,
@@ -301,25 +351,25 @@ const serveHeldHome = async (
     }
     return logWriter?.write(entry) ?? Promise.resolve();
   };
-  const log = (line: string): void => {
+  const log: DaemonLine = (line, about) => {
     if (!jsonOut) {
       writeLine(streams.stdout, line);
     }
-    void record({ ts: new Date().toISOString(), level: 'info', msg: line });
+    void record(daemonLogRecord('info', line, about));
   };
   // What this start met, for `GET /health` and so for `stratus doctor`: a
   // daemon that started on a broken config keeps running on it after the
   // file is fixed, and doctor reading the file alone said "No problems".
   const startupWarnings: string[] = [];
   let starting = true;
-  const warn = (line: string): void => {
+  const warn: DaemonLine = (line, about) => {
     if (starting) {
       startupWarnings.push(line);
     }
     if (!jsonOut) {
       writeLine(streams.stderr, `Warning: ${line}`);
     }
-    void record({ ts: new Date().toISOString(), level: 'warn', msg: line });
+    void record(daemonLogRecord('warn', line, about));
   };
 
   // With the home claim in hand, this daemon is the exclusive holder of the
@@ -699,26 +749,7 @@ const serveHeldHome = async (
   // hangs turns instead of refusing them. Every refusal is logged — an
   // unattended denial that appears nowhere reads like an agent that decided
   // not to bother.
-  const onDecision = (decision: PermissionDecision): void => {
-    if (decision.allowed) {
-      // A call that ran because somebody once said "always" is the one
-      // allowed decision the trace records: it is how something happened
-      // unattended, which is what an incident reconstruction needs to tell
-      // apart from a tool that was simply safe. Name and date, never input.
-      if (decision.grant) {
-        const by = decision.grant.grantedBy ? ` by ${decision.grant.grantedBy}` : '';
-        log(`${decision.agentId}: ${decision.toolName} ran under a standing grant (${describeToolGrant(decision.grant)}, granted ${decision.grant.grantedAt}${by}) (session ${decision.sessionId})`);
-      }
-      if (decision.destinationGrant) {
-        const by = decision.destinationGrant.grantedBy ? ` by ${decision.destinationGrant.grantedBy}` : '';
-        log(`${decision.agentId}: ${decision.toolName} ran under a standing grant (${describeDestinationGrant(decision.destinationGrant)}, granted ${decision.destinationGrant.grantedAt}${by}) (session ${decision.sessionId})`);
-      }
-    }
-    const entry = decisionLogLine(decision);
-    if (entry !== undefined) {
-      (entry.level === 'warn' ? warn : log)(entry.line);
-    }
-  };
+  const onDecision = (decision: PermissionDecision): void => logDecision(decision, log, warn);
   // A factory, not a policy: remote mode parks turns on a transport the
   // gateway owns, so the policy cannot exist until the gateway is building
   // it. Headless takes the same path so there is one construction site.
@@ -749,10 +780,10 @@ const serveHeldHome = async (
       // An approval that widens what runs unattended, for every future
       // session, is precisely the decision that must not be the one leaving
       // no trace.
-      log(`${agentId}: "${describeCommandScope(scope)}" now runs without asking`);
+      log(`${agentId}: "${describeCommandScope(scope)}" now runs without asking`, { agentId });
     },
     onCommandNameRemembered: ({ agentId, grant }: { agentId: string; grant: CommandNameGrant }) => {
-      log(`${agentId}: "${grant.command}" now runs without asking inside its workspace`);
+      log(`${agentId}: "${grant.command}" now runs without asking inside its workspace`, { agentId });
     },
   };
   // The origin-scope engine, whose grants live in the same file as the
@@ -764,7 +795,7 @@ const serveHeldHome = async (
     // Read through the resolver per call, like the external-content gate.
     trustedDomainsFor: (agentId: string) => resolveAgentApprovals(approvalsConfig, agentId).trustedDomains ?? [],
     onScopeRemembered: ({ agentId, scope }: { agentId: string; scope: OriginScope }) => {
-      log(`${agentId}: ${describeOriginScope(scope)} is now acted on without asking`);
+      log(`${agentId}: ${describeOriginScope(scope)} is now acted on without asking`, { agentId });
     },
   };
   // Read through the shared resolver on every call rather than a set built
@@ -813,7 +844,7 @@ const serveHeldHome = async (
       store: grantStore,
       contributorOf: transport.contributorOf,
       onGranted: ({ agentId, grant }: { agentId: string; grant: ToolGrant }) => {
-        log(`${agentId}: ${describeToolGrant(grant)} now runs without asking, until revoked${grant.grantedBy ? ` (granted by ${grant.grantedBy})` : ''}`);
+        log(`${agentId}: ${describeToolGrant(grant)} now runs without asking, until revoked${grant.grantedBy ? ` (granted by ${grant.grantedBy})` : ''}`, { agentId });
       },
     };
     // The schedule carve-out from the gateway, plus the per-conversation
@@ -825,7 +856,7 @@ const serveHeldHome = async (
       // The operator's standing channel authorization, read per call.
       standingChannelsFor: (agentId: string) => resolveAgentApprovals(approvalsConfig, agentId).channels ?? [],
       onGranted: ({ agentId, grant }: { agentId: string; grant: DestinationGrant }) => {
-        log(`${agentId}: ${describeDestinationGrant(grant)} now runs without asking, until revoked${grant.grantedBy ? ` (granted by ${grant.grantedBy})` : ''}`);
+        log(`${agentId}: ${describeDestinationGrant(grant)} now runs without asking, until revoked${grant.grantedBy ? ` (granted by ${grant.grantedBy})` : ''}`, { agentId });
       },
     };
     return createPermissionPolicy(

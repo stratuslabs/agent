@@ -63,6 +63,7 @@ import type {
   SlackAdapterOptions,
   SlackAgentConfig,
   SlackHistoryMessage,
+  SlackLogLine,
   SlackHistoryPage,
   SlackInboundEvent,
   SlackSocketEventArgs,
@@ -256,7 +257,7 @@ const REQUIRED_SCOPES: readonly string[] = [
 const checkBotScopes = (
   agentId: string,
   granted: readonly string[],
-  warn: (message: string) => void,
+  warn: SlackLogLine,
 ): void => {
   const have = new Set(granted);
   const missing = REQUIRED_SCOPES.filter((scope) => !have.has(scope));
@@ -269,6 +270,7 @@ const checkBotScopes = (
     + 'under Event Subscriptions, and reinstall the app to the workspace. '
     + 'Without them, some features (thread follow-through, image viewing, '
     + 'channel history) will silently fail.',
+    { agentId },
   );
 };
 
@@ -394,8 +396,8 @@ const slackStopper = (error: string | undefined): string | undefined =>
   error?.startsWith(SLACK_STOP_REASON) ? error.slice(SLACK_STOP_REASON.length) || undefined : undefined;
 
 export const createSlackChannelAdapter = (options: SlackAdapterOptions): ChannelAdapter => {
-  const log = options.log ?? (() => {});
-  const warn = options.warn ?? (() => {});
+  const log: SlackLogLine = options.log ?? (() => {});
+  const warn: SlackLogLine = options.warn ?? (() => {});
   const editIntervalMs = options.editIntervalMs ?? DEFAULT_EDIT_INTERVAL_MS;
   const createSocket = options.createSocketClient ?? defaultSocketClient;
   const createWeb = options.createWebClient ?? defaultWebClient;
@@ -824,7 +826,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         return { entries: [...others, entry], result: { full: false, expired } };
       });
       for (const dropped of expired) {
-        log(`slack: ${dropped.agentId} dropped ${dropped.ts} in ${dropped.channel} kept from a restart: older than a day`);
+        log(`slack: ${dropped.agentId} dropped ${dropped.ts} in ${dropped.channel} kept from a restart: older than a day`, { agentId: dropped.agentId });
       }
       if (full) {
         warn(`slack: could not keep ${entry.ts} in ${entry.channel} for after the restart: ${PENDING_INTAKE_MAX} messages are already kept`);
@@ -893,7 +895,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     const cutoff = now() - PENDING_INTAKE_MAX_AGE_MS;
     const expired = kept.filter((entry) => entry.keptAt < cutoff);
     for (const entry of expired) {
-      log(`slack: ${entry.agentId} dropped ${entry.ts} in ${entry.channel} kept from a restart: older than a day`);
+      log(`slack: ${entry.agentId} dropped ${entry.ts} in ${entry.channel} kept from a restart: older than a day`, { agentId: entry.agentId });
     }
     // Not waited on before the reads: the list's writes are serialized, so
     // this one lands ahead of any the replay makes, and the reads start
@@ -908,7 +910,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     for (const entry of kept.filter((candidate) => candidate.keptAt >= cutoff)) {
       const elsewhere = connections.find((connection) => connection.config.agentId === entry.agentId && !keptFor(connection, entry));
       if (elsewhere !== undefined) {
-        warn(`slack: ${entry.agentId} kept ${entry.ts} in ${entry.channel} from workspace ${entry.team}, but is now connected to ${elsewhere.teamId}; keeping it for a start in that workspace`);
+        warn(`slack: ${entry.agentId} kept ${entry.ts} in ${entry.channel} from workspace ${entry.team}, but is now connected to ${elsewhere.teamId}; keeping it for a start in that workspace`, { agentId: entry.agentId });
         continue;
       }
       const key = holdKey(entry.agentId, entry.channel);
@@ -930,7 +932,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           // the one bounded read in progress per conversation, not a chain
           // of them.
           if (stopping.aborted) {
-            log(`slack: ${agentId} stopping; leaving ${entries.length - index} kept message(s) in ${entry.channel} for the next start`);
+            log(`slack: ${agentId} stopping; leaving ${entries.length - index} kept message(s) in ${entry.channel} for the next start`, { agentId });
             return;
           }
           let read: { message?: SlackHistoryMessage; timedOut?: true };
@@ -948,10 +950,10 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           if (message === undefined) {
             const gone = pendingKey(entry);
             await changePending((current) => ({ entries: current.filter((kept) => pendingKey(kept) !== gone), result: undefined }));
-            log(`slack: ${entry.agentId} dropped ${entry.ts} in ${entry.channel} kept from a restart: no longer in Slack`);
+            log(`slack: ${entry.agentId} dropped ${entry.ts} in ${entry.channel} kept from a restart: no longer in Slack`, { agentId: entry.agentId });
             continue;
           }
-          log(`slack: ${entry.agentId} replaying ${entry.ts} in ${entry.channel}, sent during the last restart`);
+          log(`slack: ${entry.agentId} replaying ${entry.ts} in ${entry.channel}, sent during the last restart`, { agentId: entry.agentId });
           const event = {
             ...(message as unknown as SlackInboundEvent),
             type: 'message',
@@ -973,15 +975,15 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
               return;
             }
             if (!replay.dispatched) {
-              warn(`slack: ${entry.agentId} could not hand ${entry.ts} in ${entry.channel} kept from a restart to the gateway; keeping it for the next start`);
+              warn(`slack: ${entry.agentId} could not hand ${entry.ts} in ${entry.channel} kept from a restart to the gateway; keeping it for the next start`, { agentId: entry.agentId });
               return;
             }
             if (replay.refused) {
-              warn(`slack: ${entry.agentId} could not post the answer to ${entry.ts} in ${entry.channel} kept from a restart; keeping it for the next start`);
+              warn(`slack: ${entry.agentId} could not post the answer to ${entry.ts} in ${entry.channel} kept from a restart; keeping it for the next start`, { agentId: entry.agentId });
               return;
             }
             if (!replay.answered) {
-              warn(`slack: ${entry.agentId} has no confirmed answer to ${entry.ts} in ${entry.channel} kept from a restart; keeping it for the next start`);
+              warn(`slack: ${entry.agentId} has no confirmed answer to ${entry.ts} in ${entry.channel} kept from a restart; keeping it for the next start`, { agentId: entry.agentId });
               return;
             }
             await changePending((current) => ({ entries: current.filter((kept) => pendingKey(kept) !== replayKey), result: undefined }));
@@ -1256,6 +1258,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       warn(
         `slack: ${connection.config.agentId} could not read the earlier messages in ${channel}, so it sees only the message that named it: `
         + `${error instanceof Error ? error.message : String(error)} (the history scopes are channels:history, groups:history, and mpim:history)`,
+        { agentId: connection.config.agentId },
       );
       return [];
     }
@@ -1365,6 +1368,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       warn(
         `slack: ${connection.config.agentId} could not read above ${name}'s mention in ${event.channel}, so it gets only the files on the mention itself: `
         + `${error instanceof Error ? error.message : String(error)} (the history scopes are channels:history, groups:history, and mpim:history)`,
+        { agentId: connection.config.agentId },
       );
       return own;
     }
@@ -1711,7 +1715,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           try {
             member = (await hearer.web.conversations.info({ channel })).channel?.is_member;
           } catch (error) {
-            warn(`slack: could not tell whether ${hearer.config.agentId} is still in ${channel}, so it does not hear ${speaker.config.agentId}'s reply there: ${error instanceof Error ? error.message : String(error)}`);
+            warn(`slack: could not tell whether ${hearer.config.agentId} is still in ${channel}, so it does not hear ${speaker.config.agentId}'s reply there: ${error instanceof Error ? error.message : String(error)}`, { agentId: hearer.config.agentId });
           }
           if (member !== true) {
             return { observed: undefined };
@@ -1725,7 +1729,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         });
         await observed;
       } catch (error) {
-        warn(`slack: ${hearer.config.agentId} could not overhear ${speaker.config.agentId}'s reply in ${channel}: ${error instanceof Error ? error.message : String(error)}`);
+        warn(`slack: ${hearer.config.agentId} could not overhear ${speaker.config.agentId}'s reply in ${channel}: ${error instanceof Error ? error.message : String(error)}`, { agentId: hearer.config.agentId });
       }
     }));
   };
@@ -1801,7 +1805,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           await observed;
         })
         .catch((error: unknown) => {
-          warn(`slack: ${agentId} could not hear its own post in ${channel} thread ${thread}: ${error instanceof Error ? error.message : String(error)}`);
+          warn(`slack: ${agentId} could not hear its own post in ${channel} thread ${thread}: ${error instanceof Error ? error.message : String(error)}`, { agentId });
         }),
     );
   };
@@ -2150,7 +2154,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       };
     } catch (error) {
       // One broken app must not take the rest of the fleet down.
-      warn(`slack: could not connect ${config.agentId}: ${error instanceof Error ? error.message : String(error)}`);
+      warn(`slack: could not connect ${config.agentId}: ${error instanceof Error ? error.message : String(error)}`, { agentId: config.agentId });
       return undefined;
     }
   };
@@ -2222,10 +2226,10 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       } finally {
         socketsStarting.delete(up);
       }
-      log(`slack: ${config.agentId} connected (bot ${connection.botUserId} in team ${connection.teamId})`);
+      log(`slack: ${config.agentId} connected (bot ${connection.botUserId} in team ${connection.teamId})`, { agentId: config.agentId });
       return onReplay;
     } catch (error) {
-      warn(`slack: could not connect ${config.agentId}: ${error instanceof Error ? error.message : String(error)}`);
+      warn(`slack: could not connect ${config.agentId}: ${error instanceof Error ? error.message : String(error)}`, { agentId: config.agentId });
       return undefined;
     }
   };
@@ -2236,7 +2240,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       await connection.socket.disconnect();
       return true;
     } catch (error) {
-      warn(`slack: could not disconnect ${connection.config.agentId} (${reason}): ${error instanceof Error ? error.message : String(error)}`);
+      warn(`slack: could not disconnect ${connection.config.agentId} (${reason}): ${error instanceof Error ? error.message : String(error)}`, { agentId: connection.config.agentId });
       return false;
     }
   };
@@ -2309,14 +2313,14 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         ? 'its soul is gone'
         : wanted.has(agentId) ? 'its tokens changed' : 'its tokens were removed';
       if (!await disconnect(connection, reason)) {
-        warn(`slack: ${agentId} stays connected with the app it had until a restart, since its socket would not close`);
+        warn(`slack: ${agentId} stays connected with the app it had until a restart, since its socket would not close`, { agentId });
         continue;
       }
       const index = connections.indexOf(connection);
       if (index >= 0) {
         connections.splice(index, 1);
       }
-      log(`slack: ${agentId} disconnected (${reason})`);
+      log(`slack: ${agentId} disconnected (${reason})`, { agentId });
     }
     // What is still connected now, stuck sockets included, serves on.
     const serving = (agentId: string): AgentConnection | undefined =>
@@ -2338,7 +2342,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       const updated = withPeopleOf(connection.config, config);
       if (peopleKey(updated) !== peopleKey(connection.config)) {
         connection.config = updated;
-        log(`slack: ${updated.agentId} now ${describePeople(updated)}`);
+        log(`slack: ${updated.agentId} now ${describePeople(updated)}`, { agentId: updated.agentId });
       }
     }
 
@@ -2363,7 +2367,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     }
     for (const config of next) {
       if (!known.has(config.agentId) && serving(config.agentId) === undefined) {
-        warn(`slack: no roster agent with id ${config.agentId}; skipping its Slack app`);
+        warn(`slack: no roster agent with id ${config.agentId}; skipping its Slack app`, { agentId: config.agentId });
       }
     }
 
@@ -2595,7 +2599,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       const authenticated: AgentConnection[] = [];
       for (const config of carried) {
         if (!known.has(config.agentId)) {
-          warn(`slack: no roster agent with id ${config.agentId}; skipping its Slack app`);
+          warn(`slack: no roster agent with id ${config.agentId}; skipping its Slack app`, { agentId: config.agentId });
           continue;
         }
         const connection = await authenticate(config);
@@ -2726,6 +2730,8 @@ export {
   type SlackHistoryMessage,
   type SlackHistoryPage,
   type SlackInboundEvent,
+  type SlackLogAbout,
+  type SlackLogLine,
   type SlackReplyMode,
   type SlackSocketEventArgs,
   type SlackSocketLike,

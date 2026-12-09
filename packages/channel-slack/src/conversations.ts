@@ -28,7 +28,7 @@ import { historyImageCap, readHistoryImages } from './attachments.ts';
 import type { AgentConnection } from './connection.ts';
 import { describeSlackError, slackErrorCode } from './slack-errors.ts';
 import type { SlackFileFetcher, SlackInboundFile } from './files.ts';
-import type { SlackAgentConfig, SlackHistoryArgs, SlackHistoryMessage, SlackWebLike } from './index.ts';
+import type { SlackAgentConfig, SlackHistoryArgs, SlackHistoryMessage, SlackLogLine, SlackWebLike } from './index.ts';
 
 /** Uncached author names one `message.read` looks up; the rest keep their id. */
 const READ_NAME_LOOKUPS = 10;
@@ -81,8 +81,8 @@ const channelNotFoundSentence = (agentId: string, conversation: string): string 
 
 /** What createConversations closes over: values createSlackChannelAdapter owns. */
 export interface ConversationsDeps {
-  log: (line: string) => void;
-  warn: (line: string) => void;
+  log: SlackLogLine;
+  warn: SlackLogLine;
   fetchFile: SlackFileFetcher;
   fileDownloadTimeoutMs: number;
   getCarried: () => SlackAgentConfig[];
@@ -783,7 +783,7 @@ export const createConversations = ({
       if (code === 'already_archived') {
         return { conversation, alreadyArchived: true };
       }
-      warn(`slack: ${agent} could not archive ${conversation} (${describeSlackError(error)})`);
+      warn(`slack: ${agent} could not archive ${conversation} (${describeSlackError(error)})`, { agentId: agent });
       if (code === undefined || code === 'internal_error' || code === 'fatal_error') {
         throw new Error(`slack: Slack's answer left it unknown whether ${agent}'s app archived ${conversation} (${describeSlackError(error)}). It may be archived. Trying again is safe: archiving a channel twice changes nothing.`);
       }
@@ -803,7 +803,7 @@ export const createConversations = ({
                   : `Slack did not let ${agent}'s app archive ${conversation} (${code}).`;
       throw new Error(`slack: ${why} ${nothing}`);
     }
-    log(`slack: ${agent} archived ${conversation}`);
+    log(`slack: ${agent} archived ${conversation}`, { agentId: agent });
     return { conversation, alreadyArchived: false };
   };
 
