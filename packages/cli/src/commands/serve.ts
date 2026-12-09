@@ -599,6 +599,7 @@ const serveHeldHome = async (
           ...(principals.admit ? { admit: principals.admit } : {}),
           replies: presentation.replies,
           ...(presentation.linkPreviews ? {} : { linkPreviews: false }),
+          ...(presentation.busyReaction ? {} : { busyReaction: false }),
           ...(homeChannels.length > 0 ? { homeChannels } : {}),
           ...(presentation.agentMentions
             ? {
