@@ -2074,7 +2074,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
   });
 
   // `gatewayRef` is read late: `start` sets it after the adapter is built.
-  const { stopTurns, teamAgentFor, answersAgentMention, admit } = createAdmitter({
+  const { stopTurns, teamAgentFor, answersAgentMention, admit, noteTaskEnded, clearTaskStops } = createAdmitter({
     log,
     renderers,
     intakeInFlight,
@@ -2481,6 +2481,10 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           track(settleCredentialPost(event));
           return;
         }
+        // A background task has ended: a Stop's line naming it may go out.
+        if (event.type === 'task.completed' || event.type === 'task.failed' || event.type === 'task.cancelled' || event.type === 'task.interrupted') {
+          noteTaskEnded(event);
+        }
         if (event.type === 'tool.approval-resolved') {
           if (askingAfterLine.has(event.requestId)) {
             settledBeforeAsked.add(event.requestId);
@@ -2710,6 +2714,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       }
       unsubscribe?.();
       unsubscribe = undefined;
+      clearTaskStops();
       gatewayRef = undefined;
       connections.length = 0;
       approvalPosts.clear();
