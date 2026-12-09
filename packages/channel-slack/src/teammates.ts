@@ -1,13 +1,16 @@
-import { codeRunsOf } from './mrkdwn.ts';
+import { codeRunsOf, tableRunsOf } from './mrkdwn.ts';
 
 /**
  * Where a name is not a name: code, Slack markup (a mention, channel or
  * link already written as `<…>`), a Markdown link, a web address, and a
- * table row, which goes out as a code block. Half-open `[start, end)`.
+ * table, which goes out as table text. Half-open `[start, end)`.
+ *
+ * Each pattern is linear: no class can run into the next match's start
+ * (a link label holds no `[`, its address no `(`), and a scheme is short.
  */
 const protectedRanges = (text: string): Array<{ start: number; end: number }> => {
-  const ranges = codeRunsOf(text).map(({ start, end }) => ({ start, end }));
-  for (const pattern of [/<[^<>\n]*>/g, /\[[^\]\n]*\]\([^)\s]*\)/g, /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, /^[ \t]*\|.*$/gm]) {
+  const ranges = [...codeRunsOf(text).map(({ start, end }) => ({ start, end })), ...tableRunsOf(text)];
+  for (const pattern of [/<[^<>\n]*>/g, /\[[^[\]\n]*\]\([^()\s]*\)/g, /\b[a-z][a-z0-9+.-]{0,31}:\/\/\S+/gi]) {
     for (const match of text.matchAll(pattern)) {
       ranges.push({ start: match.index, end: match.index + match[0].length });
     }
@@ -26,7 +29,7 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
  * Two forms count: `@Name` anywhere, and `Name,` at the very start of the
  * message. A name anywhere else is talk about that agent, not to it, and
  * stays as written. So do code, links, mentions already in Slack markup,
- * web and mail addresses, table rows, a longer word that starts with a
+ * web and mail addresses, tables, a longer word that starts with a
  * name, and the posting agent's own name (`self`).
  *
  * `teammates` is name → bot user id, matched in any case; the first entry

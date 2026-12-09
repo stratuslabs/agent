@@ -1315,12 +1315,22 @@ const blockQuoteInfo = (line: string): { depth: number; contentStart: number } =
 /** Four spaces or a tab: an indented code block, which no table row may be. */
 const isIndentedCode = (line: string): boolean => /^(?: {4,}|\t)/.test(line);
 
+/** A pipe table as GFM reads it, by line: `first` is its header line, `end` the line after its last row. */
+interface TableBlock {
+  first: number;
+  end: number;
+  header: string[];
+  alignments: Alignment[];
+  rows: string[][];
+  quoteDepth: number;
+}
+
 /**
- * The reply with every pipe table outside code rendered for Slack. A table
+ * The reply's lines and every pipe table among them outside code. A table
  * inside a fence is somebody's text and stays as written — found by the
  * converter's own scan, so this agrees with it about what is code.
  */
-const renderTables = (text: string): string => {
+const tablesOf = (text: string): { lines: string[]; tables: TableBlock[] } => {
   // Only a run that spans lines hides a table; an inline span in a cell is
   // part of the row, the way GFM reads it.
   const code = codeRunsOf(text).filter((run) => text.slice(run.start, run.end).includes('\n'));
@@ -1340,7 +1350,7 @@ const renderTables = (text: string): string => {
     inCode.push(run !== undefined && run.start < end + 1 && start < run.end);
     offset = end + 1;
   }
-  const out: string[] = [];
+  const tables: TableBlock[] = [];
   let at = 0;
   while (at < lines.length) {
     const headerLine = lines[at] ?? '';
@@ -1365,7 +1375,6 @@ const renderTables = (text: string): string => {
     // table — GFM allows a table at most three.
     const indented = isIndentedCode(effectiveHeader) || isIndentedCode(effectiveNext);
     if (alignments === undefined || indented || !isTableRow(effectiveHeader) || header.length !== alignments.length) {
-      out.push(headerLine);
       at += 1;
       continue;
     }
@@ -1385,6 +1394,40 @@ const renderTables = (text: string): string => {
       }
       next += 1;
     }
+    tables.push({ first: at, end: next, header, alignments, rows, quoteDepth });
+    at = next;
+  }
+  return { lines, tables };
+};
+
+/**
+ * Where the reply's pipe tables are, header to last row, as the renderer
+ * below finds them: anything there goes out as table text, whatever it
+ * says. Half-open `[start, end)` character offsets, in order.
+ */
+export const tableRunsOf = (text: string): Array<{ start: number; end: number }> => {
+  const { lines, tables } = tablesOf(text);
+  const starts: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    starts.push(offset);
+    offset += line.length + 1;
+  }
+  return tables.map(({ first, end }) => ({
+    start: starts[first] ?? 0,
+    end: (starts[end - 1] ?? 0) + (lines[end - 1] ?? '').length,
+  }));
+};
+
+/** The reply with every pipe table outside code rendered for Slack. */
+const renderTables = (text: string): string => {
+  const { lines, tables } = tablesOf(text);
+  const out: string[] = [];
+  let at = 0;
+  for (const { first, end, header, alignments, rows, quoteDepth } of tables) {
+    for (let line = at; line < first; line += 1) {
+      out.push(lines[line] ?? '');
+    }
     // A table inside a block quote always takes the list form: Slack does
     // not reliably render a code-block grid inside `>`, and the list form
     // reads well quoted.
@@ -1393,13 +1436,16 @@ const renderTables = (text: string): string => {
       // Preserve the header line's outer indentation (from a list or
       // another container) so the rendered table stays at the same nesting
       // level, but normalize the > markers so the output is always `> `.
-      const leadingSpaces = headerLine.match(/^( *)/)![0];
+      const leadingSpaces = (lines[first] ?? '').match(/^( *)/)![0];
       const outputPrefix = leadingSpaces + '> '.repeat(quoteDepth);
       out.push(rendered.split('\n').map((line) => outputPrefix + line).join('\n'));
     } else {
       out.push(rendered);
     }
-    at = next;
+    at = end;
+  }
+  for (let line = at; line < lines.length; line += 1) {
+    out.push(lines[line] ?? '');
   }
   return out.join('\n');
 };

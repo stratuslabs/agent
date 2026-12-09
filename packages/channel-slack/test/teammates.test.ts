@@ -43,6 +43,32 @@ test('code, links, existing mentions, addresses and longer words stay as written
   }
 });
 
+test('a table stays as written in every form the table renderer reads', () => {
+  for (const text of [
+    'Owner | Status\n--- | ---\n@blair | Ready',
+    '@blair | Status\n:-- | --:\nx | y',
+    '| Owner | Status |\n| --- | --- |\n| @quinn | Ready |\nBlair said yes.',
+    '> Owner | Status\n> --- | ---\n> @blair | Ready',
+  ]) {
+    assert.equal(address(text), text);
+  }
+});
+
+test('a line that only starts with a pipe is not a table, so a name in it is still addressed', () => {
+  assert.equal(address('| @blair can you look?'), '| <@U-BLAIR> can you look?');
+});
+
+// Each of these made one of the protected-range patterns backtrack from every
+// start position: seconds on a reply of a few tens of thousands of characters.
+test('crafted brackets, link openers and dotted words are read in linear time', () => {
+  for (const filler of ['['.repeat(60_000), '[]('.repeat(20_000), 'a.'.repeat(30_000)]) {
+    const started = performance.now();
+    assert.equal(address(`${filler} @blair`), `${filler} <@U-BLAIR>`);
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1_000, `${JSON.stringify(filler.slice(0, 6))}… took ${Math.round(elapsed)} ms`);
+  }
+});
+
 test('code that starts the message leaves the opening name alone', () => {
   assert.equal(address('`Blair`, the variable, is unset.'), '`Blair`, the variable, is unset.');
 });
