@@ -417,6 +417,19 @@ export interface SlackWebLike {
   };
 }
 
+/**
+ * Which agent a log line is about, when it is about one. The daemon writes
+ * `agentId` as the record's agent, so `stratus logs --agent <id>` shows the
+ * line; a line about the adapter as a whole, or about several agents at
+ * once, carries none. A callback that takes only the line still works.
+ */
+export interface SlackLogAbout {
+  agentId: string;
+}
+
+/** The adapter's `log` and `warn`. */
+export type SlackLogLine = (line: string, about?: SlackLogAbout) => void;
+
 export interface SlackAdapterOptions {
   agents: SlackAgentConfig[];
   /**
@@ -426,8 +439,8 @@ export interface SlackAdapterOptions {
    * until it stops.
    */
   loadAgents?: () => Promise<SlackAgentConfig[]>;
-  log?: (line: string) => void;
-  warn?: (line: string) => void;
+  log?: SlackLogLine;
+  warn?: SlackLogLine;
   /** Minimum gap between streaming edits per message (chat.update rate limits). */
   editIntervalMs?: number;
   /** Test injection: build a Socket Mode client for an app token. */

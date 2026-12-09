@@ -16840,6 +16840,39 @@ test('an unlisted sender\'s untagged reply is refused, and logged, by the thread
   assert.deepEqual(logged.filter((line) => /refused a message from U-STRANGER/.test(line)).map((line) => line.split(' ')[1]), ['ava'], JSON.stringify(logged));
 });
 
+// The daemon writes `about.agentId` as the log record's agent, which is what
+// `stratus logs --agent <id>` filters on. A line with none is hidden there.
+test('a log line about one agent names that agent for the daemon log', async () => {
+  const sockets = new Map([['xapp-a', createFakeSocket()], ['xapp-b', createFakeSocket()], ['xapp-c', createFakeSocket()]]);
+  const lines: Array<{ level: 'log' | 'warn'; line: string; agentId: string | undefined }> = [];
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  gateway.agents = () => [{ id: 'ava', name: 'Ava' }, { id: 'bea', name: 'Bea' }, { id: 'cy', name: 'Cy' }];
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', principals: ['U-DYLAN'], admit: 'principals' },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b' },
+      { agentId: 'cy', appToken: 'xapp-c', botToken: 'xoxb-c' },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => sockets.get(appToken)!,
+    createWebClient: (botToken) => (botToken === 'xoxb-c'
+      ? { ...createFakeWeb('B-CY', 'T1'), auth: { async test() { throw new Error('invalid_auth'); } } }
+      : createFakeWeb(botToken === 'xoxb-a' ? 'B-AVA' : 'B-BEA', 'T1')),
+    log: (line, about) => lines.push({ level: 'log', line, agentId: about?.agentId }),
+    warn: (line, about) => lines.push({ level: 'warn', line, agentId: about?.agentId }),
+  });
+  await adapter.start(gateway);
+  await sockets.get('xapp-a')!.deliver('app_mention', mention('<@B-AVA> hello', { user: 'U-STRANGER', ts: '608.0' }));
+  await sockets.get('xapp-a')!.deliver('message', editOf('609.1', '609.0', '<@B-AVA> look at this'));
+  await adapter.stop();
+  const about = (pattern: RegExp) => lines.filter((entry) => pattern.test(entry.line)).map(({ level, agentId }) => `${level} ${agentId ?? '(none)'}`);
+  assert.deepEqual(about(/refused a message from U-STRANGER/), ['log ava'], JSON.stringify(lines));
+  assert.deepEqual(about(/took no turn on message 609\.0 /), ['log ava'], JSON.stringify(lines));
+  assert.deepEqual(about(/^slack: ava connected/), ['log ava'], JSON.stringify(lines));
+  assert.deepEqual(about(/^slack: bea connected/), ['log bea'], JSON.stringify(lines));
+  assert.deepEqual(about(/^slack: could not connect cy/), ['warn cy'], JSON.stringify(lines));
+});
+
 const twoAgentsOverThread = (
   thread: Array<{ ts: string; user: string; bot_id?: string; text: string }>,
   sessions: Array<[string, number]>,
@@ -17616,14 +17649,16 @@ const judgeV2Pair = async (listens: { ava: 'judge' | 'thread'; bea: 'judge' | 't
   webAva.stamp = clock.stamp;
   webBea.stamp = clock.stamp;
   const logged: string[] = [];
+  const attributed = new Map<string, string | undefined>();
   const adapter = createSlackChannelAdapter({
     agents: [
       { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a' },
       { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b' },
     ],
     editIntervalMs: 0,
-    log: (line) => {
+    log: (line, about) => {
       logged.push(line);
+      attributed.set(line, about?.agentId);
     },
     createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
     createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
@@ -17641,7 +17676,7 @@ const judgeV2Pair = async (listens: { ava: 'judge' | 'thread'; bea: 'judge' | 't
     clock.at(ts);
     await socket.deliver('message', channelMessage({ text, ts, thread: '5000.0', ...(user ? { user } : {}) }));
   };
-  return { adapter, gateway, both, one, socketAva, socketBea, of, logged };
+  return { adapter, gateway, both, one, socketAva, socketBea, of, logged, attributed };
 };
 
 test('a judged thread reply brings its image and text file to the owner, and to nobody else', async () => {
@@ -17813,7 +17848,7 @@ test('judge v2: a thread-rule owner and a judging colleague agree on the continu
 });
 
 test('judge v2: each judging decision is logged once per agent, with who and why but never the text', async () => {
-  const { adapter, both, logged } = await judgeV2Pair();
+  const { adapter, both, logged, attributed } = await judgeV2Pair();
   await both('<@B-AVA> start', '5000.0');
   await both('secret plan details', '5000.1');
   await both('<@B-BEA> thoughts?', '5000.2');
@@ -17827,6 +17862,8 @@ test('judge v2: each judging decision is logged once per agent, with who and why
     'slack: judge: bea took 5000.3 in C1 (addressed it last)',
   ]);
   assert.ok(logged.every((line) => !/secret/.test(line)), logged.join('\n'));
+  // Each is the judging agent's line in the daemon log.
+  assert.deepEqual(judgeLines.map((line) => attributed.get(line)), judgeLines.map((line) => line.split(' ')[2]));
 });
 
 // Restart intake (P0, 2026-10-19): the gateway keeps channels connected

@@ -53,7 +53,7 @@ import type { AgentConnection } from './connection.ts';
 import type { PendingIntake } from './pending-intake.ts';
 import { describeSlackError, slackErrorCode } from './slack-errors.ts';
 import type { SlackFileFetcher, SlackInboundFile } from './files.ts';
-import type { SlackAdapterOptions, SlackInboundEvent, SlackSocketEventArgs } from './index.ts';
+import type { SlackAdapterOptions, SlackInboundEvent, SlackLogLine, SlackSocketEventArgs } from './index.ts';
 import type { ThreadTracking } from './threads.ts';
 import type { Admitter } from './admission.ts';
 
@@ -89,7 +89,7 @@ const addReaction = async (
   channel: string,
   timestamp: string,
   name: string,
-  warn: (line: string) => void,
+  warn: SlackLogLine,
 ): Promise<void> => {
   const reactions = connection.web.reactions;
   if (!reactions) {
@@ -105,19 +105,19 @@ const addReaction = async (
     if (code === 'missing_scope') {
       if (!connection.reactionWarned.value) {
         connection.reactionWarned.value = true;
-        warn(`slack: ${connection.config.agentId}'s Slack app can't add reactions because it lacks the reactions:write scope, so its silent turns and the messages it gets while busy show none. Add it to the app's manifest and reinstall the app.`);
+        warn(`slack: ${connection.config.agentId}'s Slack app can't add reactions because it lacks the reactions:write scope, so its silent turns and the messages it gets while busy show none. Add it to the app's manifest and reinstall the app.`, { agentId: connection.config.agentId });
       }
       return;
     }
-    warn(`slack: ${connection.config.agentId} could not react to ${timestamp} in ${channel} (${describeSlackError(error)})`);
+    warn(`slack: ${connection.config.agentId} could not react to ${timestamp} in ${channel} (${describeSlackError(error)})`, { agentId: connection.config.agentId });
   }
 };
 
 /** What createInbound closes over: values createSlackChannelAdapter owns. */
 export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 'threadOwner' | 'followUpWinner'>, Pick<Admitter, 'stopTurns' | 'admit' | 'noteSkipped'> {
   options: SlackAdapterOptions;
-  log: (line: string) => void;
-  warn: (line: string) => void;
+  log: SlackLogLine;
+  warn: SlackLogLine;
   editIntervalMs: number;
   fetchFile: SlackFileFetcher;
   fileDownloadTimeoutMs: number;
@@ -151,8 +151,8 @@ export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 
 
 export const createInbound = ({
   options,
-  log,
-  warn,
+  log: logLine,
+  warn: warnLine,
   editIntervalMs,
   fetchFile,
   fileDownloadTimeoutMs,
@@ -190,6 +190,12 @@ export const createInbound = ({
   noteSkipped,
 }: InboundDeps) => {
   const handleInbound = async (connection: AgentConnection, args: SlackSocketEventArgs): Promise<void> => {
+    // Every line from here on is about this connection's agent, including
+    // its files' and its reply's, so each names it for the daemon log:
+    // that is what `stratus logs --agent <id>` filters on.
+    const about = { agentId: connection.config.agentId };
+    const log: SlackLogLine = (line) => logLine(line, about);
+    const warn: SlackLogLine = (line) => warnLine(line, about);
     // Decided before the ack, never after it — see `admit`. That block is
     // map and string work measured in microseconds, against an ack window
     // Slack measures in seconds, and the envelope is acked below whatever

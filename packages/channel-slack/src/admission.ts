@@ -20,7 +20,7 @@ import {
 import { neutralizeMentions } from './posts.ts';
 import type { ReplyRenderer } from './reply.ts';
 import type { AgentConnection } from './connection.ts';
-import type { SlackAgentConfig, SlackInboundEvent, SlackSocketEventArgs } from './index.ts';
+import type { SlackAgentConfig, SlackInboundEvent, SlackLogLine, SlackSocketEventArgs } from './index.ts';
 import type { ThreadTracking } from './threads.ts';
 
 /** One Stop's line about background tasks, waiting for them to end. */
@@ -107,7 +107,7 @@ interface Admission {
 
 /** What createAdmitter closes over: values createSlackChannelAdapter owns. */
 export interface AdmitterDeps extends Pick<ThreadTracking, 'threadKeyFor' | 'rememberAddressee' | 'stopHolderAt' | 'holderAt' | 'noteThreadStart' | 'noteForeignSpeaker' | 'agentNamedIn' | 'followUpWinner'> {
-  log: (line: string) => void;
+  log: SlackLogLine;
   renderers: Map<string, ReplyRenderer[]>;
   intakeInFlight: Map<string, number>;
   stopsBySession: Map<string, { count: number; by: string }>;
@@ -127,7 +127,7 @@ export interface AdmitterDeps extends Pick<ThreadTracking, 'threadKeyFor' | 'rem
   mentions: (text: string, botUserId: string) => boolean;
   AGENT_MENTION_HOP_LIMIT: number;
   AGENT_MENTION_HOP_WINDOW_MS: number;
-  warn: (line: string) => void;
+  warn: SlackLogLine;
   now: () => number;
   THREAD_ADDRESSEE_CAPACITY: number;
   isPersonSpeaking: (event: SlackInboundEvent) => boolean;
@@ -301,7 +301,7 @@ export const createAdmitter = ({
           });
         },
         failed: (error) => {
-          log(`slack: could not say which background tasks ${userId} stopped in ${channel}: ${error instanceof Error ? error.message : String(error)}`);
+          log(`slack: could not say which background tasks ${userId} stopped in ${channel}: ${error instanceof Error ? error.message : String(error)}`, { agentId: connection.config.agentId });
         },
       };
       // Listening before the stops are written, so a task that ends in
@@ -329,7 +329,7 @@ export const createAdmitter = ({
     // A renderer's started turn is also one the gateway counts, so this is
     // the larger of the two, not their sum.
     const taskCount = openTasks > 0 ? ` and ${openTasks} background task(s)` : '';
-    log(`slack: ${userId} stopped ${Math.max(running.length, onSession) + inIntake} turn(s)${taskCount} of ${connection.config.agentId} in ${channel}`);
+    log(`slack: ${userId} stopped ${Math.max(running.length, onSession) + inIntake} turn(s)${taskCount} of ${connection.config.agentId} in ${channel}`, { agentId: connection.config.agentId });
     return true;
   };
 
@@ -440,7 +440,7 @@ export const createAdmitter = ({
       }
     }
     const edited = event.edited !== undefined || changed?.edited !== undefined;
-    log(`slack: ${connection.config.agentId} took no turn on message ${ts} in ${event.channel}, which ${isDm ? 'is a DM to it' : 'names it'}: ${reason} (event ${event.type}, subtype ${event.subtype ?? 'none'}, edited ${edited ? 'yes' : 'no'})`);
+    log(`slack: ${connection.config.agentId} took no turn on message ${ts} in ${event.channel}, which ${isDm ? 'is a DM to it' : 'names it'}: ${reason} (event ${event.type}, subtype ${event.subtype ?? 'none'}, edited ${edited ? 'yes' : 'no'})`, { agentId: connection.config.agentId });
     return undefined;
   };
 
@@ -485,7 +485,7 @@ export const createAdmitter = ({
     const eventKey = `${connection.config.agentId}:${event.channel}:${event.ts}`;
     if (settings.only !== undefined && !settings.only.includes(name)) {
       if (!alreadySeen(eventKey)) {
-        log(`slack: ${connection.config.agentId} ignored a mention from agent ${name}: not on its agent mention list`);
+        log(`slack: ${connection.config.agentId} ignored a mention from agent ${name}: not on its agent mention list`, { agentId: connection.config.agentId });
       }
       return undefined;
     }
@@ -501,7 +501,7 @@ export const createAdmitter = ({
         byAgent.set(agentId, { ...counted, hops });
         if (!alreadySeen(eventKey)) {
           const reopensIn = Math.max(1, Math.ceil((Math.min(...hops.map((hop) => hop.at)) + AGENT_MENTION_HOP_WINDOW_MS - at) / 60_000));
-          warn(`slack: ${agentId} ignored a mention from agent ${name}: it has taken ${AGENT_MENTION_HOP_LIMIT} agent mentions in this thread in the last ${hopWindowMinutes} minutes, its hop limit; it answers agents there again in ${reopensIn} min, or once a person speaks there`);
+          warn(`slack: ${agentId} ignored a mention from agent ${name}: it has taken ${AGENT_MENTION_HOP_LIMIT} agent mentions in this thread in the last ${hopWindowMinutes} minutes, its hop limit; it answers agents there again in ${reopensIn} min, or once a person speaks there`, { agentId });
           // Said in the thread too, once a window, so the agent that tagged
           // it (and anyone reading) can see why there's no answer.
           if (counted?.noticedAt === undefined || at - counted.noticedAt >= AGENT_MENTION_HOP_WINDOW_MS) {
@@ -509,7 +509,7 @@ export const createAdmitter = ({
             track(connection.web.chat.postMessage({ channel: event.channel, thread_ts: thread, text: hopLimitNotice(name, reopensIn) }).then(
               () => undefined,
               (error: unknown) => {
-                warn(`slack: ${agentId} could not say in ${event.channel} that it skipped a mention from agent ${name}: ${error instanceof Error ? error.message : String(error)}`);
+                warn(`slack: ${agentId} could not say in ${event.channel} that it skipped a mention from agent ${name}: ${error instanceof Error ? error.message : String(error)}`, { agentId });
               },
             ));
           }
@@ -716,7 +716,7 @@ export const createAdmitter = ({
         if (stopTurns(connection, stopSession, sender, event.channel, thread)) {
           return undefined;
         }
-        log(`slack: ${connection.config.agentId} refused a message from ${sender}: not a listed principal, and admit is "principals"`);
+        log(`slack: ${connection.config.agentId} refused a message from ${sender}: not a listed principal, and admit is "principals"`, { agentId: connection.config.agentId });
         return undefined;
       }
       const refusal = `slack: ${connection.config.agentId} refused a message from ${sender}: not a listed principal, and admit is "principals"`;
@@ -728,7 +728,7 @@ export const createAdmitter = ({
         : refusedStop ? stopHolderAt(threadKey, event.ts) : replyTargetAt(threadKey, sender, event.ts);
       if (addressed || held === connection.config.agentId) {
         if (!alreadySeen(eventKey)) {
-          log(refusal);
+          log(refusal, { agentId: connection.config.agentId });
         }
       } else if (held === undefined && event.thread_ts !== undefined && !alreadySeen(eventKey)) {
         // Nothing in memory says whose thread this is — after a restart, or
@@ -745,7 +745,7 @@ export const createAdmitter = ({
           ...(event.parent_user_id !== undefined ? { parentUser: event.parent_user_id } : {}),
         }, event.ts, refusedStop ? 'stop' : 'reply').then((winner) => {
           if (winner === connection.config.agentId) {
-            log(refusal);
+            log(refusal, { agentId: connection.config.agentId });
           }
         }));
       }
