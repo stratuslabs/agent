@@ -674,7 +674,7 @@ export const REPLY_OPTIONAL_NOTE =
  * followed more often than one read an hour ago.
  */
 export const UNADDRESSED_TURN_NOTE =
-  `Nobody said that to you, and nobody is waiting on you. Reply only if you have something these people would want from you and do not have — an answer to a question left open, a correction to something wrong, a thing you were asked to watch for. Otherwise reply with exactly ${NO_REPLY_MARKER} and nothing else: no acknowledgement, no summary, no offer to help. Saying nothing is usually the right answer here.`;
+  `Nobody said that to you, and nobody is waiting on you. Reply only if you have something these people would want from you and do not have: an answer to a question left open, a correction to something wrong, a thing you were asked to watch for. Otherwise reply with exactly ${NO_REPLY_MARKER} and nothing else: no acknowledgement, no summary, no offer to help. Saying nothing is usually the right answer here.`;
 
 /**
  * What the last turn of a message is told, once the message has used every

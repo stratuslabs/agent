@@ -316,3 +316,14 @@ test('memory.pin is safe, records rather than rewrites, and reports a refusal in
   await assert.rejects(() => pin.execute({ id: victim.id }, sessionFor('ava')), /belongs to this agent/);
   assert.deepEqual(await store.pinned!('juno'), []);
 });
+
+test('memory.remember says never to save a secret and to supersede a changed fact, and no memory tool text has an em dash', async () => {
+  const { createRememberTool, createRecallTool, createForgetTool, createPinTool } = await import('../src/tools/memory.ts');
+  const store = {} as never;
+  const remember = createRememberTool(store);
+  assert.match(remember.description, /Never save a key, token, or password\./);
+  assert.match(remember.description, /When a fact you saved has changed, save the new one with supersedes rather than leaving two that disagree\./);
+  for (const tool of [remember, createRecallTool(store), createForgetTool(store), createPinTool(store)]) {
+    assert.doesNotMatch(JSON.stringify({ description: tool.description, parameters: tool.parameters }), /—/, tool.name);
+  }
+});
