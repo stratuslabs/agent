@@ -343,7 +343,9 @@ export const createAdmitter = ({
    */
   const noteSkipped = (connection: AgentConnection, event: SlackInboundEvent, reason: string, admitted = false): undefined => {
     const changed = event.message;
-    const sender = event.user ?? changed?.user;
+    // An integration's post has a bot id and no user; a deletion notice has
+    // neither, and stays quiet.
+    const sender = event.user ?? changed?.user ?? event.bot_id;
     if (sender === undefined || sender === connection.botUserId) {
       return undefined;
     }
@@ -379,8 +381,11 @@ export const createAdmitter = ({
   const admitAgentMention = (connection: AgentConnection, args: SlackSocketEventArgs): Admission | undefined => {
     const event = args.event;
     const settings = connection.config.agentMentions;
-    if (!event || event.user === undefined || event.user === connection.botUserId) {
+    if (!event || event.user === connection.botUserId) {
       return undefined;
+    }
+    if (event.user === undefined) {
+      return noteSkipped(connection, event, 'it is from an integration with no Slack user, so it is not a team agent');
     }
     if (!settings) {
       return noteSkipped(connection, event, 'it is from a bot, and agent mentions are off');

@@ -19830,6 +19830,24 @@ test('a bot that is not a team agent, or a bookkeeping subtype from one, leaves 
   ]);
 });
 
+test('a bot post with no Slack user (a webhook or integration) that names an agent leaves a skip line', async () => {
+  const hookPost = (ts: string) => ({
+    body: { team_id: 'T1', event_id: `evt-hook-${ts}` },
+    event: { type: 'message', subtype: 'bot_message', channel_type: 'channel', bot_id: 'B-HOOK', text: '<@B-AVA> deploy finished', ts, channel: 'C1' },
+  });
+  for (const agentMentions of [undefined, { team: { nova: 'U-NOVA' } }]) {
+    const { socketAva, gateway, adapter, logs } = agentMentionAdapter(agentMentions);
+    await adapter.start(gateway);
+    await socketAva.deliver('message', hookPost('307.1'));
+    await adapter.stop();
+
+    assert.equal(gateway.dispatches.length, 0);
+    assert.deepEqual(logs.filter((line) => line.includes('took no turn on')), [
+      'slack: ava took no turn on message 307.1 in C1, which names it: it is from an integration with no Slack user, so it is not a team agent (event message, subtype bot_message, edited no)',
+    ], `agentMentions ${JSON.stringify(agentMentions)}`);
+  }
+});
+
 test('an empty tag says why it got no turn: another agent\'s says so, and only a file-only tag blames files', async () => {
   const { socketAva, gateway, adapter, logs } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
   await adapter.start(gateway);
