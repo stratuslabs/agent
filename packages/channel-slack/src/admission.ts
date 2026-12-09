@@ -15,12 +15,22 @@ import {
   type GatewayLike,
   type ListensMode,
   RunAbortedError,
+  type TaskEvent,
 } from '@stratusagent/core';
 import { neutralizeMentions } from './posts.ts';
 import type { ReplyRenderer } from './reply.ts';
 import type { AgentConnection } from './connection.ts';
 import type { SlackAgentConfig, SlackInboundEvent, SlackLogLine, SlackSocketEventArgs } from './index.ts';
 import type { ThreadTracking } from './threads.ts';
+
+/** One Stop's line about background tasks, waiting for them to end. */
+interface TaskStop {
+  ended: Set<string>;
+  waiting?: Set<string>;
+  named?: string[];
+  say: (stopped: string[]) => Promise<void>;
+  failed: (error: unknown) => void;
+}
 
 /**
  * Message subtypes that are another agent's bot speaking: a plain
@@ -108,6 +118,8 @@ export interface AdmitterDeps extends Pick<ThreadTracking, 'threadKeyFor' | 'rem
   getGateway: () => GatewayLike | undefined;
   track: (work: Promise<void>) => void;
   alreadySeen: (key: string) => boolean;
+  /** Whether `alreadySeen` has had a key, without recording it. */
+  hasSeen: (key: string) => boolean;
   agentConfigFor: (agentId: string) => SlackAgentConfig | undefined;
   homeOwners: Map<string, string>;
   listensOf: (agentId: string) => ListensMode;
@@ -135,6 +147,7 @@ export const createAdmitter = ({
   getGateway,
   track,
   alreadySeen,
+  hasSeen,
   agentConfigFor,
   homeOwners,
   listensOf,
@@ -157,6 +170,48 @@ export const createAdmitter = ({
   agentNamedIn,
   followUpWinner,
 }: AdmitterDeps) => {
+  /**
+   * A person's Stop that reached background tasks, by the conversation that
+   * started them, until the line naming them goes out. `ended` collects the
+   * tasks that end while the stops are still being written; `waiting` is
+   * what is left once `stopped` names them. Dropped when the adapter stops:
+   * a task still running then is cut off, and its outcome says so.
+   */
+  const taskStops = new Map<string, TaskStop[]>();
+
+  const forgetTaskStop = (sessionId: string, stop: TaskStop): void => {
+    const left = (taskStops.get(sessionId) ?? []).filter((entry) => entry !== stop);
+    if (left.length === 0) {
+      taskStops.delete(sessionId);
+    } else {
+      taskStops.set(sessionId, left);
+    }
+  };
+
+  /**
+   * A background task's end (`task.completed`, `failed`, `cancelled` or
+   * `interrupted` on the gateway's bus): settling sends it once the worker's
+   * turn is over. The Stop line waiting on it goes out when the last task it
+   * names has ended. A task no Stop here is waiting on changes nothing.
+   */
+  const noteTaskEnded = (event: TaskEvent): void => {
+    for (const stop of taskStops.get(event.sessionId) ?? []) {
+      if (stop.waiting === undefined) {
+        stop.ended.add(event.taskId);
+        continue;
+      }
+      if (stop.waiting.delete(event.taskId) && stop.waiting.size === 0) {
+        forgetTaskStop(event.sessionId, stop);
+        track(stop.say(stop.named ?? []).catch(stop.failed));
+      }
+    }
+  };
+
+  /** Forget every Stop still waiting on a task, when the adapter stops. */
+  const clearTaskStops = (): void => {
+    taskStops.clear();
+  };
+
   /**
    * Everything about who a message is for that can be decided WITHOUT
    * AWAITING, run straight off the socket's own event emission — so for the
@@ -196,8 +251,10 @@ export const createAdmitter = ({
    * intake arrived after it, so it cancels the dispatched turns only.
    *
    * It also stops the background tasks this conversation started: a person
-   * who says stop means those too. Tasks alone make it a stop, and once
-   * their stops are written one line in `thread` names them.
+   * who says stop means those too. Tasks alone make it a stop, and one line
+   * in `thread` names the ones it stopped once every one of them has ended
+   * (`noteTaskEnded`), not when the stop is written: a worker inside a long
+   * tool call is still running then.
    */
   const stopTurns = (
     connection: AgentConnection,
@@ -233,18 +290,37 @@ export const createAdmitter = ({
       return false;
     }
     if (tasks !== undefined && openTasks > 0) {
-      track(tasks.stopped.then(async (stopped) => {
-        if (stopped.length === 0) {
-          return;
+      const stop: TaskStop = {
+        ended: new Set(),
+        say: async (stopped) => {
+          const named = stopped.map((id) => `\`${id}\``).join(', ');
+          await connection.web.chat.postMessage({
+            channel,
+            text: `Stopped by <@${userId}>: background task${stopped.length === 1 ? '' : 's'} ${named}.`,
+            ...(thread !== undefined ? { thread_ts: thread } : {}),
+          });
+        },
+        failed: (error) => {
+          log(`slack: could not say which background tasks ${userId} stopped in ${channel}: ${error instanceof Error ? error.message : String(error)}`, { agentId: connection.config.agentId });
+        },
+      };
+      // Listening before the stops are written, so a task that ends in
+      // between is still heard.
+      const waiting = taskStops.get(sessionId) ?? [];
+      waiting.push(stop);
+      taskStops.set(sessionId, waiting);
+      track(tasks.stopped.then((stopped) => {
+        stop.named = stopped;
+        stop.waiting = new Set(stopped.filter((id) => !stop.ended.has(id)));
+        stop.ended.clear();
+        if (stop.waiting.size === 0) {
+          forgetTaskStop(sessionId, stop);
+          return stopped.length === 0 ? undefined : stop.say(stopped).catch(stop.failed);
         }
-        const named = stopped.map((id) => `\`${id}\``).join(', ');
-        await connection.web.chat.postMessage({
-          channel,
-          text: `Stopped by <@${userId}>: background task${stopped.length === 1 ? '' : 's'} ${named}.`,
-          ...(thread !== undefined ? { thread_ts: thread } : {}),
-        });
-      }).catch((error: unknown) => {
-        log(`slack: could not say which background tasks ${userId} stopped in ${channel}: ${error instanceof Error ? error.message : String(error)}`, { agentId: connection.config.agentId });
+        return undefined;
+      }, (error: unknown) => {
+        forgetTaskStop(sessionId, stop);
+        stop.failed(error);
       }));
     }
     if (inIntake > 0) {
@@ -320,6 +396,55 @@ export const createAdmitter = ({
   };
 
   /**
+   * Messages a skip line has been written for, keyed like the dedupe, so a
+   * message gets one line per agent however many copies or edits of it
+   * arrive. Bounded like the addressee map.
+   */
+  const skipLines = new Set<string>();
+
+  /**
+   * One log line for a message that names this agent, or is someone else's
+   * DM to it, and gets no turn here, with the reason. Without it, a message
+   * Slack never delivered to this app and one the adapter set aside look the
+   * same in the log; with it, a new mention that got no turn and left no
+   * line most likely was never delivered. Nothing for a message that names
+   * nobody here, so the log stays quiet, and never the message's text. An
+   * edit counts as the message it changes, and says nothing if this agent
+   * already saw that message, whether it answered it or only heard it.
+   * `admitted` is a message admission took that ends with no turn
+   * after all, so the dedupe has it already. Returns undefined, so a skip
+   * reads `return noteSkipped(…)`.
+   */
+  const noteSkipped = (connection: AgentConnection, event: SlackInboundEvent, reason: string, admitted = false): undefined => {
+    const changed = event.message;
+    // An integration's post has a bot id and no user; a deletion notice has
+    // neither, and stays quiet.
+    const sender = event.user ?? changed?.user ?? event.bot_id;
+    if (sender === undefined || sender === connection.botUserId) {
+      return undefined;
+    }
+    const isDm = event.channel_type === 'im';
+    if (!isDm && !mentions(event.text ?? '', connection.botUserId) && !mentions(changed?.text ?? '', connection.botUserId)) {
+      return undefined;
+    }
+    const ts = changed?.ts ?? event.ts;
+    const key = `${connection.config.agentId}:${event.channel}:${ts}`;
+    if (skipLines.has(key) || (!admitted && hasSeen(key))) {
+      return undefined;
+    }
+    skipLines.add(key);
+    if (skipLines.size > THREAD_ADDRESSEE_CAPACITY) {
+      const oldest = skipLines.values().next();
+      if (!oldest.done) {
+        skipLines.delete(oldest.value);
+      }
+    }
+    const edited = event.edited !== undefined || changed?.edited !== undefined;
+    log(`slack: ${connection.config.agentId} took no turn on message ${ts} in ${event.channel}, which ${isDm ? 'is a DM to it' : 'names it'}: ${reason} (event ${event.type}, subtype ${event.subtype ?? 'none'}, edited ${edited ? 'yes' : 'no'})`, { agentId: connection.config.agentId });
+    return undefined;
+  };
+
+  /**
    * A message another agent's bot posted, for an agent that answers team
    * agents (`agentMentions`). Admitted only when it names this
    * agent, comes from a team agent this one listens to, and the thread is
@@ -330,14 +455,23 @@ export const createAdmitter = ({
   const admitAgentMention = (connection: AgentConnection, args: SlackSocketEventArgs): Admission | undefined => {
     const event = args.event;
     const settings = connection.config.agentMentions;
-    if (!settings || !event || event.user === undefined || event.user === connection.botUserId) {
+    if (!event || event.user === connection.botUserId) {
       return undefined;
     }
-    if ((event.type !== 'app_mention' && event.type !== 'message') || event.channel_type === 'im') {
-      return undefined;
+    if (event.user === undefined) {
+      return noteSkipped(connection, event, 'it is from an integration with no Slack user, so it is not a team agent');
+    }
+    if (!settings) {
+      return noteSkipped(connection, event, 'it is from a bot, and agent mentions are off');
+    }
+    if (event.type !== 'app_mention' && event.type !== 'message') {
+      return noteSkipped(connection, event, `it is a ${event.type} event, not a message`);
+    }
+    if (event.channel_type === 'im') {
+      return noteSkipped(connection, event, 'it is a DM from a bot, and agents answer agents only in channels');
     }
     if (event.subtype !== undefined && !AGENT_SPEECH_SUBTYPES.has(event.subtype)) {
-      return undefined;
+      return noteSkipped(connection, event, `Slack marks it ${event.subtype}, not a new post from that bot`);
     }
     const text = event.text ?? '';
     if (!mentions(text, connection.botUserId)) {
@@ -346,7 +480,7 @@ export const createAdmitter = ({
     const team = args.body?.team_id ?? connection.teamId;
     const name = teamAgentFor(connection.config, connection.teamId, team, event.user);
     if (name === undefined) {
-      return undefined;
+      return noteSkipped(connection, event, 'it is from a bot that is not one of its team agents');
     }
     const eventKey = `${connection.config.agentId}:${event.channel}:${event.ts}`;
     if (settings.only !== undefined && !settings.only.includes(name)) {
@@ -448,11 +582,16 @@ export const createAdmitter = ({
         }
       }
     }
-    if (!getGateway() || !event || !event.user || event.bot_id || !isPersonSpeaking(event)) {
+    if (!getGateway() || !event) {
       return undefined;
     }
+    if (!event.user || event.bot_id || !isPersonSpeaking(event)) {
+      return noteSkipped(connection, event, event.subtype !== undefined
+        ? `Slack marks it ${event.subtype}, not a new message someone posted`
+        : 'it has no sender');
+    }
     if (event.type !== 'app_mention' && event.type !== 'message') {
-      return undefined;
+      return noteSkipped(connection, event, `it is a ${event.type} event, not a message`);
     }
     if (event.user === connection.botUserId) {
       return undefined;
@@ -755,7 +894,7 @@ export const createAdmitter = ({
     return { ...admission, settled: false, replyOptional: true };
   };
 
-  return { stopTurns, teamAgentFor, answersAgentMention, admit };
+  return { stopTurns, teamAgentFor, answersAgentMention, admit, noteTaskEnded, clearTaskStops, noteSkipped };
 };
 
 export type Admitter = ReturnType<typeof createAdmitter>;

@@ -59,6 +59,7 @@ import { createThreadTracking } from './threads.ts';
 import { createAdmitter } from './admission.ts';
 import { createInbound } from './inbound.ts';
 import { readNamedFile } from './uploads.ts';
+import { addressTeammates } from './teammates.ts';
 import type {
   SlackAdapterOptions,
   SlackAgentConfig,
@@ -998,6 +999,9 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     await droppingExpired;
   };
 
+  /** Whether `alreadySeen` has had `key`, without recording it. */
+  const hasSeen = (key: string): boolean => seenEvents.has(key);
+
   const alreadySeen = (key: string): boolean => {
     if (seenEvents.has(key)) {
       return true;
@@ -1071,6 +1075,29 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       }
     }
     return false;
+  };
+
+  /**
+   * `text` with the teammate agents it addresses by name (`@Name`, or
+   * `Name,` opening it) turned into real mentions of their bots. A
+   * teammate is another agent of this daemon's in this agent's workspace,
+   * by agent id, or one on its `agentMentions` team, by the name it is
+   * listed under. Whether the agent named answers is still its own
+   * `agentMentions` and hop limit's call.
+   */
+  const addressTeammatesOf = (connection: AgentConnection, text: string): string => {
+    const named: Array<[string, string]> = [];
+    for (const [agentId, identity] of botIdentities) {
+      if (identity.teamId === connection.teamId && identity.botUserId !== connection.botUserId) {
+        named.push([agentId, identity.botUserId]);
+      }
+    }
+    for (const [name, id] of Object.entries(connection.config.agentMentions?.team ?? {})) {
+      if (id !== connection.botUserId) {
+        named.push([name, id]);
+      }
+    }
+    return addressTeammates(text, named, connection.config.agentId);
   };
 
   /**
@@ -1896,7 +1923,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     };
     return {
       async post(text: string): Promise<OutboundMessageRef> {
-        const chunks = messageChunks(text.trim().length > 0 ? text : '(empty message)');
+        const chunks = messageChunks(addressTeammatesOf(connection, text.trim().length > 0 ? text : '(empty message)'));
         // Heard in the thread's session: its place is claimed
         // now, before Slack shows anything, and filled once we know what
         // Slack accepted.
@@ -1993,6 +2020,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     unrenderedFiles,
     getGateway: () => gatewayRef,
     tagsAnAgent,
+    addressTeammatesOf,
     connectionFor,
     overhearReply,
     slackStopper,
@@ -2053,7 +2081,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
   });
 
   // `gatewayRef` is read late: `start` sets it after the adapter is built.
-  const { stopTurns, teamAgentFor, answersAgentMention, admit } = createAdmitter({
+  const { stopTurns, teamAgentFor, answersAgentMention, admit, noteTaskEnded, clearTaskStops, noteSkipped } = createAdmitter({
     log,
     renderers,
     intakeInFlight,
@@ -2065,6 +2093,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     getGateway: () => gatewayRef,
     track,
     alreadySeen,
+    hasSeen,
     agentConfigFor,
     homeOwners,
     listensOf,
@@ -2109,6 +2138,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     noteReplayAnsweredAhead,
     keepForNextStart,
     tagsAnAgent,
+    addressTeammatesOf,
     authorFor,
     earlierContext,
     withFilesJustAbove,
@@ -2126,6 +2156,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     followUpWinner,
     stopTurns,
     admit,
+    noteSkipped,
   });
 
   /**
@@ -2459,6 +2490,10 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           track(settleCredentialPost(event));
           return;
         }
+        // A background task has ended: a Stop's line naming it may go out.
+        if (event.type === 'task.completed' || event.type === 'task.failed' || event.type === 'task.cancelled' || event.type === 'task.interrupted') {
+          noteTaskEnded(event);
+        }
         if (event.type === 'tool.approval-resolved') {
           if (askingAfterLine.has(event.requestId)) {
             settledBeforeAsked.add(event.requestId);
@@ -2688,6 +2723,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       }
       unsubscribe?.();
       unsubscribe = undefined;
+      clearTaskStops();
       gatewayRef = undefined;
       connections.length = 0;
       approvalPosts.clear();

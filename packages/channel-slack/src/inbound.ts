@@ -72,17 +72,23 @@ const SLACK_REACTION_NAMES: Readonly<Record<SilentReaction, string>> = {
 };
 
 /**
- * Leaves the reaction a reply-optional turn named instead of a reply on
- * the message it was on. Never fails the turn, which has
- * already chosen silence: Slack answering `already_reacted` (a redelivered
- * message) is what was wanted, a missing `reactions:write` is said once
- * per app, and any other refusal is said and dropped.
+ * What a person's message gets when it arrives while this agent's turn in
+ * the same conversation is still going (Slack's name for :eyes:).
  */
-const addSilentReaction = async (
+const BUSY_REACTION = 'eyes';
+
+/**
+ * Puts one reaction (Slack's name for it) on a message. Never fails the
+ * turn it is for: Slack answering `already_reacted` (a redelivered message)
+ * is what was wanted, a missing `reactions:write` is said once per app, and
+ * any other refusal is said and dropped. Used for the reaction a
+ * reply-optional turn named instead of a reply, and for `BUSY_REACTION`.
+ */
+const addReaction = async (
   connection: AgentConnection,
   channel: string,
   timestamp: string,
-  reaction: SilentReaction,
+  name: string,
   warn: SlackLogLine,
 ): Promise<void> => {
   const reactions = connection.web.reactions;
@@ -90,7 +96,7 @@ const addSilentReaction = async (
     return;
   }
   try {
-    await reactions.add({ channel, timestamp, name: SLACK_REACTION_NAMES[reaction] });
+    await reactions.add({ channel, timestamp, name });
   } catch (error) {
     const code = slackErrorCode(error);
     if (code === 'already_reacted') {
@@ -99,7 +105,7 @@ const addSilentReaction = async (
     if (code === 'missing_scope') {
       if (!connection.reactionWarned.value) {
         connection.reactionWarned.value = true;
-        warn(`slack: ${connection.config.agentId}'s Slack app can't add reactions because it lacks the reactions:write scope, so its silent turns leave none. Add it to the app's manifest and reinstall the app.`, { agentId: connection.config.agentId });
+        warn(`slack: ${connection.config.agentId}'s Slack app can't add reactions because it lacks the reactions:write scope, so its silent turns and the messages it gets while busy show none. Add it to the app's manifest and reinstall the app.`, { agentId: connection.config.agentId });
       }
       return;
     }
@@ -108,7 +114,7 @@ const addSilentReaction = async (
 };
 
 /** What createInbound closes over: values createSlackChannelAdapter owns. */
-export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 'threadOwner' | 'followUpWinner'>, Pick<Admitter, 'stopTurns' | 'admit'> {
+export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 'threadOwner' | 'followUpWinner'>, Pick<Admitter, 'stopTurns' | 'admit' | 'noteSkipped'> {
   options: SlackAdapterOptions;
   log: SlackLogLine;
   warn: SlackLogLine;
@@ -128,6 +134,7 @@ export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 
   noteReplayAnsweredAhead: (connection: AgentConnection, channel: string, ts: string) => void;
   keepForNextStart: (entry: PendingIntake) => Promise<boolean>;
   tagsAnAgent: (connection: AgentConnection, text: string) => Promise<boolean>;
+  addressTeammatesOf: (connection: AgentConnection, text: string) => string;
   authorFor: (connection: AgentConnection, userId: string) => Promise<string>;
   earlierContext: (connection: AgentConnection, channel: string, thread: string | undefined, before: string, senderTrust: TrustLevel) => Promise<Array<{ message: string; metadata: JsonObject }>>;
   withFilesJustAbove: (connection: AgentConnection, event: SlackInboundEvent & { thread_ts: string }, speaker: string, name: string) => Promise<SlackInboundFile[]>;
@@ -162,6 +169,7 @@ export const createInbound = ({
   noteReplayAnsweredAhead,
   keepForNextStart,
   tagsAnAgent,
+  addressTeammatesOf,
   authorFor,
   earlierContext,
   withFilesJustAbove,
@@ -179,6 +187,7 @@ export const createInbound = ({
   followUpWinner,
   stopTurns,
   admit,
+  noteSkipped,
 }: InboundDeps) => {
   const handleInbound = async (connection: AgentConnection, args: SlackSocketEventArgs): Promise<void> => {
     // Every line from here on is about this connection's agent, including
@@ -403,6 +412,13 @@ export const createInbound = ({
         admitted.fromAgent === undefined &&
         mentions(event.text ?? '', connection.botUserId);
       if (!bareTag && cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0) {
+        // The line names what was actually there: blaming files when the
+        // message had none sends whoever reads it looking for an upload.
+        noteSkipped(connection, event, files.length > 0
+          ? 'it carries only files the agent could not open, and nothing else was said'
+          : admitted.fromAgent !== undefined
+            ? 'it is another agent\'s tag with nothing else said, and agents do not answer those'
+            : 'nothing was said in it', true);
         return undefined;
       }
       // A team agent goes by the name the operator gave it, not a profile
@@ -517,6 +533,7 @@ export const createInbound = ({
         streaming,
         texts: connection.config.replies === 'texts',
         tagsAnAgent: (text: string) => tagsAnAgent(connection, text),
+        addressTeammates: (text: string) => addressTeammatesOf(connection, text),
         statusThread: thread ?? event.ts,
         statusWarned: connection.statusWarned,
         ...(ahead ? { after: ahead } : {}),
@@ -572,6 +589,19 @@ export const createInbound = ({
       if (stopped !== undefined && stopped.count !== stopsAtClaim && renderer.stoppedBy === undefined) {
         renderer.stoppedBy = stopped.by;
         renderer.controller.abort(new RunAbortedError(`${SLACK_STOP_REASON}${stopped.by}`));
+      }
+      // A person's message that arrives while this conversation's turn is
+      // still going waits for it: the gateway hands it to that turn at its
+      // next tool step, or runs it next. Nothing else shows it arrived until
+      // then, which can be many minutes, so it gets :eyes: now. Not on a
+      // judged message, which nobody addressed to this agent, nor on another
+      // agent's, which nobody is watching for. An agent configured with
+      // `busyReaction: false` leaves it off.
+      if (
+        queue.length > 1 && renderer.stoppedBy === undefined && !judged && admitted.fromAgent === undefined
+        && connection.config.busyReaction !== false
+      ) {
+        track(addReaction(connection, event.channel, event.ts, BUSY_REACTION, warn));
       }
       // In a DM each message is its own status key. A status under each
       // message sent while the agent works stacks one "Thinking…" per
@@ -796,7 +826,7 @@ export const createInbound = ({
       if (renderer.mayStaySilent && !spoke && (reply ?? '').trim().length === 0) {
         const reaction = finished ? turnReactionFor(session, dispatchKey) : latestTurnReaction(session);
         if (reaction !== undefined) {
-          await addSilentReaction(connection, event.channel, event.ts, reaction, warn);
+          await addReaction(connection, event.channel, event.ts, SLACK_REACTION_NAMES[reaction], warn);
         }
       }
       if (spoke && threadKey !== undefined) {

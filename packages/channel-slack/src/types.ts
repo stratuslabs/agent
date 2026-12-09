@@ -70,6 +70,13 @@ export interface SlackAgentConfig {
    */
   linkPreviews?: boolean;
   /**
+   * `false` leaves no :eyes: on a person's message that arrives while this
+   * agent is busy in that conversation. Absent or `true` puts it there, so
+   * the sender can see the message landed. The reaction a silent turn
+   * names is separate and stays.
+   */
+  busyReaction?: boolean;
+  /**
    * Channel ids where a new top-level message from an admitted sender is
    * this agent's to answer without a mention: the channel people come to
    * when they want this agent. A message there that names another agent
@@ -166,6 +173,16 @@ export interface SlackInboundEvent {
    * turn by name only, told that it cannot be opened.
    */
   files?: SlackInboundFile[];
+  /**
+   * Set on a message that was edited. Read only for the skip line (see
+   * `admit`), which says whether a message that got no turn was an edit.
+   */
+  edited?: { user?: string; ts?: string };
+  /**
+   * On a `message_changed` event, the message as it now reads. Read only for
+   * the skip line, to tell whether an edit names the agent.
+   */
+  message?: { user?: string; text?: string; ts?: string; edited?: { user?: string; ts?: string } };
 }
 
 /** A message a backfill reads: the shape `message.read` reads too. */
@@ -380,9 +397,10 @@ export interface SlackWebLike {
   };
   /**
    * Puts an emoji reaction on a message: what a reply-optional turn that
-   * stays silent leaves instead of a reply, when it names one.
+   * stays silent leaves instead of a reply, when it names one, and the
+   * :eyes: on a person's message that arrives while the agent is busy.
    * Needs `reactions:write`, which the manifest asks for; an app without
-   * it stays silent and is told once. Optional so an older SDK or fake
+   * it leaves neither and is told once. Optional so an older SDK or fake
    * still runs, without reactions.
    */
   reactions?: {

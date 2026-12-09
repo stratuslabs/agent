@@ -38,6 +38,7 @@ export interface UnrenderedOutcomesDeps {
   unrenderedFiles: Map<string, Array<string | ToolPost>>;
   getGateway: () => GatewayLike | undefined;
   tagsAnAgent: (connection: AgentConnection, text: string) => Promise<boolean>;
+  addressTeammatesOf: (connection: AgentConnection, text: string) => string;
   connectionFor: (agentId: string) => AgentConnection | undefined;
   overhearReply: (
     speaker: AgentConnection,
@@ -56,6 +57,7 @@ export const createUnrenderedOutcomes = ({
   unrenderedFiles,
   getGateway,
   tagsAnAgent,
+  addressTeammatesOf,
   connectionFor,
   overhearReply,
   slackStopper,
@@ -281,10 +283,11 @@ export const createUnrenderedOutcomes = ({
     // last. `NO_REPLY_TEXT` is what a rendered turn with nothing to say
     // puts in its own message too. With nothing queued behind, there is no
     // order to keep and nothing to say, so the files go on their own.
-    const replies = connection.config.replies === 'texts' && routing.reply && await tagsAnAgent(connection, routing.reply)
+    const addressed = routing.reply === undefined ? undefined : addressTeammatesOf(connection, routing.reply);
+    const replies = connection.config.replies === 'texts' && addressed && await tagsAnAgent(connection, addressed)
       ? 'final'
       : connection.config.replies;
-    const chunks = routing.reply ? messageChunks(routing.reply, replies) : [];
+    const chunks = addressed ? messageChunks(addressed, replies) : [];
     const posting = chunks.length > 0 ? chunks : (behind && files.length > 0 ? [NO_REPLY_TEXT] : []);
     let landed: Array<string | ToolPost> = [];
     const uploads = async (): Promise<void> => {
