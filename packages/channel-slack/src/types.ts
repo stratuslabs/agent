@@ -70,6 +70,13 @@ export interface SlackAgentConfig {
    */
   linkPreviews?: boolean;
   /**
+   * `false` leaves no :eyes: on a person's message that arrives while this
+   * agent is busy in that conversation. Absent or `true` puts it there, so
+   * the sender can see the message landed. The reaction a silent turn
+   * names is separate and stays.
+   */
+  busyReaction?: boolean;
+  /**
    * Channel ids where a new top-level message from an admitted sender is
    * this agent's to answer without a mention: the channel people come to
    * when they want this agent. A message there that names another agent
@@ -166,6 +173,16 @@ export interface SlackInboundEvent {
    * turn by name only, told that it cannot be opened.
    */
   files?: SlackInboundFile[];
+  /**
+   * Set on a message that was edited. Read only for the skip line (see
+   * `admit`), which says whether a message that got no turn was an edit.
+   */
+  edited?: { user?: string; ts?: string };
+  /**
+   * On a `message_changed` event, the message as it now reads. Read only for
+   * the skip line, to tell whether an edit names the agent.
+   */
+  message?: { user?: string; text?: string; ts?: string; edited?: { user?: string; ts?: string } };
 }
 
 /** A message a backfill reads: the shape `message.read` reads too. */
@@ -380,9 +397,10 @@ export interface SlackWebLike {
   };
   /**
    * Puts an emoji reaction on a message: what a reply-optional turn that
-   * stays silent leaves instead of a reply, when it names one.
+   * stays silent leaves instead of a reply, when it names one, and the
+   * :eyes: on a person's message that arrives while the agent is busy.
    * Needs `reactions:write`, which the manifest asks for; an app without
-   * it stays silent and is told once. Optional so an older SDK or fake
+   * it leaves neither and is told once. Optional so an older SDK or fake
    * still runs, without reactions.
    */
   reactions?: {
@@ -399,6 +417,19 @@ export interface SlackWebLike {
   };
 }
 
+/**
+ * Which agent a log line is about, when it is about one. The daemon writes
+ * `agentId` as the record's agent, so `stratus logs --agent <id>` shows the
+ * line; a line about the adapter as a whole, or about several agents at
+ * once, carries none. A callback that takes only the line still works.
+ */
+export interface SlackLogAbout {
+  agentId: string;
+}
+
+/** The adapter's `log` and `warn`. */
+export type SlackLogLine = (line: string, about?: SlackLogAbout) => void;
+
 export interface SlackAdapterOptions {
   agents: SlackAgentConfig[];
   /**
@@ -408,8 +439,8 @@ export interface SlackAdapterOptions {
    * until it stops.
    */
   loadAgents?: () => Promise<SlackAgentConfig[]>;
-  log?: (line: string) => void;
-  warn?: (line: string) => void;
+  log?: SlackLogLine;
+  warn?: SlackLogLine;
   /** Minimum gap between streaming edits per message (chat.update rate limits). */
   editIntervalMs?: number;
   /** Test injection: build a Socket Mode client for an app token. */

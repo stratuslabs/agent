@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import type { ApprovalContext, JsonObject, Session, Tool } from '@stratusagent/core';
 import { createPermissionPolicy, type PermissionDecision } from '@stratusagent/permissions';
 
-import { decisionLogLine, refusalLogLine } from '../src/commands/serve.ts';
+import { daemonLogRecord, decisionLogLine, logDecision, refusalLogLine, type DaemonLineAbout } from '../src/commands/serve.ts';
+import { matchesFilter } from '../src/logs.ts';
 
 const shell: Tool = {
   name: 'shell.run',
@@ -100,4 +101,33 @@ test('a shadow review line carries the reviewer\'s reason as one quoted field; e
     decisionLogLine(enforced)?.line,
     'ava: [review] notes.add was asked about by the reviewer (unclear) verdict=ask code=unclear (session sess-1)',
   );
+});
+
+// `stratus logs --agent <id>` and `--session <id>` filter on the record's
+// own fields, so a line about one agent shows there only if it carries them.
+test('a daemon line about one agent and session carries both, so the log filters find it', () => {
+  const at = new Date('2026-12-09T04:00:00.000Z');
+  const refusal = daemonLogRecord('warn', 'ava: [scope] shell.run was refused (session sess-1)', { agentId: 'ava', sessionId: 'sess-1' }, at);
+  assert.deepEqual(refusal, { ts: '2026-12-09T04:00:00.000Z', level: 'warn', msg: 'ava: [scope] shell.run was refused (session sess-1)', agentId: 'ava', sessionId: 'sess-1' });
+  assert.equal(matchesFilter(refusal, { agentId: 'ava' }), true);
+  assert.equal(matchesFilter(refusal, { agentId: 'bea' }), false);
+  assert.equal(matchesFilter(refusal, { sessionId: 'sess-1' }), true);
+  // A Slack line knows its agent and no session.
+  assert.deepEqual(daemonLogRecord('info', 'slack: ava connected', { agentId: 'ava' }, at), { ts: '2026-12-09T04:00:00.000Z', level: 'info', msg: 'slack: ava connected', agentId: 'ava' });
+  // A line about the daemon as a whole keeps the shape it always had.
+  assert.deepEqual(daemonLogRecord('info', 'stratusd ready', undefined, at), { ts: '2026-12-09T04:00:00.000Z', level: 'info', msg: 'stratusd ready' });
+});
+
+test('each permission decision line is logged as its agent\'s and its session\'s', () => {
+  const logged: Array<{ level: 'log' | 'warn'; line: string; about: DaemonLineAbout | undefined }> = [];
+  const log = (line: string, about?: DaemonLineAbout): void => { logged.push({ level: 'log', line, about }); };
+  const warn = (line: string, about?: DaemonLineAbout): void => { logged.push({ level: 'warn', line, about }); };
+  const base = { mode: 'headless', risk: 'gated', toolName: 'notes.add', sessionId: 'sess-1', agentId: 'ava' } as const;
+  logDecision({ ...base, allowed: false, layer: 'review', verdict: 'block', reviewCode: 'not-asked-for', reason: 'notes.add was blocked by the reviewer (not-asked-for)' }, log, warn);
+  logDecision({ ...base, agentId: 'bea', sessionId: 'sess-2', allowed: true, reason: 'granted', grant: { tool: 'notes.add', grantedAt: '2026-12-01T00:00:00.000Z' } }, log, warn);
+  logDecision({ ...base, allowed: true, reason: 'safe' }, log, warn);
+  assert.deepEqual(logged.map(({ level, line, about }) => [level, line.split(':')[0], about]), [
+    ['warn', 'ava', { agentId: 'ava', sessionId: 'sess-1' }],
+    ['log', 'bea', { agentId: 'bea', sessionId: 'sess-2' }],
+  ]);
 });

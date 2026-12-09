@@ -371,9 +371,16 @@ const SLOWER_ONLY = 'schedule.extend only slows a schedule; to change anything e
 /**
  * The latest slot a row can hold. Past year 9999 an ISO string starts with
  * `+`, which sorts before every real timestamp, so the due scan would read
- * the row as due on every tick: a slowdown that ran without stopping.
+ * the row as due on every tick: a schedule that fires without stopping.
  */
 const LATEST_SLOT_MS = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
+/**
+ * Whether a row can hold `slot`: a date no later than the end of the year
+ * 9999. An invalid date (an interval too long for a Date to add) fails the
+ * compare too. Creation and `schedule.extend` both refuse a slot that isn't.
+ */
+export const isSchedulableSlot = (slot: Date): boolean => slot.getTime() <= LATEST_SLOT_MS;
 
 /**
  * The next slot of `record` slowed to `cadence`, or why it can't be.
@@ -400,7 +407,7 @@ export const planScheduleExtension = (record: ScheduleRecord, cadence: ScheduleC
     // The slot it last had plus the new interval: the phase stays, and the
     // next firing is never sooner than the one already due.
     const next = new Date(Date.parse(record.nextFireAt) - current.intervalMs + cadence.intervalMs);
-    if (Number.isNaN(next.getTime()) || next.getTime() > LATEST_SLOT_MS) {
+    if (!isSchedulableSlot(next)) {
       throw new Error(`${describeCadence(cadence)} is too long to schedule. To stop the schedule, cancel it.`);
     }
     return next;

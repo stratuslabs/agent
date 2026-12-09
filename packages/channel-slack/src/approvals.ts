@@ -13,11 +13,11 @@ import type { GatewayLike, StratusEvent } from '@stratusagent/core';
 import type { AgentConnection } from './connection.ts';
 import type { PendingApprovalPost } from './pending-posts.ts';
 import { alwaysOutcome, approvalBlocks, escapeSlackText, OUTCOME_TEXT, renderInvocation } from './prompts.ts';
-import type { SlackBlock, SlackSocketEventArgs } from './index.ts';
+import type { SlackBlock, SlackLogLine, SlackSocketEventArgs } from './index.ts';
 
 /** What createApprovalPrompts closes over: values createSlackChannelAdapter owns. */
 export interface ApprovalPromptsDeps {
-  warn: (line: string) => void;
+  warn: SlackLogLine;
   configuredAgents: Set<string>;
   approvalPosts: Map<string, PendingApprovalPost>;
   rendering: Set<string>;
@@ -92,7 +92,7 @@ export const createApprovalPrompts = ({
       // else was going to ask. `stratus serve` reports agents that no
       // channel can ask for, at startup, where the whole roster is visible.
       if (configuredAgents.has(event.agentId) || (origin && configuredAgents.has(origin.agentId))) {
-        warn(`slack: ${origin?.agentId ?? event.agentId} has no live connection; denying ${event.call.toolName}`);
+        warn(`slack: ${origin?.agentId ?? event.agentId} has no live connection; denying ${event.call.toolName}`, { agentId: origin?.agentId ?? event.agentId });
         gateway.resolveApproval({ requestId: event.requestId, answer: 'deny', reason: 'undeliverable' });
       }
       return;
@@ -123,7 +123,7 @@ export const createApprovalPrompts = ({
     // the denials somebody actually made would make the audit record lie
     // about which is which.
     const decline = (reason: string): void => {
-      warn(`slack: ${reason}; denying ${event.call.toolName} for ${event.agentId}`);
+      warn(`slack: ${reason}; denying ${event.call.toolName} for ${event.agentId}`, { agentId: event.agentId });
       gateway.resolveApproval({ requestId: event.requestId, answer: 'deny', reason: 'undeliverable' });
     };
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import type { JsonObject, Message, Session, StratusEvent } from '@stratusagent/core';
 import {
+  createScheduleTools,
   parseEventFilter,
   SCHEDULE_ID_METADATA_KEY,
   SCHEDULED_TURN_METADATA_KEY,
@@ -185,6 +186,50 @@ test('creation refuses an unknown agent and a destination the channel rejects', 
     /not a member of C-BAD/,
   );
   assert.equal(store.list().length, 0, 'a refused schedule leaves no row');
+  store.close();
+});
+
+test('creation refuses a first slot after the year 9999, which would read as due on every tick', async () => {
+  const home = await newHome();
+  const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));
+  const runtime = runtimeWith(store);
+  const tools = createScheduleTools(runtime.handle);
+  const toolNamed = (name: string) => {
+    const tool = tools.find((candidate) => candidate.name === name);
+    assert.ok(tool, `no tool ${name}`);
+    return tool;
+  };
+  const now = new Date().toISOString();
+  const session: Session = {
+    id: 'sess-1',
+    agent: { id: 'ava', name: 'ava' },
+    status: 'running',
+    messages: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Past the year 9999 an ISO string starts with `+`, which sorts before
+  // every real timestamp in the due scan's string compare.
+  await assert.rejects(
+    () => toolNamed('schedule.every').execute({ every: '3000000d', prompt: 'x' }, session),
+    /too far out to schedule/,
+  );
+  await assert.rejects(
+    () => toolNamed('schedule.at').execute({ at: '+010000-01-01T00:00:00Z', prompt: 'x' }, session),
+    /too far out to schedule/,
+  );
+  // An interval no date can reach is refused the same way, not with a RangeError.
+  await assert.rejects(
+    () => runtime.handle.create({ agentId: 'ava', cadence: { kind: 'every', intervalMs: 999_999_999_999 * 86_400_000 }, prompt: 'x' }),
+    /too far out to schedule/,
+  );
+  assert.equal(store.list().length, 0, 'a refused schedule leaves no row');
+
+  // The last instant a row can hold is still a schedule, and not due now.
+  await toolNamed('schedule.at').execute({ at: '9999-12-31T23:59:59.999Z', prompt: 'x' }, session);
+  assert.deepEqual(store.list().map((row) => row.nextFireAt), ['9999-12-31T23:59:59.999Z']);
+  assert.equal(store.due(new Date().toISOString()).length, 0);
   store.close();
 });
 

@@ -222,6 +222,13 @@ export interface AgentSlackConfig {
    */
   linkPreviews?: boolean;
   /**
+   * Whether a person's message that arrives while this agent is working in
+   * that conversation gets an :eyes: reaction at once, so the sender can see
+   * it landed. `true`, the default; `false` leaves the message as it is.
+   * The reaction a quiet turn leaves instead of a reply is not affected.
+   */
+  busyReaction?: boolean;
+  /**
    * Channel ids where this agent answers every new top-level message from
    * an admitted sender without being mentioned — a channel that is "the
    * place you talk to this agent". Threads there follow the soul's

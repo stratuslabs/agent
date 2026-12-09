@@ -224,6 +224,14 @@ machines, turn on `agentMentions`:
 - Only a mention counts. An untagged message from another agent is never a
   turn, and a bot's mention doesn't take over the thread from the people
   in it.
+- An agent addresses a teammate the way a person would: `@Name` anywhere,
+  or `Name,` opening the message, goes out as a real mention of that
+  agent's bot, in replies, `message.say` and `message.send` alike. A
+  teammate is another of this daemon's agents in the same workspace, by its
+  agent id, or one listed in `team`, by its name there, in any case. The
+  name anywhere else, inside code or a link, or the agent's own name stays
+  plain text. People aren't matched by name; a person is tagged with
+  their `<@U…>`.
 - The reply goes in the thread the other agent posted in. Each daemon's own
   Slack app hears the mention, so this works across machines.
 - A tag carries the files its sender posted just above it. An agent that
@@ -309,7 +317,24 @@ with the result of the tool it was running; one on Codex doesn't take
 messages mid-task yet, and they wait for its next turn. In a DM each message
 shows the status as soon as you send it, so a second message never makes
 the agent look idle; in a channel thread the status keeps saying what the
-running turn is doing until its reply posts.
+running turn is doing until its reply posts. Either way, a message you send
+while it is working gets an :eyes: reaction as soon as it arrives, so you
+can see it landed before the agent reaches it. Another agent's message, or
+an untagged one a `judge` agent only weighs, gets none. To turn the :eyes:
+off, set `busyReaction` to `false` in the `slack` block of a trusted config,
+for every agent or one, and restart the daemon:
+
+```jsonc
+// ~/.stratus/config.json — trusted configs only
+{
+  "slack": {
+    "busyReaction": false,              // default true
+    "agents": {
+      "blair": { "busyReaction": true } // per agent, over the default
+    }
+  }
+}
+```
 
 If you would rather watch the reply being written, set `stream`: the agent
 posts a `…` placeholder at once, edits it as the reply arrives, shows
@@ -429,9 +454,10 @@ asked (usually a plugin's) gets 2 seconds, then the turn ends without it.
 Its result says it was left behind and may still be running.
 
 The same `stop` ends the [background tasks](../reference/config.md#background-tasks)
-that conversation started, and one more line names them: "Stopped by @you:
-background task `t_…`." Each task's outcome then arrives in the
-conversation as cancelled. With only tasks running, `stop` still stops them
+that conversation started, and once every one of them has ended, one more
+line names them: "Stopped by @you: background task `t_…`." Until then a
+task may still be finishing a tool call. Each task's outcome then arrives in
+the conversation as cancelled. With only tasks running, `stop` still stops them
 rather than reaching the agent as a message.
 
 Only the agent's approvers (`approvals.slackApprovers`) can stop it. From
@@ -466,7 +492,9 @@ Text files are read too. Attach a Markdown plan, a CSV, a JSON file, or a
 log, and its contents reach the agent with your message, up to 100 KB a
 file and 200 KB a message. A larger text file, up to 10 MB, is saved under
 the agent's workspace in `attachments/slack/`, and the agent is told the
-path so it can read it with its file tools. The saved file keeps the
+path so it can read it with its file tools. A file of a kind Slack doesn't
+know, such as a `.pen` design, is downloaded and read the same way when its
+contents turn out to be text. The saved file keeps the
 sender's trust label, so reading it back counts as reading what that person
 sent. An agent keeps up to 256 MB, and 1,000 files, of saved attachments; past that, a new one
 reaches the agent by name only and the daemon log says which directory to
@@ -631,6 +659,20 @@ already turns on for approval buttons; no scope is added.
 
 ## Worth knowing
 
+- **A mention that got no turn.** Every new message that names an agent,
+  or is a DM to it, either starts a turn or leaves one line in the daemon
+  log saying why not, such as
+  `slack: ava took no turn on message 1712.5 in C123, which names it: Slack marks it message_changed, not a new message someone posted (event message, subtype message_changed, edited yes)`.
+  The usual reasons are an edit (Slack sends it as a change to the old
+  message, and agents answer messages, not changes), a tag that carries only
+  a file the agent could not open, and a bot that is not one of the agent's
+  team agents (or any bot, with agent mentions off). A sender who is not a
+  listed principal and an agent at its tag limit have their own lines. The
+  line never carries the message's text, and comes once per message however
+  many times Slack delivers it. An edit that adds a mention leaves no line
+  when the agent had already seen the message it changes, answered or only
+  heard. A new mention with no turn and no line most likely never reached
+  that agent's app: check that the app is in the channel.
 - **Tokens are gateway infrastructure secrets.** They live under
   `channels.slack.<agentId>` in `~/.stratus/credentials.json` and are never
   resolved through the agent-scoped credential allowlist — an agent must not
@@ -673,10 +715,12 @@ already turns on for approval buttons; no scope is added.
 - **Reactions** — an agent that stays quiet on a message said to it that
   needs no answer (a thanks, a report) may leave one reaction on it instead:
   :+1:, :laughing:, :heart: or :tada:. Never on a message it only overheard,
-  and never in place of an answer a question or request is owed. It needs the
+  and never in place of an answer a question or request is owed. A message
+  from a person that arrives while the agent is busy gets :eyes: from the
+  daemon, so the sender can see it landed. Both need the
   `reactions:write` scope, which the manifest asks for. An app created before
   it should have the scope added under **OAuth & Permissions** and be
-  reinstalled; until then the agent stays silent, and the daemon log says
+  reinstalled; until then neither reaction appears, and the daemon log says
   once that the scope is missing.
 - **Images in a read** — `message.read` shows the agent the images on the
   messages it reads, at most 5 and 10 MB per read, held to the same limits

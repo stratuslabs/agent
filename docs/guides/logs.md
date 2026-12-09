@@ -37,6 +37,15 @@ Session ids are the channel's own key —
 is exactly what `--session` wants, and the same conversation keeps it
 across daemon restarts.
 
+`--agent` keeps the daemon's lines about that agent as well as its
+events: each permission decision the log records (a refusal, a reviewer's
+verdict, a call that ran under a standing grant), each new grant, and what
+its Slack app logs, such as a message it refused or took, a mention it
+skipped, or a connect that failed. A decision line carries its session
+too, so `--session` finds it. A line about the daemon as a whole, or about
+several agents at once, names neither and shows only in the unfiltered
+log.
+
 ## Logs on stdout, for a container or journald
 
 In a container, or under a system unit, stdout is not gone — it is the
