@@ -173,6 +173,16 @@ export interface SlackInboundEvent {
    * turn by name only, told that it cannot be opened.
    */
   files?: SlackInboundFile[];
+  /**
+   * Set on a message that was edited. Read only for the skip line (see
+   * `admit`), which says whether a message that got no turn was an edit.
+   */
+  edited?: { user?: string; ts?: string };
+  /**
+   * On a `message_changed` event, the message as it now reads. Read only for
+   * the skip line, to tell whether an edit names the agent.
+   */
+  message?: { user?: string; text?: string; ts?: string; edited?: { user?: string; ts?: string } };
 }
 
 /** A message a backfill reads: the shape `message.read` reads too. */
