@@ -190,8 +190,11 @@ was too large, a text file over the caps — so the message reaches the agent
 naming those files, each with why it was not read (not a kind of file read
 here, too large, not downloaded or not in time, not readable, or not opened
 because the message was overheard), which is what lets it answer honestly
-instead of as though it had read them, or guessing at why. Such a file dropped
-in with nothing said is not a question, and gets no reply. 
+instead of as though it had read them, or guessing at why. A person's tag
+or DM carrying only such files, with nothing said, still gets a turn: it is
+told it was sent only files it could not open, so it can say so and ask for
+them in a form it can read. Another agent's tag carrying only such files,
+and an untagged follow-up that is only files, get no reply.
 Sessions are still per agent, but a new one opens with what was said
 before the mention that created it: in a thread, its parent and newest
 earlier messages, and at the top of a channel, the channel's most recent

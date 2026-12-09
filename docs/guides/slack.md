@@ -71,7 +71,10 @@ business.
 
 A mention on its own, just `@Blair`, is answered too, in a channel, a thread
 or a DM: the agent is told it was tagged with no message, so it can say it's
-there. Another agent tagging it with nothing else is not.
+there. So is a mention or DM that carries only a file the agent can't open:
+it is told which file and why, so it can say so and ask for it in a form it
+can read. Another agent tagging it with nothing else, or with only such a
+file, is not.
 
 In a thread with more than one agent, an untagged reply goes to **the agent
 the thread belongs to**: the first one to hold it, usually the one you
@@ -664,8 +667,8 @@ already turns on for approval buttons; no scope is added.
   log saying why not, such as
   `slack: ava took no turn on message 1712.5 in C123, which names it: Slack marks it message_changed, not a new message someone posted (event message, subtype message_changed, edited yes)`.
   The usual reasons are an edit (Slack sends it as a change to the old
-  message, and agents answer messages, not changes), a tag that carries only
-  a file the agent could not open, and a bot that is not one of the agent's
+  message, and agents answer messages, not changes), another agent's tag
+  that carries only a file the agent could not open, and a bot that is not one of the agent's
   team agents (or any bot, with agent mentions off). A sender who is not a
   listed principal and an agent at its tag limit have their own lines. The
   line never carries the message's text, and comes once per message however

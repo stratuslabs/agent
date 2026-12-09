@@ -63,6 +63,13 @@ import type { Admitter } from './admission.ts';
  */
 const BARE_TAG_TEXT = '(tagged you with no message)';
 
+/**
+ * What the turn reads for a person's tag or DM that is only files the turn
+ * could not open. The attachment note after it names each file and why, so
+ * the reply can say so and ask for a form it can read.
+ */
+const FILE_ONLY_TEXT = '(sent only files you could not open, and no message; ask for them in a form you can open)';
+
 /** Slack's name for each reaction a silent turn may leave (`SILENT_REACTIONS`). */
 const SLACK_REACTION_NAMES: Readonly<Record<SilentReaction, string>> = {
   thumbsup: '+1',
@@ -399,25 +406,32 @@ export const createInbound = ({
             : undefined,
         );
       // An image or a document with nothing said is still a question
-      // ("what's this?"); a file the turn could not open with nothing said
-      // is not one, and gets no reply.
+      // ("what's this?").
       // A person's tag with nothing else, and no file, is one too: it is
       // how somebody checks the agent is there, and silence reads as down.
-      // The turn gets a stand-in rather than empty text. Not another
-      // agent's empty tag: nothing asked, and answering it would only start
-      // agents tagging each other.
-      const bareTag = cleaned.length === 0 &&
-        files.length === 0 &&
-        !overhear &&
+      // So is a person's tag or DM carrying only files the turn could not
+      // open: they sent something and wait for it to land, so the turn
+      // gets to say it can't open it and how to send it instead.
+      // Each turn gets a stand-in rather than empty text. Not another
+      // agent's empty or file-only tag: nothing asked, and answering it
+      // would only start agents tagging each other. An untagged follow-up
+      // with only files stays turnless too.
+      const nothingRead = cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0;
+      const personsTag = !overhear &&
         admitted.fromAgent === undefined &&
         mentions(event.text ?? '', connection.botUserId);
-      if (!bareTag && cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0) {
+      const bareTag = nothingRead && files.length === 0 && personsTag;
+      const fileOnly = nothingRead && files.length > 0 && !overhear && admitted.fromAgent === undefined &&
+        (isDm || personsTag);
+      if (nothingRead && !bareTag && !fileOnly) {
         // The line names what was actually there: blaming files when the
         // message had none sends whoever reads it looking for an upload.
-        noteSkipped(connection, event, files.length > 0
-          ? 'it carries only files the agent could not open, and nothing else was said'
-          : admitted.fromAgent !== undefined
-            ? 'it is another agent\'s tag with nothing else said, and agents do not answer those'
+        noteSkipped(connection, event, admitted.fromAgent !== undefined
+          ? files.length > 0
+            ? 'it is another agent\'s tag carrying only files the agent could not open, and agents do not answer those'
+            : 'it is another agent\'s tag with nothing else said, and agents do not answer those'
+          : files.length > 0
+            ? 'it carries only files the agent could not open, and nothing else was said'
             : 'nothing was said in it', true);
         return undefined;
       }
@@ -431,7 +445,7 @@ export const createInbound = ({
         : await authorFor(connection, userId);
       // In shared channels the model should know who is speaking; a DM is
       // unambiguous. A bare image in a channel still says who sent it.
-      const said = bareTag ? BARE_TAG_TEXT : cleaned;
+      const said = bareTag ? BARE_TAG_TEXT : fileOnly ? FILE_ONLY_TEXT : cleaned;
       const spoken = isDm ? said : (said.length > 0 ? `${author}: ${said}` : `${author}:`);
       const userMessage = `${spoken}${textAttachmentBlocks(texts)}${savedAttachmentBlocks(saved)}${previewNote(previews)}${attachmentNote(unread, reasons)}`;
       // Who sent this, judged against the operator's list — per message,
