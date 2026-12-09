@@ -466,7 +466,9 @@ Text files are read too. Attach a Markdown plan, a CSV, a JSON file, or a
 log, and its contents reach the agent with your message, up to 100 KB a
 file and 200 KB a message. A larger text file, up to 10 MB, is saved under
 the agent's workspace in `attachments/slack/`, and the agent is told the
-path so it can read it with its file tools. The saved file keeps the
+path so it can read it with its file tools. A file of a kind Slack doesn't
+know, such as a `.pen` design, is downloaded and read the same way when its
+contents turn out to be text. The saved file keeps the
 sender's trust label, so reading it back counts as reading what that person
 sent. An agent keeps up to 256 MB, and 1,000 files, of saved attachments; past that, a new one
 reaches the agent by name only and the daemon log says which directory to
