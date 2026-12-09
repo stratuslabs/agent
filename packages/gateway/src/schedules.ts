@@ -19,6 +19,7 @@ import {
   canonicalDestination,
   DEFAULT_EVENT_MAX_PER_HOUR,
   describeCadence,
+  isSchedulableSlot,
   isWithinQuietHours,
   MESSAGE_SEND_TOOL_NAME,
   nextFireAfter,
@@ -831,6 +832,9 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
       const next = nextFireAfter(input.cadence, now);
       if (!next) {
         throw new Error('This schedule would never fire — check the cadence.');
+      }
+      if (!isSchedulableSlot(next)) {
+        throw new Error(`${describeCadence(input.cadence)} is too far out to schedule: its first firing would come after the year 9999.`);
       }
       if (input.destination) {
         // Refused NOW, while a person is present to hear why — never

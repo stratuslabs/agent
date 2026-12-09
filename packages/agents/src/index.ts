@@ -58,6 +58,7 @@ export {
   parseInterval,
   parseCronExpression,
   nextFireAfter,
+  isSchedulableSlot,
   planScheduleExtension,
   describeCadence,
   SCHEDULE_ID_METADATA_KEY,
