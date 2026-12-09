@@ -93,4 +93,10 @@ export interface ApprovalScheduleDestination {
   thread?: string;
 }
 
-export type ApprovalResolutionReason = 'decided' | 'timeout' | 'cancelled' | 'undeliverable';
+/**
+ * How a request ended. `interrupted`: the host stopped or restarted while
+ * it waited. That is no answer, so the turn stays parked and the next start
+ * asks the same call again; the event's `answer` is `deny` only because
+ * nothing may run now.
+ */
+export type ApprovalResolutionReason = 'decided' | 'timeout' | 'cancelled' | 'undeliverable' | 'interrupted';
