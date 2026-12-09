@@ -398,7 +398,13 @@ export const createInbound = ({
         admitted.fromAgent === undefined &&
         mentions(event.text ?? '', connection.botUserId);
       if (!bareTag && cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0) {
-        noteSkipped(connection, event, 'it carries only files the agent could not open, and nothing else was said', true);
+        // The line names what was actually there: blaming files when the
+        // message had none sends whoever reads it looking for an upload.
+        noteSkipped(connection, event, files.length > 0
+          ? 'it carries only files the agent could not open, and nothing else was said'
+          : admitted.fromAgent !== undefined
+            ? 'it is another agent\'s tag with nothing else said, and agents do not answer those'
+            : 'nothing was said in it', true);
         return undefined;
       }
       // A team agent goes by the name the operator gave it, not a profile

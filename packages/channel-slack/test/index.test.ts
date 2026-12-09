@@ -19829,3 +19829,21 @@ test('a bot that is not a team agent, or a bookkeeping subtype from one, leaves 
     'slack: ava took no turn on message 305.2 in C1, which names it: Slack marks it pinned_item, not a new post from that bot (event message, subtype pinned_item, edited no)',
   ]);
 });
+
+test('an empty tag says why it got no turn: another agent\'s says so, and only a file-only tag blames files', async () => {
+  const { socketAva, gateway, adapter, logs } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
+  await adapter.start(gateway);
+  // A person's bare tag is a check-in and gets its turn, so no line.
+  await socketAva.deliver('app_mention', mention('<@B-AVA>', { ts: '306.1' }));
+  // A team agent's bare tag gets no turn, and the line says it was an agent's.
+  await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA>', ts: '306.2' }));
+  // A person's DM with nothing in it carries no file to blame.
+  await socketAva.deliver('message', mention('  ', { type: 'message', ts: '306.3', channel: 'D1', channel_type: 'im' }));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.sessionId), ['slack:ava:T1:C1:306.1']);
+  assert.deepEqual(logs.filter((line) => line.includes('took no turn on')), [
+    'slack: ava took no turn on message 306.2 in C1, which names it: it is another agent\'s tag with nothing else said, and agents do not answer those (event app_mention, subtype none, edited no)',
+    'slack: ava took no turn on message 306.3 in D1, which is a DM to it: nothing was said in it (event message, subtype none, edited no)',
+  ]);
+});
