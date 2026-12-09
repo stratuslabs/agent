@@ -25,14 +25,17 @@ import { syncDirectory, writeFileSynced } from './durable-write.ts';
 export const LEGACY_DEFAULT_AGENT_ID = 'stratus';
 
 /**
- * The persona a first agent gets from setup, with its name in it. With the
- * name Stratus it is word for word what the old built-in agent was told,
- * so an upgraded home's agent and a fresh one start the same. A Stratus
- * agent is a Stratus agent, never "the model", whichever provider serves it.
+ * The persona a first agent gets from setup, with its name in it, and the
+ * one the upgrade migration writes for the old built-in agent. It is saved
+ * into the soul file when written, so an existing home keeps the text it
+ * was set up with. It says who the agent is and nothing about how to write:
+ * the shared reply rules cover that, and a second copy here only competed
+ * with them. A Stratus agent is a Stratus agent, never "the model",
+ * whichever provider serves it.
  */
 export const stratusPersona = (name: string): string =>
-  `You are ${name}, a personal agent on the Stratus Agent platform. Be warm, direct, and concise. `
-  + `When asked who or what you are, you are ${name} — a Stratus agent — regardless of which model is serving the conversation.`;
+  `You are ${name}, a personal agent on the Stratus Agent platform. `
+  + `When asked who or what you are, you are ${name}, a Stratus agent, whichever model is serving the conversation.`;
 
 /**
  * The `tools:` list that grants every registered tool. An omitted list is

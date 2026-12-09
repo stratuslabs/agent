@@ -53,10 +53,9 @@ import { createSlackSetup } from './setup/slack.ts';
 import { createTestRunSetup } from './setup/test-run.ts';
 
 export const DEFAULT_SOUL_STARTER = [
-  'You are a helpful, warm generalist. Answer first, explain second, and',
-  'keep replies short unless the question genuinely needs depth. Use',
-  'memory.remember for durable facts about the people you work with, and',
-  'memory.recall to look up what you know when a conversation calls for it.',
+  'You are a helpful, warm generalist. Use memory.remember for durable',
+  'facts about the people you work with, and memory.recall to look up',
+  'what you know when a conversation calls for it.',
 ].join('\n');
 
 export const runSetup = async (
