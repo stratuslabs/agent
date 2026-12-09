@@ -29,8 +29,9 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
  * Two forms count: `@Name` anywhere, and `Name,` at the very start of the
  * message. A name anywhere else is talk about that agent, not to it, and
  * stays as written. So do code, links, mentions already in Slack markup,
- * web and mail addresses, tables, a longer word that starts with a
- * name, and the posting agent's own name (`self`).
+ * web and mail addresses (a name that runs on into `.domain` is one),
+ * tables, a longer word that starts with a name, and the posting agent's
+ * own name (`self`).
  *
  * `teammates` is name → bot user id, matched in any case; the first entry
  * under a name wins it. Only agents' bots are named here, never people:
@@ -48,7 +49,7 @@ export const addressTeammates = (text: string, teammates: Iterable<readonly [str
     return text;
   }
   const names = [...ids.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
-  const pattern = new RegExp(`^(\\s*)(${names})(?=,)|(?<![\\p{L}\\p{N}_@/\\\\])@(${names})(?![\\p{L}\\p{N}_-])`, 'giu');
+  const pattern = new RegExp(`^(\\s*)(${names})(?=,)|(?<![\\p{L}\\p{N}_@/\\\\])@(${names})(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])`, 'giu');
   const ranges = protectedRanges(text);
   const isProtected = (at: number): boolean => ranges.some((range) => at >= range.start && at < range.end);
   return text.replace(pattern, (match: string, lead: string | undefined, opening: string | undefined, tagged: string | undefined, offset: number) => {

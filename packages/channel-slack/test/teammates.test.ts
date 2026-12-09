@@ -69,6 +69,14 @@ test('crafted brackets, link openers and dotted words are read in linear time', 
   }
 });
 
+test('a name that goes on into a domain is an address, whatever comes before the @', () => {
+  for (const text of ['Mail alerts+@blair.ai or ops.-@Quinn.example.com.', 'Write to =@blair.co.uk']) {
+    assert.equal(address(text), text);
+  }
+  assert.equal(address('Ask @blair. Then @quinn.\n@nova-2.'), 'Ask <@U-BLAIR>. Then <@U-QUINN>.\n<@U-NOVA>.');
+  assert.equal(address('Thanks @blair...'), 'Thanks <@U-BLAIR>...');
+});
+
 test('code that starts the message leaves the opening name alone', () => {
   assert.equal(address('`Blair`, the variable, is unset.'), '`Blair`, the variable, is unset.');
 });
