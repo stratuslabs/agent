@@ -1040,6 +1040,28 @@ export const codeRunsOf = (text: string): CodeRun[] => {
 };
 
 /**
+ * Where the `[label](destination)` links are, as the converter finds them,
+ * from the opening `[` through the closing `)`. Half-open `[start, end)`
+ * character offsets, in order. Read by the same scan and the same
+ * `findLinks` the converter uses, so a label with brackets inside code
+ * counts as a link here exactly when it is rendered as one.
+ */
+export const linkRunsOf = (text: string): Array<{ start: number; end: number }> => {
+  const tokens = scan(text);
+  const starts: number[] = [];
+  let offset = 0;
+  for (const token of tokens) {
+    starts.push(offset);
+    offset += sourceOf(token).length;
+  }
+  starts.push(offset);
+  return [...findLinks(tokens)].map(([opener, link]) => ({
+    start: starts[opener] ?? 0,
+    end: starts[link.through + 1] ?? offset,
+  }));
+};
+
+/**
  * Slack's mrkdwn has no tables, so a GFM pipe table reached a thread as rows
  * of literal `|` and a `|---|---|` line (#217). A table becomes a code block
  * with its columns padded to line up — monospace reads as a grid in every

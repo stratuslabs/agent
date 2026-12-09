@@ -1,16 +1,18 @@
-import { codeRunsOf, tableRunsOf } from './mrkdwn.ts';
+import { codeRunsOf, linkRunsOf, tableRunsOf } from './mrkdwn.ts';
 
 /**
  * Where a name is not a name: code, Slack markup (a mention, channel or
  * link already written as `<…>`), a Markdown link, a web address, and a
  * table, which goes out as table text. Half-open `[start, end)`.
  *
- * Each pattern is linear: no class can run into the next match's start
- * (a link label holds no `[`, its address no `(`), and a scheme is short.
+ * Code, links and tables come from the renderer's own readings of them, so
+ * what is protected here is what goes out as code, a link or a table. The
+ * two patterns left are linear: neither class can run into the next
+ * match's start, and a scheme is short.
  */
 const protectedRanges = (text: string): Array<{ start: number; end: number }> => {
-  const ranges = [...codeRunsOf(text).map(({ start, end }) => ({ start, end })), ...tableRunsOf(text)];
-  for (const pattern of [/<[^<>\n]*>/g, /\[[^[\]\n]*\]\([^()\s]*\)/g, /\b[a-z][a-z0-9+.-]{0,31}:\/\/\S+/gi]) {
+  const ranges = [...codeRunsOf(text).map(({ start, end }) => ({ start, end })), ...linkRunsOf(text), ...tableRunsOf(text)];
+  for (const pattern of [/<[^<>\n]*>/g, /\b[a-z][a-z0-9+.-]{0,31}:\/\/\S+/gi]) {
     for (const match of text.matchAll(pattern)) {
       ranges.push({ start: match.index, end: match.index + match[0].length });
     }

@@ -43,6 +43,19 @@ test('code, links, existing mentions, addresses and longer words stay as written
   }
 });
 
+test('a link stays as written however its label is spelled, as long as the renderer reads it as a link', () => {
+  for (const text of [
+    'See [Review `items[0]` with @blair](https://example.com).',
+    '[`a]` then @quinn](https://example.com/x) and [**@blair**](mailto:b@example.com)',
+  ]) {
+    assert.equal(address(text), text);
+  }
+});
+
+test('brackets the renderer does not read as a link leave the name in them addressed', () => {
+  assert.equal(address('[@blair](not a link) and [] (@quinn)'), '[<@U-BLAIR>](not a link) and [] (<@U-QUINN>)');
+});
+
 test('a table stays as written in every form the table renderer reads', () => {
   for (const text of [
     'Owner | Status\n--- | ---\n@blair | Ready',
