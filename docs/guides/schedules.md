@@ -85,6 +85,15 @@ destination, because that is what is being approved. See
   schedule, so nothing outside the scheduler may dispatch into one. The
   daemon refuses it, and the control API answers `400 session_id_reserved`
   rather than accepting a turn that could never run.
+- **A firing is told it is one.** The "How you run" part of its prompt says
+  the turn is the agent's own schedule or event trigger firing, not a
+  person writing; that its final reply is posted nowhere; that tool names,
+  arguments and facts written into the prompt may be out of date; and that
+  a run with nothing new ends without posting when its prompt allows that.
+  Every turn on the firing's session hears it, a background task's outcome
+  notice included. A sub-agent or task the firing starts is its own job and
+  isn't told. The daemon sets it from the session id, which only the
+  scheduler can dispatch into, never from a message or metadata.
 - **A run that stopped early is the next firing's starting point.** When a
   firing of an `every` or cron schedule runs out of steps (or keeps hitting
   one failure) and answers with its wrap-up, the next firing's message is

@@ -24,7 +24,7 @@ import { isDelegatedSession, type SoulFront, withoutDelegation } from '@stratusa
 import type { AgentSource } from './agent-source.ts';
 import type { ShardedSessionStore } from './sessions.ts';
 import type { DispatchInput, GatewayOptions } from './types.ts';
-import { isScheduleSessionId } from './schedules.ts';
+import { isFiringSessionId, isScheduleSessionId } from './schedules.ts';
 import {
   crossIdentityError,
   EXECUTOR_METADATA_KEY,
@@ -208,10 +208,15 @@ export const createTurnDispatch = ({
     // A front runs on no configured fallback, so a conversation that once
     // switched to the agent's own fallback is not on one for a front turn.
     const switchedToFallback = front !== undefined ? false : watched.switchedToFallback;
+    // A schedule's or trigger's own firing, told so on every turn of its
+    // session, the notice of a task it started included. Read off the id,
+    // which only the scheduler can dispatch into, never off metadata.
+    const firing = subAgent === undefined && isFiringSessionId(input.sessionId);
     const runtimeFor = (turnMetadata: JsonObject | undefined): AgentRuntimeContext => {
       // The session's channel, which is the one the prompt names: a new
       // session's is the metadata it is about to be created with.
-      const context = runtimeContextFor(source, config, switchedToFallback, turnMetadata, subAgent !== undefined, existing?.metadata ?? metadata);
+      const base = runtimeContextFor(source, config, switchedToFallback, turnMetadata, subAgent !== undefined, existing?.metadata ?? metadata);
+      const context = firing ? { ...base, firing: true } : base;
       if (front === undefined) {
         return context;
       }

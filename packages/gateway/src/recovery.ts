@@ -35,7 +35,7 @@ import {
   SCHEDULE_ID_METADATA_KEY,
 } from '@stratusagent/agents';
 import type { AgentSource } from './agent-source.ts';
-import type { SchedulerRuntime } from './schedules.ts';
+import { isFiringSessionId, type SchedulerRuntime } from './schedules.ts';
 import type { ShardedSessionStore } from './sessions.ts';
 import type { DispatchInput } from './types.ts';
 import {
@@ -47,6 +47,14 @@ import {
   ROLLOVER_REPEAT_WINDOW_MS,
 } from './session-keys.ts';
 import { FALLBACK_ACTIVE_METADATA_KEY, type RuntimeConfig } from '@stratusagent/state';
+
+/**
+ * A recovered turn on a firing's own session is told it is one, as the
+ * dispatch it continues was (`turn-dispatch`): the restart changed nothing
+ * about who wrote its message or where its final reply goes.
+ */
+const firingAware = (sessionId: string, context: AgentRuntimeContext): AgentRuntimeContext =>
+  isFiringSessionId(sessionId) ? { ...context, firing: true } : context;
 
 /** What restart recovery closes over in `createGateway`. */
 export interface RecoveryDeps {
@@ -313,7 +321,7 @@ export const createRecovery = ({
       try {
         await onTurnRuntime(sessionId, { source, config: recoveredConfig }, () => runner.recoverPendingApproval(sessionId, {
           denyPending: expired,
-          runtime: runtimeContextFor(source, recoveredConfig, session.metadata?.[FALLBACK_ACTIVE_METADATA_KEY] === true, session.metadata),
+          runtime: firingAware(sessionId, runtimeContextFor(source, recoveredConfig, session.metadata?.[FALLBACK_ACTIVE_METADATA_KEY] === true, session.metadata)),
           signal: controller.signal,
         }));
       } finally {
@@ -550,7 +558,7 @@ export const createRecovery = ({
     const runner = runnerFor(config, source.definition.id);
     return onTurnRuntime(session.id, { source, config }, () => withWatchdog(session.id, source.definition.id, undefined, effectiveStreams, fallbackStreams, async (signal) =>
       await runner.continueTurn(session.id, {
-        runtime: runtimeContextFor(source, config, switchedToFallback, session.metadata),
+        runtime: firingAware(session.id, runtimeContextFor(source, config, switchedToFallback, session.metadata)),
         signal,
       }) ?? session));
   };
