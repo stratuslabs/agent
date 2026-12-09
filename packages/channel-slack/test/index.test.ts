@@ -15261,6 +15261,55 @@ test('a stop the gateway finds nothing running for is an ordinary message to the
 // Stop also stops the background tasks the conversation started, and says
 // which.
 
+/** The gateway's word that a background task has ended, the way settling sends it. */
+const taskEnded = (gateway: StubGateway, sessionId: string, taskId: string, type: 'task.completed' | 'task.failed' | 'task.cancelled' | 'task.interrupted' | 'task.waiting-approval' = 'task.cancelled') =>
+  gateway.bus.emit({ type, sessionId, agentId: 'ava', taskId, workerSessionId: `task:${taskId}`, workerAgentId: 'ava' });
+
+test('the line naming a stopped background task waits until every task it names has ended', async () => {
+  const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
+  gateway.abortTurns = () => 0;
+  let written!: (ids: string[]) => void;
+  gateway.stopTasks = () => ({ open: 2, stopped: new Promise<string[]>((resolve) => { written = resolve; }) });
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+  const session = 'slack:ava:T1:C1:100.1';
+
+  await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.2', thread_ts: '100.1' }));
+  await socket.settled();
+  // t_A ends between its stop being written and this call hearing so.
+  await taskEnded(gateway, session, 't_A');
+  written(['t_A', 't_B']);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(web.posts.length, 0, 't_B is still running');
+
+  // Not an end, another conversation's task, and a task the stop did not name.
+  await taskEnded(gateway, session, 't_B', 'task.waiting-approval');
+  await taskEnded(gateway, 'slack:ava:T1:C1:999.1', 't_B');
+  await taskEnded(gateway, session, 't_C');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(web.posts.length, 0, 'nothing has ended t_B');
+
+  await taskEnded(gateway, session, 't_B', 'task.failed');
+  await until(() => web.posts.length === 1);
+  await adapter.stop();
+  assert.deepEqual(web.posts.map((post) => [post.channel, post.text, post.thread_ts]), [['C1', 'Stopped by <@U-DYLAN>: background tasks `t_A`, `t_B`.', '100.1']]);
+});
+
+test('a stop whose task never ends says nothing about it, and the adapter still stops', async () => {
+  const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
+  gateway.abortTurns = () => 0;
+  gateway.stopTasks = () => ({ open: 1, stopped: Promise.resolve(['t_A']) });
+  const { socket, web, adapter } = stopAdapter(['U-DYLAN']);
+  await adapter.start(gateway);
+
+  await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.2', thread_ts: '100.1' }));
+  await socket.settled();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await adapter.stop();
+  assert.equal(gateway.dispatches.length, 0, 'the stop is not a turn');
+  assert.deepEqual(web.posts, []);
+});
+
 test("an approver's stop with no turn running stops the thread's background tasks and names them in one line", async () => {
   const gateway = createStubGateway(({ sessionId, userMessage }) => sessionWithReply(sessionId, `heard ${userMessage}`));
   gateway.abortTurns = () => 0;
@@ -15274,6 +15323,8 @@ test("an approver's stop with no turn running stops the thread's background task
 
   await socket.deliver('app_mention', mention('<@B-AVA> stop', { ts: '100.2', thread_ts: '100.1' }));
   await socket.settled();
+  await taskEnded(gateway, 'slack:ava:T1:C1:100.1', 't_A');
+  await taskEnded(gateway, 'slack:ava:T1:C1:100.1', 't_B');
   await until(() => web.posts.length === 1);
   await adapter.stop();
 
@@ -15293,6 +15344,7 @@ test("an approver's stop stops the running turn and the thread's background task
   await until(() => signals.length === 1);
   await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.2', thread: '100.1' }));
   await socket.settled();
+  await taskEnded(gateway, 'slack:ava:T1:C1:100.1', 't_A', 'task.interrupted');
   await until(() => web.posts.some((post) => post.text?.includes('background task') === true));
 
   assert.equal(signals.length, 1, 'the stop is not a turn');
@@ -15349,6 +15401,7 @@ test("an approver's stop in a DM stops the tasks that DM started and says so the
 
   await socket.deliver('message', mention('stop', { type: 'message', ts: '300.2', channel: 'D1', channel_type: 'im' }));
   await socket.settled();
+  await taskEnded(gateway, asked[0] ?? '', 't_A', 'task.completed');
   await until(() => web.posts.length === 1);
   await adapter.stop();
 
