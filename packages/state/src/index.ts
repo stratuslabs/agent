@@ -194,6 +194,7 @@ export {
   type RuntimeConfig,
   type SignedInRuntimeConfig,
   isSignedInRuntime,
+  runtimeKeyValues,
   type RuntimeSelection,
 } from './config.ts';
 

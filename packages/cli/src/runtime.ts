@@ -8,6 +8,7 @@ import {
   ToolRegistry,
   missingSkillRequirements,
   describeToolAllowlistFinding,
+  redactSecrets,
   unmatchedToolAllowlist,
   type AgentDefinition,
   type AgentRuntimeContext,
@@ -39,6 +40,8 @@ import {
   toolsForRuntime,
   createFileCredentialResolver,
   credentialValuesFor,
+  storedSecretValues,
+  runtimeKeyValues,
   createHomeMemoryStore,
   createRuntimeProvider,
   loadRosterSouls,
@@ -435,13 +438,26 @@ export const createAgentRuntime = async (
     // runner built just below — late-bound because the runner needs the
     // provider first.
     let hostedRunner: AgentRunner | undefined;
+    // What a failed turn's text and the fallback warning are masked against,
+    // the set the daemon uses: the keys this runtime resolved, every value
+    // the credentials file holds, and what the agent's listed credentials
+    // resolve to now (the environment's included). Read per failure, so a
+    // key stored while a chat runs is covered.
+    const runtimeKeys = runtimeKeyValues(options.runtime);
+    const failureSecrets = async (session: Session): Promise<string[]> => [
+      ...runtimeKeys,
+      ...await storedSecretValues(runEnv),
+      ...await credentialValuesFor(createFileCredentialResolver(runEnv), session.agent),
+    ];
     const runtimeProvider = createRuntimeProvider(
       options.runtime,
-      (error) => {
+      async (error, session) => {
         const fallback = options.runtime.provider === 'demo' ? undefined : options.runtime.fallback;
+        // When the store can't be read, the runtime's own keys are still masked.
+        const secrets = await failureSecrets(session).catch(() => runtimeKeys);
         writeLine(
           streams.stderr,
-          `Warning: the default model failed (${error instanceof Error ? error.message : String(error)}); falling back to ${fallback?.model ?? 'the fallback model'}.`,
+          `Warning: the default model failed (${redactSecrets(error instanceof Error ? error.message : String(error), secrets)}); falling back to ${fallback?.model ?? 'the fallback model'}.`,
         );
       },
       async (session, call, context) => {
@@ -490,6 +506,7 @@ export const createAgentRuntime = async (
       ...(options.maxTurns !== undefined ? { maxTurns: options.maxTurns } : {}),
       providerCallGuards,
       unlistedTools,
+      failureSecrets,
     });
 
     hostedRunner = runner;

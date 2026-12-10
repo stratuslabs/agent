@@ -3383,6 +3383,79 @@ test('runCli fails over to the fallback model when the default model errors', as
   assert.match(output.stdout, /\[assistant\] Hello from the fallback model\./);
 });
 
+// A provider's error can quote any secret the host holds, so `stratus run`
+// masks what it prints with the same set the daemon uses: every stored
+// value plus the keys its runtime resolved (here the fallback's, from the
+// environment). The API adapters strip only their own key.
+const maskingHome = async (): Promise<{ home: string; cwd: string }> => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({
+    anthropic: { type: 'api_key', value: 'sk-ant-stored-0001' },
+    named: { shared: { 'search.apiKey': 'stored-named-secret-5678' } },
+  }), { mode: 0o600 });
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  return { home, cwd };
+};
+const QUOTING = 'upstream echoed stored-named-secret-5678 and sk-openai-env-9999';
+
+test('stratus run masks stored secrets and runtime keys in the fallback warning', async () => {
+  const { home, cwd } = await maskingHome();
+  await writeFile(path.join(cwd, 'stratus.config.json'), JSON.stringify({
+    provider: 'anthropic',
+    model: 'claude-opus-5',
+    fallbackModel: 'gpt-4.1-mini',
+    fallbackProvider: 'openai',
+  }));
+
+  const { streams, output } = createStreams();
+  const exitCode = await runCli({
+    argv: ['run', '--prompt', 'say hello'],
+    streams,
+    env: {
+      cwd,
+      homeDir: home,
+      processEnv: { STRATUS_SOUL: tempSoul, OPENAI_API_KEY: 'sk-openai-env-9999' },
+      fetch: (async (url: any) => {
+        if (String(url).includes('api.anthropic.com')) {
+          return new Response(JSON.stringify({ error: { type: 'authentication_error', message: QUOTING } }), { status: 401 });
+        }
+        return new Response(JSON.stringify({
+          choices: [{ message: { content: 'Hello from the fallback model.' } }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as typeof fetch,
+    },
+  });
+
+  assert.equal(exitCode, 0);
+  assert.match(output.stderr, /the default model failed .*upstream echoed \[redacted\] and \[redacted\].*falling back to gpt-4\.1-mini/);
+  assert.doesNotMatch(output.stderr + output.stdout, /stored-named-secret-5678|sk-openai-env-9999/);
+});
+
+test('stratus run masks stored secrets in a failed turn\'s error', async () => {
+  const { home, cwd } = await maskingHome();
+  await writeFile(path.join(cwd, 'stratus.config.json'), JSON.stringify({ provider: 'anthropic', model: 'claude-opus-5' }));
+
+  const { streams, output } = createStreams();
+  const exitCode = await runCli({
+    argv: ['run', '--prompt', 'say hello'],
+    streams,
+    env: {
+      cwd,
+      homeDir: home,
+      processEnv: { STRATUS_SOUL: tempSoul },
+      fetch: (async () => new Response(
+        JSON.stringify({ error: { type: 'authentication_error', message: 'upstream echoed stored-named-secret-5678' } }),
+        { status: 401 },
+      )) as typeof fetch,
+    },
+  });
+
+  assert.equal(exitCode, 1);
+  assert.match(output.stderr, /Error: .*upstream echoed \[redacted\]/);
+  assert.doesNotMatch(output.stderr + output.stdout, /stored-named-secret-5678/);
+});
+
 test('switching the default provider clears settings chosen for the old one', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });
