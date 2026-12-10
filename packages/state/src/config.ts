@@ -770,6 +770,20 @@ export const isSignedInRuntime = (config: RuntimeConfig): config is SignedInRunt
   isBuiltinProviderName(config.provider) && config.provider !== 'demo' && config.provider !== 'chatgpt';
 
 /**
+ * The keys a runtime resolved, its fallback's included, wherever they came
+ * from (the environment, most often, when they are in no file). Part of
+ * what a host masks a failure's text against (`failureSecrets`): the API
+ * adapters strip their own key from what they throw, but the codex adapter
+ * hands its key to the transport and does not, and one provider's error can
+ * quote another's key.
+ */
+export const runtimeKeyValues = (config: RuntimeConfig): string[] => {
+  const held = config as { apiKey?: unknown; authToken?: unknown; fallback?: { apiKey?: unknown; authToken?: unknown } };
+  return [held.apiKey, held.authToken, held.fallback?.apiKey, held.fallback?.authToken]
+    .filter((value): value is string => typeof value === 'string' && value !== '');
+};
+
+/**
  * The provider/model/config selection for one run — the subset of a CLI
  * command (or a gateway dispatch) that config resolution cares about.
  */
