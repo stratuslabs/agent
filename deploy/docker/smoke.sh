@@ -2,7 +2,7 @@
 # Build the image and prove it serves: a seeded control API token, a held
 # start and its promotion, a pause that survives a container restart, one
 # background task run start to finish on a stand-in provider, and an agent
-# with a front: block answering on its front model.
+# with a front: block answering on its own model.
 #
 #   deploy/docker/smoke.sh            # from the repository root
 #
@@ -159,9 +159,10 @@ call POST /promote | grep -q '"held":false' || fail "the promote before the task
 docker exec -i -e SMOKE_TOKEN="$TOKEN" "$NAME" node --input-type=module - http://127.0.0.1:4123/api/v1 smoke \
   < scripts/release-smoke/background-task.mjs || fail "the background task check failed"
 
-echo "--- an agent with a front answers on its front model"
-# The same daemon's second agent: its conversation turns on smoke-front, its
-# task on smoke-main. scripts/release-smoke/front-agent.mjs says what has to hold.
+echo "--- an agent with a front answers as the front, on its own model"
+# The same daemon's second agent: its conversation turns as the front and its
+# task not, both on smoke-main, though its front: block still names an older
+# build's smoke-front. scripts/release-smoke/front-agent.mjs says what has to hold.
 docker exec -i -e SMOKE_TOKEN="$TOKEN" "$NAME" node --input-type=module - http://127.0.0.1:4123/api/v1 front-smoke \
   < scripts/release-smoke/front-agent.mjs || fail "the front agent check failed"
 

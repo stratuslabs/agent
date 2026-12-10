@@ -250,7 +250,6 @@ import {
   drainSharedMemory,
   hasBracketedLegacyStateIn,
   createRuntimeProvider,
-  createFallbackWrappedProvider,
   describeServingModel,
   isRegisteredProviderName,
   loadChannelTransportSecrets,
@@ -823,6 +822,25 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
         + `add tools: [...] to ${soulPath} to give it more, or tools: ["*"] for every tool`);
   };
 
+  /**
+   * Said at load: a `front:` block from a build where the front named its
+   * own model still loads, and runs on the agent's own model, which is a
+   * change in what answers. Named here once rather than left to be noticed
+   * in the replies.
+   */
+  const warnIgnoredFront = (agentId: string, soulPath: string, soul: ParsedSoul): void => {
+    const ignored = soul.ignoredFront;
+    if (ignored === undefined) {
+      return;
+    }
+    const named = [
+      ...(ignored.model !== undefined ? [`model ${ignored.model}`] : []),
+      ...(ignored.provider !== undefined ? [`provider ${ignored.provider}`] : []),
+    ];
+    warn(`agent ${agentId}'s front: names ${named.join(' and ')}, which ${named.length === 1 ? 'is' : 'are'} ignored: `
+      + `a front runs on the agent's own model (${soulPath})`);
+  };
+
   const defaultAgentId = async (): Promise<string | undefined> => {
     // Identity only — never full runtime resolution: credential checks do
     // not belong here, or a daemon default provider without installed keys
@@ -923,6 +941,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
         warnNoToolsList(entry.soul.agent.id, entry.path);
         namedThisPass.add(entry.path);
       }
+      warnIgnoredFront(entry.soul.agent.id, entry.path, entry.soul);
     }
     // The configured default soul is part of the roster too — it is what
     // an agentId-less dispatch answers as. It may live outside the agents
@@ -943,6 +962,11 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       && lastDefaultResolved.soul.agent.tools === undefined
       && !namedThisPass.has(lastDefaultResolved.path)) {
       warnNoToolsList(defaultId, lastDefaultResolved.path);
+    }
+    if (defaultId !== undefined
+      && lastDefaultResolved !== undefined
+      && !entries.some((entry) => entry.path === lastDefaultResolved?.path)) {
+      warnIgnoredFront(defaultId, lastDefaultResolved.path, lastDefaultResolved.soul);
     }
     // Once per load, so a daemon started before anyone made an agent says
     // why every turn it is handed fails.
@@ -1626,12 +1650,10 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   // instruction and its tools; and grants nothing to every agent, since
   // the credential request asks a person.
   /**
-   * `main` is set for a front turn (a soul's `front:`, with `config` the
-   * front's runtime): the agent's own runtime, which answers any call the
-   * front model fails, that call only.
+   * `front` is set for a front turn (a soul's `front:`): the agent's own
+   * runtime, with the front's step cap and grants.
    */
-  const runnerFor = (config: RuntimeConfig, agentId: string, subAgent = false, main?: RuntimeConfig): AgentRunner => {
-    const front = main !== undefined;
+  const runnerFor = (config: RuntimeConfig, agentId: string, subAgent = false, front = false): AgentRunner => {
     // The budget is a provider-construction input too (the harness
     // runtimes take it as their inner limit), so it is part of the key:
     // two agents on one model with different budgets get their own runners.
@@ -1642,7 +1664,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // where it got to, as any turn at its cap does.
     const maxTurns = front ? Math.min(FRONT_MAX_STEPS, agentMaxTurns ?? FRONT_MAX_STEPS) : agentMaxTurns;
     const autoContinue = front ? undefined : options.autoContinueFor?.(agentId);
-    const key = `${runnerKeyFor(config)}:${maxTurns ?? 'default'}:${autoContinue ?? 'off'}${subAgent ? ':sub' : ''}${main !== undefined ? `:front:${runnerKeyFor(main)}` : ''}`;
+    const key = `${runnerKeyFor(config)}:${maxTurns ?? 'default'}:${autoContinue ?? 'off'}${subAgent ? ':sub' : ''}${front ? ':front' : ''}`;
     const existing = runners.get(key);
     if (existing) {
       return existing;
@@ -1654,7 +1676,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     let hostedRunner: AgentRunner | undefined;
     // One set for both places a provider's error text leaves the runner:
     // the switch warning below and a failed turn.
-    const keysOf = (): string[] => [...runtimeKeyValues(config), ...(main !== undefined ? runtimeKeyValues(main) : [])];
+    const keysOf = (): string[] => runtimeKeyValues(config);
     const secretsOf = async (session: Session): Promise<string[]> => [...keysOf(), ...await failureSecrets(session)];
     const executeHosted = async (session: Session, call: Parameters<AgentRunner['executeHostedToolCall']>[1], context: Parameters<AgentRunner['executeHostedToolCall']>[2]) => {
       if (!hostedRunner) {
@@ -1662,8 +1684,8 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       }
       return hostedRunner.executeHostedToolCall(session, call, context);
     };
-    const ownProvider = (own: RuntimeConfig) => createRuntimeProvider(
-      own,
+    const provider = createRuntimeProvider(
+      config,
       async (error, session) => {
         // Masked like a failed turn's text, since the primary's error can
         // quote any stored secret. When the store can't be read, the
@@ -1679,25 +1701,6 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       (session) => store.save(session),
       providerContributions,
     );
-    // A front answers on its own model, and a call that model fails is
-    // answered by the agent's own (and its configured fallback behind it),
-    // for that call only: the next tries the front again. Slower, but the
-    // conversation still gets its answer. Logged by the error's name alone:
-    // a provider's message can quote the conversation.
-    const provider = main !== undefined
-      ? createFallbackWrappedProvider(
-        createRuntimeProvider(config, undefined, executeHosted, maxTurns, undefined, providerContributions),
-        ownProvider(main),
-        // Named from the session, not `agentId`: two agents whose front and
-        // own runtimes match share this runner, and the first one's id
-        // would be the one closed over.
-        (error, session) => {
-          warn(`${session.agent.id}: the front model failed (${error instanceof Error ? error.name : 'unknown error'}); this call answers on the agent's own model`);
-        },
-        undefined,
-        { perCall: true },
-      )
-      : ownProvider(config);
 
     const runner = new AgentRunner({
       provider,
@@ -2355,22 +2358,6 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   };
 
   /**
-   * The runtime a front turn runs on: the agent's own, resolved through the
-   * same chain with the front's model (and provider, when it names one)
-   * pinned in place of the soul's. Without the configured fallback, which
-   * was chosen for the agent's own model.
-   */
-  const frontRuntimeFor = async (source: AgentSource, front: SoulFront): Promise<RuntimeConfig> => {
-    const soul = source.soul;
-    const resolved = await runtimeForAgent(soul === undefined ? source : {
-      ...source,
-      soul: { ...soul, model: front.model, ...(front.provider !== undefined ? { provider: front.provider } : {}) },
-    });
-    const { fallback: _fallback, ...primary } = resolved as RuntimeConfig & { fallback?: unknown };
-    return primary as RuntimeConfig;
-  };
-
-  /**
    * The definition a front turn runs as: the agent, held to the front's
    * tools and, inside those, to what its own `tools:` allows. Written out as
    * exact names read off the registry, so the runner's one allowlist gate
@@ -2456,7 +2443,6 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     withWatchdog,
     onTurnRuntime,
     runtimeForAgent,
-    frontRuntimeFor,
     frontDefinitionFor,
     watchdogStreamsFor,
     reachesHarness,

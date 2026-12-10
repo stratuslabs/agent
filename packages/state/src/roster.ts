@@ -216,11 +216,13 @@ export interface AgentSummary {
   /** What a run as this agent resolves to right now. */
   runsOn: { provider: string; model?: string };
   /**
-   * The soul's `front:` block, verbatim: the model (and provider and tools,
-   * when it names them) its conversation turns run on. Absent when the soul
-   * has none, which is every turn on `runsOn`. Set by editing the soul.
+   * The soul's `front:` block: the tools, when it names them, its
+   * conversation turns run with, and `model`, the one they run on, which is
+   * always the agent's own (`runsOn.model`, absent when that is). An older
+   * block's own model is ignored, so it is never what this says. Absent
+   * when the soul has no block. Set by editing the soul.
    */
-  front?: SoulFront;
+  front?: SoulFront & { model?: string };
   memories: number;
   persona?: string;
   /**
@@ -330,6 +332,7 @@ export const listAgentSummaries = async (
     }
     const { agent } = parsed;
     const persona = personaSnippet(agent.instructions);
+    const runsOn = runsOnFor(parsed);
     summaries.push({
       id: agent.id,
       name: agent.name,
@@ -338,8 +341,8 @@ export const listAgentSummaries = async (
       soulPath,
       ...(parsed.provider ? { provider: parsed.provider } : {}),
       ...(parsed.model ? { model: parsed.model } : {}),
-      runsOn: runsOnFor(parsed),
-      ...(parsed.front ? { front: parsed.front } : {}),
+      runsOn,
+      ...(parsed.front ? { front: { ...(runsOn.model !== undefined ? { model: runsOn.model } : {}), ...parsed.front } } : {}),
       memories: (await memory.list(agent.id)).entries.length,
       ...(persona ? { persona } : {}),
       ...(agent.avatar ? { avatar: agent.avatar } : {}),

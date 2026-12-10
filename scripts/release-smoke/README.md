@@ -60,10 +60,12 @@ base URL and the agent id as arguments and the operator token from
 `front-agent.mjs` drives an agent whose soul has a `front:` block, on the
 same `smoke` provider, which answers a message holding `SMOKE_WHO` with the
 model it was built for, whether the turn ran as the front, and the tools it
-was offered. A message in a conversation must be answered on the front
-model, without the tools the front does not get; the background task it
-starts must run on the agent's own model with its own tools; and the task's
-outcome must be answered in the conversation by the front again. The Docker
+was offered. The block still names a model of its own, as an older build's
+did, and that model must be ignored. A message in a conversation must be
+answered as the front, on the agent's own model, without the tools the front
+does not get; the background task it starts must run on that model with the
+agent's own tools, not as the front; and the task's outcome must be answered
+in the conversation by the front again. The Docker
 and systemd smoke tests run it right after the background task check, on a
 second agent, `front-smoke`. It takes the same arguments.
 

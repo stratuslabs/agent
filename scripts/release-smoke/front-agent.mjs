@@ -1,6 +1,7 @@
 // An agent with a `front:` block, against a running daemon: its
-// conversation turns run on the front model with the front's tools, and the
-// background task it starts runs on the agent's own model and tools. The
+// conversation turns run on the agent's own model with the front's tools,
+// and the background task it starts runs on that model with the agent's own
+// tools. The
 // Docker and systemd smoke tests (deploy/docker/smoke.sh,
 // deploy/systemd/smoke.sh) run it once they have a daemon with this
 // directory's plugin enabled and an agent on its scripted `smoke` provider
@@ -11,13 +12,17 @@
 //   front:
 //     model: smoke-front
 //
+// That model line is an older build's, from when a front named its own
+// model. It still loads, and must be ignored: a front runs on the agent's
+// own model.
+//
 //   SMOKE_TOKEN=<operator token> node scripts/release-smoke/front-agent.mjs <api base> <agent id>
 //
 // The token comes from the environment, so it is not on a command line.
 //
 // The smoke provider answers a message holding `SMOKE_WHO` with the model it
 // was built for, whether the turn ran as the front, and the tools it was
-// offered. So: a message in a conversation must be answered on smoke-front,
+// offered. So: a message in a conversation must be answered on smoke-main,
 // as the front, without smoke.credential (not in the front's set) or
 // credential.request (which a front turn never holds); the task
 // it starts must run on smoke-main, not as the front, with smoke.credential;
@@ -29,7 +34,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const [api, agent] = process.argv.slice(2);
 const token = process.env.SMOKE_TOKEN;
-const FRONT_MODEL = 'smoke-front';
 const MAIN_MODEL = 'smoke-main';
 // In the agent's own tools, not in the front's quick set.
 const MAIN_ONLY_TOOL = 'smoke.credential';
@@ -111,8 +115,8 @@ const listed = agents.find((entry) => entry.id === agent);
 if (!listed) {
   fail(`${agent} is not on the roster`);
 }
-if (listed.front?.model !== FRONT_MODEL) {
-  fail(`GET /agents shows ${agent}'s front as ${JSON.stringify(listed.front)}, not model ${FRONT_MODEL}`);
+if (listed.front?.model !== MAIN_MODEL) {
+  fail(`GET /agents shows ${agent}'s front as ${JSON.stringify(listed.front)}, not on its own model ${MAIN_MODEL}`);
 }
 
 const origin = `web:${agent}:front-smoke-${randomBytes(6).toString('hex')}`;
@@ -124,7 +128,7 @@ const conversation = await until('no answer to the conversation message', async 
   return { value: found, seen: `${messages.length} message(s)` };
 });
 expectWho('the conversation turn', conversation, {
-  model: FRONT_MODEL,
+  model: MAIN_MODEL,
   front: true,
   has: ['agent.delegate', 'agent.tasks'],
   lacks: NOT_ON_FRONT,
@@ -176,6 +180,6 @@ const outcome = await until('the conversation did not answer the outcome', async
     : messages.slice(notice + 1).find((message) => message.role === 'assistant' && who(textOf(message)));
   return { value: answer && who(textOf(answer)), seen: notice < 0 ? `no notice yet in ${messages.length} message(s)` : 'the notice, no answer yet' };
 });
-expectWho('the outcome turn', outcome, { model: FRONT_MODEL, front: true, has: ['agent.delegate'], lacks: NOT_ON_FRONT });
+expectWho('the outcome turn', outcome, { model: MAIN_MODEL, front: true, has: ['agent.delegate'], lacks: NOT_ON_FRONT });
 
 console.log(`front agent: ok (${taskId})`);
