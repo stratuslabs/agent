@@ -100,3 +100,15 @@ jobs:
               echo "::warning title=pnpm audit --prod::the audit could not finish (exit $status); its output is in the run summary"
             fi
           fi
+
+  release-smoke:
+    # Only on a release pull request: its head branch is release-<version>
+    # (or <name>/release-<version>). The same check runs again on the tag,
+    # where the Release workflow's publish job needs it to pass.
+    name: release smoke
+    if: >-
+      github.event_name == 'pull_request' &&
+      (startsWith(github.head_ref, 'release-') || contains(github.head_ref, '/release-'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-smoke.yml

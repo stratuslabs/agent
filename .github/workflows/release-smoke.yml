@@ -1,0 +1,42 @@
+name: Release smoke check
+
+# scripts/release-smoke/run.mjs on a GitHub-hosted macOS runner: install this
+# commit the way a user would, start the daemon and check what broke in 0.13.0
+# (see scripts/release-smoke/README.md). A hosted runner is not itself
+# sandboxed, so the sandboxed shell.run check runs here, where an agent's own
+# shell reports it NOT RUN. Exit 2 (a check that could not run) fails the job
+# like exit 1: only exit 0 is a pass.
+#
+# CI calls this on release pull requests, and the Release workflow calls it on
+# the tag, before the publish job that needs the release environment's
+# approval. Run it by hand on any branch from the Actions tab.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Release smoke check (macOS)
+    runs-on: macos-latest
+    # A normal run builds, packs and installs every package, then starts the
+    # daemon a few times: about 5 minutes. The limit stops a daemon that never
+    # comes up from holding the runner for GitHub's 6 hours.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: pnpm smoke:release
+        run: pnpm smoke:release

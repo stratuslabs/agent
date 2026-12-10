@@ -6,10 +6,14 @@ name: Re-run CI jobs that got no runner
 # hosted even after multiple attempts"). That turns the CI run red without
 # anything having been tested. This re-runs those jobs and nothing else. A run
 # where any job failed or timed out after starting is left alone, so a flaky
-# test never gets retried until it passes.
+# test never gets retried until it passes. Release is watched too: its smoke
+# check runs on macOS, and when that job never got a runner the publish job
+# after it is skipped. Re-running brings both back, and publish still waits
+# for the release environment's approval. A run someone cancelled ends
+# cancelled, not failed, so it is never re-run.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Release]
     types: [completed]
 
 permissions: {}
