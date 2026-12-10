@@ -11,10 +11,10 @@ import { createGateway, SqliteScheduleStore } from '../src/index.ts';
 
 /*
  * A soul's `front:` (the conversation side of an agent): the turns a person
- * is waiting on run on the front's model with the front's tools, and
- * everything else keeps the agent's own. Driven through an OpenAI-compatible
- * fake, so each request says which model it asked for and which tools it
- * offered.
+ * is waiting on run with the front's tools, on the agent's own model, and
+ * everything else keeps the agent's own tools. Driven through an
+ * OpenAI-compatible fake, so each request says which model it asked for and
+ * which tools it offered.
  */
 
 interface CapturedRequest {
@@ -58,7 +58,13 @@ const homeWith = async (soul: string): Promise<string> => {
 
 const AVA_WITH_FRONT = [
   '---', 'name: Ava', 'id: ava', 'provider: openai', 'model: main-model', 'tools: ["*"]',
-  'front:', '  model: front-model', '---', '', 'You are Ava.', '',
+  'front:', '---', '', 'You are Ava.', '',
+].join('\n');
+
+/** A front: block written for a build where the front named its own model. */
+const AVA_WITH_OLD_FRONT = [
+  '---', 'name: Ava', 'id: ava', 'provider: openai', 'model: main-model', 'tools: ["*"]',
+  'front:', '  model: front-model', '  provider: anthropic', '---', '', 'You are Ava.', '',
 ].join('\n');
 
 interface Deferred {
@@ -89,7 +95,7 @@ const within = async (gate: Deferred, what: string, ms = 5_000): Promise<void> =
   }
 };
 
-test('with front: set, a DM turn runs on the front model with only the front tools, and is told it is the front', async () => {
+test('with front: set, a DM turn runs on the agent\'s own model with only the front tools, and is told it is the front', async () => {
   const home = await homeWith(AVA_WITH_FRONT);
   const captured: CapturedRequest[] = [];
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
@@ -100,7 +106,7 @@ test('with front: set, a DM turn runs on the front model with only the front too
   const gateway = createGateway({ env, idleTimeoutMs: 0, log: () => {}, warn: () => {} });
   await gateway.start();
   try {
-    const entries = frontToolEntries({ model: 'front-model' });
+    const entries = frontToolEntries({});
     // skill.read rides on the agent having a skill (the built-in one, here),
     // not on any tools list, for a front turn as for every other.
     const expected = [...gateway.tools().map((tool) => tool.name).filter((name) => entries.includes(name)), 'skill.read'].map(wire).sort();
@@ -115,7 +121,7 @@ test('with front: set, a DM turn runs on the front model with only the front too
     });
 
     assert.equal(captured.length, 1);
-    assert.equal(captured[0]!.model, 'front-model');
+    assert.equal(captured[0]!.model, 'main-model');
     assert.deepEqual(toolsOf(captured[0]), expected);
     // Nothing the front set leaves out, however wide the agent's own list:
     // no schedules, no forgetting, not even the credential request every
@@ -124,7 +130,8 @@ test('with front: set, a DM turn runs on the front model with only the front too
       assert.equal(toolsOf(captured[0]).includes(absent), false, absent);
     }
     assert.ok(systemOf(captured[0]).includes(FRONT_NOTE));
-    assert.equal(session.metadata?.model, 'front-model');
+    assert.match(systemOf(captured[0]), /configured to answer as you is main-model on openai\./);
+    assert.equal(session.metadata?.model, 'main-model');
     assert.equal(session.messages.at(-1)?.content, '9:30, the DG block.');
   } finally {
     await gateway.stop();
@@ -180,7 +187,7 @@ test('with front: set, a schedule firing runs on the main model with the agent\'
 test('front.tools never grants what the agent\'s own tools: does not', async () => {
   const home = await homeWith([
     '---', 'name: Ava', 'id: ava', 'provider: openai', 'model: main-model', 'tools: [memory.recall, schedule.list]',
-    'front:', '  model: front-model', '  tools: [memory.recall, message.send, memory.forget]', '---', '', 'You are Ava.', '',
+    'front:', '  tools: [memory.recall, message.send, memory.forget]', '---', '', 'You are Ava.', '',
   ].join('\n'));
   const captured: CapturedRequest[] = [];
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
@@ -200,12 +207,12 @@ test('front.tools never grants what the agent\'s own tools: does not', async () 
   // in neither the agent's list nor, therefore, the front. skill.read
   // follows skills:, as on every turn.
   assert.deepEqual(toolsOf(captured[0]), ['memory_recall', 'skill_read']);
-  assert.equal(captured[0]!.model, 'front-model');
+  assert.equal(captured[0]!.model, 'main-model');
 });
 
 test('a soul with no tools: list gives its front only the safe tools of the front set, as it would any turn', async () => {
   const home = await homeWith([
-    '---', 'name: Ava', 'id: ava', 'provider: openai', 'model: main-model', 'front:', '  model: front-model', '---', '', 'You are Ava.', '',
+    '---', 'name: Ava', 'id: ava', 'provider: openai', 'model: main-model', 'front:', '---', '', 'You are Ava.', '',
   ].join('\n'));
   const captured: CapturedRequest[] = [];
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
@@ -217,13 +224,13 @@ test('a soul with no tools: list gives its front only the safe tools of the fron
   await gateway.start();
   let safe: string[];
   try {
-    const entries = frontToolEntries({ model: 'front-model' });
+    const entries = frontToolEntries({});
     safe = gateway.tools().filter((tool) => entries.includes(tool.name) && tool.risk === 'safe').map((tool) => wire(tool.name));
     await gateway.dispatch({ sessionId: 'front-unlisted', agentId: 'ava', userMessage: 'hi' });
   } finally {
     await gateway.stop();
   }
-  assert.equal(captured[0]!.model, 'front-model');
+  assert.equal(captured[0]!.model, 'main-model');
   assert.deepEqual(toolsOf(captured[0]), [...safe, 'skill_read'].sort());
   // message.send is in the front set but not safe, so an omitted list keeps it out.
   assert.equal(toolsOf(captured[0]).includes('message_send'), false);
@@ -253,55 +260,36 @@ test('an agent without front: runs a DM turn on its own model and tools, as befo
   assert.equal(systemOf(captured[0]).includes(FRONT_NOTE), false);
 });
 
-test('when the front model fails, that call answers on the agent\'s own model, told so, the log names the agent without the conversation, and the next turn tries the front again', async () => {
-  // Two agents whose front and own runtimes match share one runner, so the
-  // log line has to name the agent from the session, not from whichever
-  // agent built the runner first.
-  const home = await homeWith(AVA_WITH_FRONT);
-  await writeFile(path.join(home, '.stratus', 'agents', 'bea.md'), AVA_WITH_FRONT.replace('name: Ava', 'name: Bea').replace('id: ava', 'id: bea'));
+test('a front: block from an older build still loads: its turns run on the agent\'s own model, and loading it says once that its model is ignored', async () => {
+  const home = await homeWith(AVA_WITH_OLD_FRONT);
   const captured: CapturedRequest[] = [];
-  let frontDown = false;
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as CapturedRequest;
     captured.push(body);
-    if (body.model === 'front-model' && frontDown) {
-      // A provider's error can quote the request, the person's words included.
-      return new Response(JSON.stringify({ error: { message: `no such model; request was: ${lastUserOf(body)}` } }), {
-        status: 404,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
     return text(`answered by ${body.model}`);
   }) as typeof fetch;
   const warnings: string[] = [];
+  // No Anthropic key: the old block's provider is never resolved, so it
+  // cannot fail the turn either.
   const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl };
   const gateway = createGateway({ env, idleTimeoutMs: 0, log: () => {}, warn: (line: string) => warnings.push(line) });
   await gateway.start();
-  let first;
-  let second;
+  let session;
   try {
-    await gateway.dispatch({ sessionId: 'bea-first', agentId: 'bea', userMessage: 'hello' });
-    frontDown = true;
-    first = await gateway.dispatch({ sessionId: 'front-down', agentId: 'ava', userMessage: 'my PIN is 4321' });
-    frontDown = false;
-    second = await gateway.dispatch({ sessionId: 'front-down', agentId: 'ava', userMessage: 'and now?' });
+    session = await gateway.dispatch({ sessionId: 'slack:ava:D04', agentId: 'ava', userMessage: 'hello', metadata: { channel: 'slack' } });
+    await gateway.dispatch({ sessionId: 'slack:ava:D04', agentId: 'ava', userMessage: 'and again', metadata: { channel: 'slack' } });
   } finally {
     await gateway.stop();
   }
-  assert.deepEqual(captured.map((request) => request.model), ['front-model', 'front-model', 'main-model', 'front-model']);
-  assert.equal(first.messages.at(-1)?.content, 'answered by main-model');
-  assert.equal(second.messages.at(-1)?.content, 'answered by front-model');
-  // The main model answering a front turn still holds only the front tools,
-  // and is told it is the one answering, not the front's model.
-  assert.deepEqual(toolsOf(captured[2]), toolsOf(captured[1]));
-  assert.match(systemOf(captured[1]), /configured to answer as you is front-model on openai, with main-model on openai as its fallback\./);
-  assert.match(systemOf(captured[2]), /main-model on openai is the one answering now/);
-  assert.doesNotMatch(systemOf(captured[3]), /is the one answering now/);
-  const said = warnings.filter((line) => line.includes('the front model failed'));
-  assert.deepEqual(said, ['ava: the front model failed (Error); this call answers on the agent\'s own model'], warnings.join('\n'));
-  assert.equal(warnings.some((line) => line.includes('4321')), false, warnings.join('\n'));
-  // Nothing sticky: the session was never switched to a fallback.
-  assert.equal(second.metadata?.fallbackActive, undefined);
+  assert.deepEqual(captured.map((request) => request.model), ['main-model', 'main-model']);
+  assert.equal(session.messages.at(-1)?.content, 'answered by main-model');
+  // Still the front: its tools and its note.
+  assert.ok(systemOf(captured[0]).includes(FRONT_NOTE));
+  assert.equal(toolsOf(captured[0]).includes('memory_forget'), false);
+  assert.doesNotMatch(systemOf(captured[0]), /front-model/);
+  const said = warnings.filter((line) => line.includes('front:'));
+  assert.equal(said.length, 1, warnings.join('\n'));
+  assert.match(said[0]!, /^agent ava's front: names model front-model and provider anthropic, which are ignored: a front runs on the agent's own model \(.*ava\.md\)$/);
 });
 
 for (const [agentCap, steps] of [[undefined, FRONT_MAX_STEPS], [3, 3]] as const) {
@@ -377,7 +365,7 @@ test('a background task a front turn starts runs on the main model, and its outc
 
   const notice = captured.find((request) => lastUserOf(request).startsWith('[Background task'));
   assert.ok(notice, 'the outcome notice ran');
-  assert.equal(notice.model, 'front-model');
+  assert.equal(notice.model, 'main-model');
   assert.ok(systemOf(notice).includes(FRONT_NOTE));
   assert.equal(toolsOf(notice).includes('memory_forget'), false);
 });

@@ -7,7 +7,7 @@
 # /home hidden and /tmp private, JSON logs in the journal, state kept across
 # a restart, a clean stop inside TimeoutStopSec, a shell command running
 # in the shell tool's sandbox (bubblewrap) under the unit's settings, one
-# background task, and an agent with a front: block on its front model.
+# background task, and an agent with a front: block on its own model.
 #
 #   deploy/systemd/smoke.sh    # from the repository root, after `pnpm build`
 #
@@ -221,9 +221,10 @@ wait_healthy
 SMOKE_TOKEN="$TOKEN" node "$ROOT/scripts/release-smoke/background-task.mjs" "$API" smoke \
   || fail "the background task check failed"
 
-echo "--- an agent with a front answers on its front model"
-# The same daemon's second agent: its conversation turns on smoke-front, its
-# task on smoke-main. scripts/release-smoke/front-agent.mjs says what has to hold.
+echo "--- an agent with a front answers as the front, on its own model"
+# The same daemon's second agent: its conversation turns as the front and its
+# task not, both on smoke-main, though its front: block still names an older
+# build's smoke-front. scripts/release-smoke/front-agent.mjs says what has to hold.
 SMOKE_TOKEN="$TOKEN" node "$ROOT/scripts/release-smoke/front-agent.mjs" "$API" front-smoke \
   || fail "the front agent check failed"
 

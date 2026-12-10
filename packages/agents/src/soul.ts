@@ -49,25 +49,30 @@ export interface ParsedSoul {
    */
   effort?: EffortLevel;
   /**
-   * The model and tools this agent's conversation turns run on, when the
-   * soul has a `front:` block. See {@link SoulFront}. Absent means every
-   * turn runs on the agent's own model and tools, as before the key existed.
+   * The tools this agent's conversation turns run with, when the soul has a
+   * `front:` block. See {@link SoulFront}. Absent means every turn runs with
+   * the agent's own tools, as before the key existed.
    */
   front?: SoulFront;
+  /**
+   * The `model:` and `provider:` a `front:` block from an older build still
+   * names. Never used to run a turn: a front runs on the agent's own model.
+   * Kept so the host can say once that they are ignored, and so a rewrite
+   * leaves them in the file, which an older build still needs to load it.
+   */
+  ignoredFront?: { model?: string; provider?: string };
 }
 
 /**
  * A soul's `front:` block: what answers a person who is waiting. Turns in a
  * conversation (a channel message, `stratus chat`, a task's outcome notice)
- * run on `model` with the front tools, so a quick question gets a quick
- * answer and longer work goes to a background task on the agent itself.
- * Schedules, triggers and task workers keep the agent's own model and tools.
+ * run with the front tools and a small step budget, so a quick question gets
+ * a quick answer and longer work goes to a background task on the agent
+ * itself. Always on the agent's own model and provider: a front that
+ * answered on a cheaper model gave worse answers, which is not what it is
+ * for. Schedules, triggers and task workers keep the agent's own tools.
  */
 export interface SoulFront {
-  /** The model conversation turns run on (`claude-haiku-5-5`). Required: there is no hidden default. */
-  model: string;
-  /** The provider serving `model`. Omitted is the agent's own. */
-  provider?: string;
   /**
    * Replaces the default quick set the front gets beside the task tools.
    * Same entries as the soul's `tools:`, and never a grant: a tool the
@@ -129,6 +134,7 @@ const SOUL_SCALAR_KEYS = ['name', 'id', 'provider', 'model', 'listens', 'languag
 
 const SOUL_LIST_KEYS = ['tools', 'skills', 'credentials', 'delegates'] as const;
 
+/** Read only to be ignored: see `ParsedSoul.ignoredFront`. */
 const FRONT_SCALAR_KEYS = ['model', 'provider'] as const;
 
 const FRONT_LIST_KEYS = ['tools'] as const;
@@ -153,7 +159,7 @@ const takeFrontBlock = (lines: string[]): { rest: string[]; front: string[] | un
       const inline = (opener[1] ?? '').trim();
       if (inline.length > 0 && !inline.startsWith('#')) {
         throw new Error(
-          `Soul frontmatter front: must be a block of indented lines, like "front:" then "  model: claude-haiku-5-5": "${line.trim()}"`,
+          `Soul frontmatter front: must be a block of indented lines, like "front:" then "  tools: [memory.recall, message.send]", or "front:" alone: "${line.trim()}"`,
         );
       }
       front = [];
@@ -175,21 +181,24 @@ const takeFrontBlock = (lines: string[]): { rest: string[]; front: string[] | un
   return { rest, front: front.map((line) => line.slice(Math.min(indent, line.length - line.trimStart().length))) };
 };
 
-const parseFront = (lines: string[]): SoulFront => {
+/**
+ * The block, and the model and provider an older soul names in it. Those
+ * still load, so an upgrade never refuses a soul that worked, but they are
+ * returned apart: nothing reads them to run a turn.
+ */
+const parseFront = (lines: string[]): { front: SoulFront; ignored: ParsedSoul['ignoredFront'] } => {
   const { scalars, lists } = parseFrontmatterLines(lines, {
     kind: 'soul front:',
     scalarKeys: FRONT_SCALAR_KEYS,
     listKeys: FRONT_LIST_KEYS,
   });
-  if (scalars.model === undefined) {
-    throw new Error(
-      'Soul frontmatter front: has no model. Name the model conversation turns run on, like "  model: claude-haiku-5-5".',
-    );
-  }
-  return {
-    model: scalars.model,
+  const ignored = {
+    ...(scalars.model !== undefined ? { model: scalars.model } : {}),
     ...(scalars.provider !== undefined ? { provider: scalars.provider } : {}),
-    ...(lists.tools !== undefined ? { tools: lists.tools } : {}),
+  };
+  return {
+    front: lists.tools !== undefined ? { tools: lists.tools } : {},
+    ignored: Object.keys(ignored).length > 0 ? ignored : undefined,
   };
 };
 
@@ -228,7 +237,7 @@ export const parseSoul = (source: string, options: ParseSoulOptions = {}): Parse
   const { scalars, lists } = split
     ? parseFrontmatterLines(split.rest, { kind: 'soul', scalarKeys: SOUL_SCALAR_KEYS, listKeys: SOUL_LIST_KEYS })
     : { scalars: {}, lists: {}, maps: {}, unknownKeys: [], skippedMapEntries: {} } as ParsedFrontmatter;
-  const front = split?.front !== undefined ? parseFront(split.front) : undefined;
+  const parsedFront = split?.front !== undefined ? parseFront(split.front) : undefined;
 
   const instructions = body.trim();
 
@@ -275,7 +284,8 @@ export const parseSoul = (source: string, options: ParseSoulOptions = {}): Parse
     ...(scalars.model ? { model: scalars.model } : {}),
     ...(isLanguageTag(scalars.language) ? { language: scalars.language } : {}),
     ...(isEffortLevel(scalars.effort) ? { effort: scalars.effort } : {}),
-    ...(front !== undefined ? { front } : {}),
+    ...(parsedFront !== undefined ? { front: parsedFront.front } : {}),
+    ...(parsedFront?.ignored !== undefined ? { ignoredFront: parsedFront.ignored } : {}),
   };
 };
 
@@ -298,9 +308,12 @@ export const formatSoul = (soul: ParsedSoul): string => {
     lines.push(`effort: ${soul.effort}`);
   }
   if (soul.front) {
-    lines.push('front:', `  model: ${writeScalar(soul.front.model)}`);
-    if (soul.front.provider) {
-      lines.push(`  provider: ${writeScalar(soul.front.provider)}`);
+    lines.push('front:');
+    if (soul.ignoredFront?.model !== undefined) {
+      lines.push(`  model: ${writeScalar(soul.ignoredFront.model)}`);
+    }
+    if (soul.ignoredFront?.provider !== undefined) {
+      lines.push(`  provider: ${writeScalar(soul.ignoredFront.provider)}`);
     }
     if (soul.front.tools !== undefined) {
       // Kept when empty, like the soul's own tools: an empty list is the

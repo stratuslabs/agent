@@ -381,9 +381,10 @@ reaches conversations already under way on their next turn.
 ## Front
 
 A `front:` block in a soul gives the agent a conversation side: the turns a
-person is waiting on run on a fast model with a few quick tools, and longer
-work goes to a [background task](../reference/config.md#background-tasks) on
-the agent itself, which runs on the agent's own model and tools.
+person is waiting on run with a few quick tools and a small budget, and
+longer work goes to a [background task](../reference/config.md#background-tasks)
+on the agent itself, which runs with the agent's own tools. Both run on the
+agent's own model: the front is the same agent answering, not a smaller one.
 
 ```markdown
 ---
@@ -391,11 +392,11 @@ name: Ava
 model: claude-opus-5-5
 tools: ["*"]
 front:
-  model: claude-haiku-5-5
-  # provider: anthropic       optional; the agent's own when omitted
   # tools: [fs.read, ...]     optional; replaces the quick set below
 ---
 ```
+
+`front:` on its own turns it on with the quick set.
 
 - **Which turns.** A message on a channel (Slack, Discord, iMessage),
   `stratus chat`, the dashboard and the control API's session routes, and a
@@ -415,37 +416,28 @@ front:
 - **A small budget.** A front turn stops after 8 tool steps, or the agent's
   own limit when that is lower, and wraps up with what it has instead of
   continuing.
-- **When the front model fails** (an outage, a rate limit), that call is
-  answered by the agent's own model, and the next call tries the front again.
-  `stratus serve` logs `<id>: the front model failed (<error name>); this
-  call answers on the agent's own model`, without the provider's message,
-  which can quote the conversation.
+- **The agent's own model.** A front turn runs on the model and provider
+  every other turn of the agent runs on, its configured fallback included.
 - **Same agent.** One name, one memory, one set of credentials and one Slack
   app. The front is told in its prompt that it is the conversation side and
   to hand longer work, or anything needing more than a couple of rounds of
   tool calls, to a background task, and to start that task rather than say
   something cannot be done when its own tools cannot settle it, so the soul
-  does not have to say it. `effort:` applies to the front's model too.
+  does not have to say it. `effort:` applies to front turns too.
 
-Put the front on an API runtime where you can: the Anthropic API with a
-key, or an OpenAI-compatible service. A Claude subscription runs through the
-Claude Code runtime, and `codex` through the Codex one, and both run every
-call through a CLI subprocess, so each quick reply waits on one starting.
-`front.provider` chooses another *provider* than the agent's own, for
-example the work on `codex` and the front on `anthropic`. It doesn't choose
-a sign-in: a front and a model on the same provider use the agent's one
-sign-in for it, so an agent signed in with a Claude subscription and no API
-key runs an `anthropic` front on Claude Code too.
+In 0.15 the block named a model of its own, `front.model`, and optionally
+`front.provider`. A soul that still names them loads, and they are ignored:
+the front runs on the agent's own model, and `stratus serve` says so once
+when it loads the soul (`agent <id>'s front: names model <model>, which is
+ignored: a front runs on the agent's own model (<soul path>)`). A field edit
+through `stratus` keeps those lines in the file. `stratus agents` and the
+control API's `GET /agents` show the front on the agent's own model.
 
-The model is always named: there is no hidden default, and
-`claude-haiku-5-5` is the suggested one. `stratus agents` and the control
-API's `GET /agents` show it. A `front.provider` or `front.model` that cannot
-be resolved (a provider with no credential) fails the turn with the reason
-rather than quietly answering on the agent's own model.
-
-A build from before `front:` refuses a soul that has one, as it refuses any
-key it does not know, so remove the block before going back to an older
-version. Deleting the block turns the front off; nothing else is left behind.
+A 0.15 build refuses a `front:` block with no `model:` line, and a build from
+before 0.15 refuses any `front:` block, as it refuses any key it does not
+know. Before going back to one, add a `model:` line to the block (0.15) or
+remove the block. Deleting the block turns the front off; nothing else is
+left behind.
 
 ## Deleting an agent
 
