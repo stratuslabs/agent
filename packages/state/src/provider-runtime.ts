@@ -22,6 +22,7 @@ import {
   hasHostedToolSideEffects,
   SDK_SESSION_AUTH_METADATA_KEY,
   SDK_SESSION_METADATA_KEY,
+  SDK_SESSION_USAGE_METADATA_KEY,
   TOOL_CALL_EXTRAS_METADATA_KEY,
   type HostedToolExecutor,
 } from '@stratusagent/providers';
@@ -204,7 +205,7 @@ export const redactProviderReplayState = (session: Session): Session => {
 /**
  * The session metadata keys that describe a provider's view of *this
  * transcript* — the Anthropic raw-turn replay cache, the OpenAI-compatible
- * tool-call extras, the Claude Code SDK session id, the Codex thread id,
+ * tool-call extras, the Claude Code SDK session id and its usage totals, the Codex thread id,
  * and the sticky fallback switch. They
  * belong to the messages they were written beside and must not follow a
  * conversation onto a fresh transcript: a harness handed its old session id
@@ -218,6 +219,7 @@ export const PROVIDER_STATE_METADATA_KEYS: readonly string[] = [
   TOOL_CALL_EXTRAS_METADATA_KEY,
   SDK_SESSION_METADATA_KEY,
   SDK_SESSION_AUTH_METADATA_KEY,
+  SDK_SESSION_USAGE_METADATA_KEY,
   CODEX_THREAD_METADATA_KEY,
 ];
 

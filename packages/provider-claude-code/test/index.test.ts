@@ -20,6 +20,8 @@ import {
   markHostedToolSideEffects,
   SDK_SESSION_AUTH_METADATA_KEY,
   SDK_SESSION_METADATA_KEY,
+  SDK_SESSION_USAGE_METADATA_KEY,
+  type ClaudeCodeModelUsage,
   type ClaudeCodeQueryFn,
   type ClaudeCodeStreamMessage,
 } from '../src/index.ts';
@@ -1613,6 +1615,186 @@ test('a run whose result carries no modelUsage reports nothing', async () => {
 
   assert.deepEqual(reported, []);
   assert.equal(response.usage, undefined);
+});
+
+type Spend = Record<string, ClaudeCodeModelUsage>;
+
+/**
+ * The CLI's own accounting, as the SDK documents it: each SDK session
+ * keeps a running total per model, a resumed query starts from the total
+ * its transcript saved, and every result carries the running total so far.
+ * Query n spends `spends[n]`; `results[n]` can replace its result.
+ */
+const createAccountingQuery = (spends: Spend[], results: Array<Partial<ClaudeCodeStreamMessage> | undefined> = []) => {
+  const totals = new Map<string, Spend>();
+  const resumes: Array<string | undefined> = [];
+  const queryFn: ClaudeCodeQueryFn = (params) => {
+    const resume = (params.options as { resume?: string }).resume;
+    const n = resumes.push(resume) - 1;
+    const id = resume ?? `sdk-${n + 1}`;
+    const running: Spend = structuredClone(totals.get(id) ?? {});
+    for (const [model, usage] of Object.entries(spends[n] ?? {})) {
+      const total = (running[model] ??= {});
+      for (const [field, value] of Object.entries(usage) as Array<[keyof ClaudeCodeModelUsage, number]>) {
+        total[field] = (total[field] ?? 0) + value;
+      }
+    }
+    totals.set(id, running);
+    // Extra fields the SDK sends beside the counts, which are not stored.
+    const modelUsage = Object.fromEntries(Object.entries(running).map(([model, usage]) => [model, { ...usage, costUSD: 0.01, contextWindow: 1_000_000 }]));
+    const result: ClaudeCodeStreamMessage = {
+      type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: id, modelUsage,
+      ...results[n],
+    };
+    return (async function* () {
+      yield result;
+    })();
+  };
+  return { queryFn, resumes };
+};
+
+const nextTurn = (session: Session, n: number): void => {
+  const now = new Date().toISOString();
+  session.messages.push(
+    { id: `session-1:assistant:${n}`, role: 'assistant', content: 'ok', createdAt: now },
+    { id: `session-1:user:${n}`, role: 'user', content: `Turn ${n}`, createdAt: now },
+  );
+};
+
+test('a resumed turn reports what it spent, not the SDK session\'s running total', async () => {
+  const { queryFn, resumes } = createAccountingQuery([
+    { 'claude-opus-5': { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 1000, cacheCreationInputTokens: 50 } },
+    { 'claude-opus-5': { inputTokens: 200, outputTokens: 20, cacheReadInputTokens: 2000, cacheCreationInputTokens: 60 } },
+    {
+      'claude-opus-5': { inputTokens: 300, outputTokens: 30, cacheReadInputTokens: 3000, cacheCreationInputTokens: 70 },
+      'claude-haiku-4-5': { inputTokens: 40, outputTokens: 4 },
+    },
+    { 'claude-opus-5': { inputTokens: 5, outputTokens: 1 } },
+  ]);
+  const provider = createClaudeCodeProvider({ authToken: 'sk-ant-oat-test', queryFn });
+  const session = createSession();
+
+  // No sink on the first turn: its totals are still what the next turn
+  // starts from.
+  await provider.generate({ session } as ProviderRequest);
+  assert.deepEqual(session.metadata?.[SDK_SESSION_USAGE_METADATA_KEY], {
+    sdkSession: 'sdk-1',
+    byModel: { 'claude-opus-5': { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 1000, cacheCreationInputTokens: 50 } },
+  }, 'only the counts are stored, with the SDK session they belong to');
+
+  const turns: ProviderCallUsage[][] = [];
+  for (const n of [2, 3, 4]) {
+    nextTurn(session, n);
+    const reported: ProviderCallUsage[] = [];
+    await provider.generate({ session, onUsage: (usage) => reported.push(usage) } as ProviderRequest);
+    turns.push(reported);
+  }
+
+  assert.deepEqual(resumes, [undefined, 'sdk-1', 'sdk-1', 'sdk-1']);
+  assert.deepEqual(turns, [
+    [{ provider: 'claude-code', model: 'claude-opus-5', inputTokens: 200, outputTokens: 20, cacheReadTokens: 2000, cacheWriteTokens: 60 }],
+    [
+      { provider: 'claude-code', model: 'claude-opus-5', inputTokens: 300, outputTokens: 30, cacheReadTokens: 3000, cacheWriteTokens: 70 },
+      { provider: 'claude-code', model: 'claude-haiku-4-5', inputTokens: 40, outputTokens: 4 },
+    ],
+    // Haiku is still in the running total, with nothing added this turn.
+    [{ provider: 'claude-code', model: 'claude-opus-5', inputTokens: 5, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }],
+  ]);
+});
+
+test('a run out of turns and its wrap-up each report their own query', async () => {
+  // Two queries on one SDK session inside one Stratus turn: the wrap-up
+  // resumes the session, so its result carries the first query too.
+  const { queryFn, resumes } = createAccountingQuery(
+    [{ 'claude-opus-5': { inputTokens: 900, outputTokens: 90 } }, { 'claude-opus-5': { inputTokens: 30, outputTokens: 3 } }],
+    [{ subtype: 'error_max_turns', is_error: true }],
+  );
+  const provider = createClaudeCodeProvider({ authToken: 'sk-ant-oat-test', queryFn, maxTurns: 3 });
+  const reported: ProviderCallUsage[] = [];
+
+  const response = await provider.generate({ session: createSession(), onUsage: (usage) => reported.push(usage) } as ProviderRequest);
+
+  assert.equal(response.stoppedEarly, 'turn-limit');
+  assert.deepEqual(resumes, [undefined, 'sdk-1']);
+  assert.deepEqual(reported, [
+    { provider: 'claude-code', model: 'claude-opus-5', inputTokens: 900, outputTokens: 90 },
+    { provider: 'claude-code', model: 'claude-opus-5', inputTokens: 30, outputTokens: 3 },
+  ]);
+});
+
+test('totals that do not continue from the stored ones are the query\'s own', async () => {
+  // A transcript saved without totals, or a running total that was reset:
+  // the resumed query starts from nothing, so nothing is subtracted.
+  const cases: Array<{ stored: Record<string, Record<string, number>>; result: Spend; why: string }> = [
+    { stored: { 'claude-opus-5': { inputTokens: 5000 } }, result: { 'claude-opus-5': { inputTokens: 300, outputTokens: 7 } }, why: 'a count went down' },
+    {
+      stored: { 'claude-opus-5': { inputTokens: 100 }, 'claude-haiku-4-5': { inputTokens: 10 } },
+      result: { 'claude-opus-5': { inputTokens: 300, outputTokens: 7 } },
+      why: 'a stored model is gone',
+    },
+  ];
+  for (const { stored, result, why } of cases) {
+    const { queryFn } = createAccountingQuery([result]);
+    const provider = createClaudeCodeProvider({ authToken: 'sk-ant-oat-test', queryFn });
+    const session = createSession({
+      metadata: {
+        [SDK_SESSION_METADATA_KEY]: 'sdk-1',
+        [SDK_SESSION_USAGE_METADATA_KEY]: { sdkSession: 'sdk-1', byModel: stored },
+      },
+    });
+    const reported: ProviderCallUsage[] = [];
+    await provider.generate({ session, onUsage: (usage) => reported.push(usage) } as ProviderRequest);
+    assert.deepEqual(reported, [{ provider: 'claude-code', model: 'claude-opus-5', inputTokens: 300, outputTokens: 7 }], why);
+    assert.deepEqual(session.metadata?.[SDK_SESSION_USAGE_METADATA_KEY], { sdkSession: 'sdk-1', byModel: result }, why);
+  }
+});
+
+test('totals stored for another SDK session are not subtracted', async () => {
+  // The resume failed at startup and the turn replayed into a fresh SDK
+  // session: the stored totals belong to the old one.
+  const { queryFn, resumes } = createAccountingQuery(
+    [{}, { 'claude-opus-5': { inputTokens: 700, outputTokens: 30 } }],
+    [{ subtype: 'error_during_execution', is_error: true }],
+  );
+  const provider = createClaudeCodeProvider({ authToken: 'sk-ant-oat-test', queryFn });
+  const session = createSession({
+    metadata: {
+      [SDK_SESSION_METADATA_KEY]: 'sdk-gone',
+      [SDK_SESSION_USAGE_METADATA_KEY]: { sdkSession: 'sdk-gone', byModel: { 'claude-opus-5': { inputTokens: 10, outputTokens: 1 } } },
+    },
+  });
+  const reported: ProviderCallUsage[] = [];
+
+  await provider.generate({ session, onUsage: (usage) => reported.push(usage) } as ProviderRequest);
+
+  assert.deepEqual(resumes, ['sdk-gone', undefined]);
+  assert.deepEqual(reported, [{ provider: 'claude-code', model: 'claude-opus-5', inputTokens: 700, outputTokens: 30 }]);
+  assert.deepEqual(session.metadata?.[SDK_SESSION_USAGE_METADATA_KEY], {
+    sdkSession: 'sdk-2',
+    byModel: { 'claude-opus-5': { inputTokens: 700, outputTokens: 30 } },
+  });
+});
+
+test('a zeroed result leaves the stored totals in place', async () => {
+  // The SDK zeroes modelUsage on a crash-or-startup-error result. Storing
+  // that would make the next turn report the whole running total again.
+  const zeroed = { 'claude-opus-5': { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } };
+  const { queryFn, resumes } = createAccountingQuery(
+    [{ 'claude-opus-5': { inputTokens: 100 } }, {}, { 'claude-opus-5': { inputTokens: 300 } }],
+    [undefined, { modelUsage: zeroed }],
+  );
+  const provider = createClaudeCodeProvider({ authToken: 'sk-ant-oat-test', queryFn });
+  const session = createSession();
+  await provider.generate({ session } as ProviderRequest);
+  nextTurn(session, 2);
+  await provider.generate({ session } as ProviderRequest);
+  nextTurn(session, 3);
+  const reported: ProviderCallUsage[] = [];
+
+  await provider.generate({ session, onUsage: (usage) => reported.push(usage) } as ProviderRequest);
+
+  assert.deepEqual(resumes, [undefined, 'sdk-1', 'sdk-1']);
+  assert.deepEqual(reported, [{ provider: 'claude-code', model: 'claude-opus-5', inputTokens: 300 }]);
 });
 
 test('a bridged result shows its images as MCP images, and one already let go of as a note', async () => {
