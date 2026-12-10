@@ -172,6 +172,18 @@ test('snippets arrive as plain text, whatever decoration the vendor sent', () =>
   assert.equal(plainSnippet('  padded  '), 'padded');
 });
 
+test('an unclosed tag costs linear time, so a hostile snippet cannot stall a search', () => {
+  // Found by CodeQL (js/polynomial-redos). The name and attribute parts of
+  // the tag pattern could both take a run of `!`, so `<A` and a long run
+  // with no `>` took quadratic time, and `<a<a<a…` cubic: 600 characters
+  // took 140 ms and 3,000 would take seconds.
+  const started = performance.now();
+  assert.equal(plainSnippet(`<A${'!'.repeat(50_000)}`), `<A${'!'.repeat(50_000)}`);
+  assert.equal(plainSnippet('<a'.repeat(20_000)), '<a'.repeat(20_000));
+  assert.equal(plainSnippet('<a\t'.repeat(20_000)), Array(20_000).fill('<a').join(' '));
+  assert.ok(performance.now() - started < 1000, `took ${Math.round(performance.now() - started)} ms`);
+});
+
 test('a highlighted substring does not become two words, or a detached full stop', () => {
   // Vendors highlight the matched *substring*, so this is the shape a real
   // backend returns most often — and replacing the tag with a space invents
