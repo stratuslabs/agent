@@ -87,7 +87,8 @@ const startGateway = async (t: TestContext, fetchImpl: typeof fetch) => {
   return gateway;
 };
 
-const lastUser = (wire: Wire | undefined): string | undefined => wire?.filter((message) => message.role === 'user').at(-1)?.content;
+/** The newest user message on the wire, without the time a turn's message opens on. */
+const lastUser = (wire: Wire | undefined): string | undefined => wire?.filter((message) => message.role === 'user').at(-1)?.content?.replace(/^\(sent [^)\n]*\)\n/, '');
 
 test('messages sent during a tool step reach the running turn at its next call, and are answered by it', async (t) => {
   // Call 1 waits, then asks for a tool; call 2 answers.

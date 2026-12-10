@@ -174,9 +174,11 @@ const codexRunTurn = (): CodexRunTurn => (params) =>
     yield { type: 'thread.started', thread_id: CODEX_THREAD_ID };
     if (params.resumeThreadId) {
       // A resumed thread answers from the harness's own history: only the
-      // newest user message travels, and no tool runs again.
+      // newest user message travels, with the time it was sent, and no
+      // tool runs again.
       assert.equal(params.resumeThreadId, CODEX_THREAD_ID);
-      assert.equal(params.input, FOLLOW_UP);
+      assert.match(params.input, /^\(sent \w+day \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\n/);
+      assert.equal(params.input.replace(/^\(sent [^)\n]*\)\n/, ''), FOLLOW_UP);
       yield { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: RECALLED } };
       yield { type: 'turn.completed' };
       return;

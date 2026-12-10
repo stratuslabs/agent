@@ -225,7 +225,7 @@ test('a plugin\'s event wakes the trigger\'s agent through the daemon, on a daem
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.deepEqual(posts, [{ to: 'C-ENG', text: 'Handled the review on 490.' }]);
-    assert.match(prompts[0] ?? '', /^Codex reviewed your PR\. Handle it\.\n\nEvent from source "github":/);
+    assert.match(prompts[0] ?? '', /^\(sent \w+day \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\nCodex reviewed your PR\. Handle it\.\n\nEvent from source "github":/);
     assert.deepEqual(await events.ingest('github', review('poll-1')), { status: 'duplicate' });
 
     const summary = gateway.eventSummary().sources.github;

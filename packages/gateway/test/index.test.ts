@@ -34,6 +34,9 @@ import { SKILL_READ_TOOL_NAME, latestTurnReply } from '@stratusagent/core';
 import { createHomeMemoryStore, fleetDbIn, legacyMemoryFilePath } from '@stratusagent/state';
 import { withDefaultAgent } from './default-agent.ts';
 
+/** A turn's message as it was said, without the time it opens on on the wire. */
+const withoutSentAt = (text: string): string => text.replace(/^\(sent [^)\n]*\)\n/, '');
+
 /** A home with no agent at all; `newHome` adds the default `stratus` agent. */
 const bareHome = async (): Promise<string> => mkdtemp(path.join(os.tmpdir(), 'stratus-gw-'));
 const newHome = async (): Promise<string> => withDefaultAgent(await bareHome());
@@ -902,12 +905,14 @@ test('an agent that cannot currently answer still hears, and has it once it can'
     // Repaired, the next turn reads what was heard while it was down.
     processEnv.OPENAI_API_KEY = 'sk-test';
     await gateway.dispatch({ sessionId: 'quiet-1', agentId: 'ava', userMessage: 'Dylan: Ava, back?' });
-    assert.deepEqual(userContents.at(-1), [
+    assert.deepEqual(userContents.at(-1)?.map(withoutSentAt), [
       'Dylan: Ava, hello',
       '(overheard, not addressed to you)\n> Dylan: Bea, cover for her?',
       // Said to Ava after an overheard message, so marked.
       '(said to you)\nDylan: Ava, back?',
     ]);
+    // The turns' messages are dated; the one only heard is not.
+    assert.deepEqual(userContents.at(-1)?.map((text) => text.startsWith('(sent ')), [true, false, true]);
   } finally {
     await gateway.stop();
   }
@@ -4173,7 +4178,7 @@ test('a turn id names the turn that is actually running, not the one that queued
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
     const lastUser = [...body.messages].reverse().find((message) => message.role === 'user');
-    seen.push({ message: lastUser?.content ?? '', turnId: gateway?.activeTurnId('s-1') });
+    seen.push({ message: withoutSentAt(lastUser?.content ?? ''), turnId: gateway?.activeTurnId('s-1') });
     return openAiText('ok');
   }) as typeof fetch;
 
@@ -5485,7 +5490,7 @@ test('a different message that beats the sweep waits for the keyed turn it would
     processEnv: { OPENAI_API_KEY: 'sk-o' },
     fetch: (async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
-      return openAiText(`answer to ${body.messages.at(-1)?.content ?? ''}`);
+      return openAiText(`answer to ${withoutSentAt(body.messages.at(-1)?.content ?? '')}`);
     }) as typeof fetch,
   };
   const gateway = createGateway({ env, idleTimeoutMs: 0, stateDir, channels: [adapter], warn: () => {} });

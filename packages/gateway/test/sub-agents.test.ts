@@ -103,7 +103,8 @@ const readRequest = (init: RequestInit | undefined): SeenRequest => {
     : Array.isArray(content) ? content.map((part) => (part as { text?: string }).text ?? '').join('') : '';
   return {
     system: messages.filter((message) => message.role === 'system').map((message) => text(message.content)).join('\n'),
-    firstUser: text(messages.find((message) => message.role === 'user')?.content),
+    // Without the time a turn's message opens on: what was asked.
+    firstUser: text(messages.find((message) => message.role === 'user')?.content).replace(/^\(sent [^)\n]*\)\n/, ''),
     lastRole: messages.at(-1)?.role ?? '',
     tools: (body.tools ?? []).map((tool) => tool.function?.name ?? ''),
   };

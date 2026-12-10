@@ -7,6 +7,9 @@ import path from 'node:path';
 import { sessionTrustOf, workItemState } from '@stratusagent/core';
 import { createGateway } from '../src/index.ts';
 
+/** A turn's message as it was said, without the time it opens on on the wire. */
+const withoutSentAt = (text: string): string => text.replace(/^\(sent [^)\n]*\)\n/, '');
+
 // Messages that arrive while a session's turn is running are
 // answered by ONE next turn, not one turn each. No debounce: the batch is
 // whatever queued by the time the running turn ends.
@@ -32,7 +35,7 @@ const gatedProvider = () => {
   });
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
-    const last = body.messages.filter((message) => message.role === 'user').at(-1)?.content ?? '';
+    const last = withoutSentAt(body.messages.filter((message) => message.role === 'user').at(-1)?.content ?? '');
     prompts.push(last);
     if (prompts.length === 1) {
       started();
@@ -195,7 +198,7 @@ test('a batch leader cancelled while it waited is settled before the turn it han
   const running1 = started(1);
   const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: string }> };
-    prompts.push(body.messages.filter((message) => message.role === 'user').at(-1)?.content ?? '');
+    prompts.push(withoutSentAt(body.messages.filter((message) => message.role === 'user').at(-1)?.content ?? ''));
     const n = prompts.length - 1;
     starts[n]?.();
     if (n === 0) await gate0;

@@ -651,7 +651,8 @@ test('a signed delivery wakes the trigger\'s agent through the gateway: one turn
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.deepEqual(posts, [{ to: 'C-ENG', text: 'The card moved.' }], 'the pre-authorized report went out, headless');
-    assert.match(prompts[0] ?? '', /^A card moved\. Tell the team\.\n\nEvent from source "board":\n\{"id":"ce-1"/);
+    // The firing's message opens on the time it was sent, as every turn's does.
+    assert.match(prompts[0] ?? '', /^\(sent \w+day \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\nA card moved\. Tell the team\.\n\nEvent from source "board":\n\{"id":"ce-1"/);
 
     const repeat = await gateway.receiveEvent(request);
     assert.deepEqual(repeat.body, { status: 'duplicate' });
