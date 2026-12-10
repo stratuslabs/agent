@@ -79,7 +79,8 @@ export const slugify = (name: string): string =>
   name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'agent';
+    // The line above leaves at most one hyphen in a row.
+    .replace(/^-|-$/g, '') || 'agent';
 
 /**
  * The shape an id is *minted* in: lowercase alphanumerics and internal

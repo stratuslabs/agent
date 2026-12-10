@@ -94,7 +94,12 @@ const QUOTE_ELEMENT = 'q';
 export const plainSnippet = (value: string): string =>
   value
     .replace(
-      /<\/?([a-zA-Z][^\s/>]*)[^>]*>/g,
+      // Linear: attributes start only after a space or `/`, so the name and
+      // the attributes can't both take a character, and neither part
+      // crosses a `<`, so a failed match never rescans the next one. With
+      // both, an unclosed `<a<a<a…` took cubic time. The cost: a raw `<`
+      // inside an attribute value ends the tag. Snippets escape it.
+      /<\/?([a-zA-Z][^\s/<>]*)(?:[\s/][^<>]*)?>/g,
       (_tag, rawName: string) => {
         const name = rawName.toLowerCase();
         if (name === QUOTE_ELEMENT) return '"';

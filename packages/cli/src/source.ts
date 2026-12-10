@@ -63,7 +63,10 @@ export const redactedSourceUrl = (url: string): string => {
 export const cloneSource = async (url: string, destination: string): Promise<void> => {
   const display = redactedSourceUrl(url);
   await new Promise<void>((resolve, reject) => {
-    const child = spawn('git', ['clone', '--depth', '1', '--quiet', url, destination], {
+    // `--` so a URL can never be read as an option (`--upload-pack=…` runs
+    // a command). resolveSource only passes URLs with a scheme, but this is
+    // exported.
+    const child = spawn('git', ['clone', '--depth', '1', '--quiet', '--', url, destination], {
       stdio: ['ignore', 'ignore', 'pipe'],
     });
     let stderr = '';

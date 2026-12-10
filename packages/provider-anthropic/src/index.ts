@@ -692,8 +692,21 @@ const extractUsage = (
   };
 };
 
-/** A credential as a header carries it: without surrounding HTTP whitespace. */
-const trimHeaderValue = (value: string): string => value.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+const isHeaderWhitespace = (char: string | undefined): boolean =>
+  char === ' ' || char === '\t' || char === '\n' || char === '\r';
+
+/**
+ * A credential as a header carries it: without surrounding HTTP whitespace.
+ * A loop, because `/[\t\n\r ]+$/` restarts at every character of a run
+ * that isn't at the end, which is quadratic in the run's length.
+ */
+const trimHeaderValue = (value: string): string => {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isHeaderWhitespace(value[start])) start += 1;
+  while (end > start && isHeaderWhitespace(value[end - 1])) end -= 1;
+  return value.slice(start, end);
+};
 
 /**
  * Model provider backed by Anthropic's Claude API via the official SDK.

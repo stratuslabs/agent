@@ -233,7 +233,10 @@ const readBearer = (header: string | undefined): string | undefined => {
   if (!header) {
     return undefined;
   }
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  // `\S` starts the token, so the whitespace run can end in one place only.
+  // With `(.+)`, both parts could take spaces and a failing match was
+  // quadratic in their number.
+  const match = /^Bearer\s+(\S.*)$/i.exec(header.trim());
   return match?.[1]?.trim();
 };
 

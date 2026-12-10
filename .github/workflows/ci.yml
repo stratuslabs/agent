@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only by default. A job that needs more says so in its own block.
+permissions:
+  contents: read
+
 jobs:
   test:
     # The two floors every manifest's engines field admits (22.16 and 24.0),
