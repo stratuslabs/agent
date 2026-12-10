@@ -174,6 +174,26 @@ test('the version the CLI reports is the version it was published as', async () 
   );
 });
 
+test('CHANGELOG.md has user-facing notes for the version being released', async () => {
+  // The release workflow publishes this version's CHANGELOG.md section as
+  // the GitHub Release (scripts/github-release.sh). A release PR bumps the
+  // version, so this fails until it also writes the notes. They are for
+  // people running Stratus, so they name no internal card keys or PR numbers.
+  const changelog = await readFile(new URL('../../../CHANGELOG.md', import.meta.url), 'utf8');
+  const lines = changelog.split('\n');
+  const heading = `## ${CLI_VERSION}`;
+  const start = lines.findIndex((line) => line === heading || line.startsWith(`${heading} `));
+  assert.notEqual(start, -1, `CHANGELOG.md has no "${heading}" section`);
+  const end = lines.findIndex((line, index) => index > start && line.startsWith('## '));
+  const section = lines.slice(start + 1, end === -1 ? undefined : end).join('\n');
+  assert.match(section, /\S/, `CHANGELOG.md's "${heading}" section is empty`);
+  assert.doesNotMatch(
+    changelog,
+    /\b(?:AGT|AGE|AB|GUI|HQ|INF|SCA|SER|STL|STE|UP|WAV)-\d+\b|(?:^|[\s(])#\d+\b/m,
+    'CHANGELOG.md names a card key or PR number',
+  );
+});
+
 test('the CLI refuses Node versions below the floor its manifests declare', () => {
   // The failure this replaces is an ERR_UNKNOWN_BUILTIN_MODULE for
   // node:sqlite, thrown from a lazy import well after install, naming
