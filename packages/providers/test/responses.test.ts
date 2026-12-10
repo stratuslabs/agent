@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   ContextOverflowError,
   renderToolResultContent,
+  sentAtMark,
   type ImageAttachment,
   type ProviderCallUsage,
   type ProviderDelta,
@@ -12,7 +13,13 @@ import {
 } from '@stratusagent/core';
 import { ResponsesApiError, createOpenAIResponsesProvider } from '../src/index.ts';
 
-const now = new Date().toISOString();
+// Every fixture message was sent in this one minute, so the time the
+// newest message carries (`sentAtMark`) can be written into what a test
+// expects.
+const SENT = '2026-12-10T10:15:00.000Z';
+const MARK = sentAtMark(SENT);
+
+const now = SENT;
 
 const requestWith = (messages: ProviderRequest['session']['messages']): ProviderRequest => ({
   session: {
@@ -149,7 +156,7 @@ test('the Responses transport streams text and sends the whole history stateless
   assert.equal(body.stream, true);
   assert.equal(body.store, false);
   assert.match(String(body.instructions), /You are terse\./);
-  assert.deepEqual(body.input, [{ role: 'user', content: 'Say hello' }]);
+  assert.deepEqual(body.input, [{ role: 'user', content: `${MARK}\nSay hello` }]);
   assert.equal('tools' in body, false);
   assert.equal('tool_choice' in body, false);
 
@@ -270,7 +277,7 @@ test('the transcript reaches the wire as Responses items, tool images inside the
     {
       role: 'user',
       content: [
-        { type: 'input_text', text: 'Look at this' },
+        { type: 'input_text', text: `${MARK}\nLook at this` },
         { type: 'input_image', image_url: 'data:image/png;base64,aGk=', detail: 'auto' },
       ],
     },
@@ -284,7 +291,7 @@ test('the transcript reaches the wire as Responses items, tool images inside the
         { type: 'input_image', image_url: 'data:image/png;base64,Ymk=', detail: 'auto' },
       ],
     },
-    { role: 'user', content: 'Thanks' },
+    { role: 'user', content: `${MARK}\nThanks` },
   ]);
 });
 

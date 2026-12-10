@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ContextOverflowError, OVERHEARD_IMAGES_NOTE, REPLY_OPTIONAL_NOTE, UNADDRESSED_TURN_NOTE, UNTRUSTED_TOOL_RESULT_NOTE, renderSystemPromptParts, type ImageAttachment, type MemoryEntry, type ProviderCallUsage, type ProviderRequest, type Session, type ToolResult } from '@stratusagent/core';
+import { ContextOverflowError, OVERHEARD_IMAGES_NOTE, REPLY_OPTIONAL_NOTE, UNADDRESSED_TURN_NOTE, UNTRUSTED_TOOL_RESULT_NOTE, renderSystemPromptParts, sentAtMark, type ImageAttachment, type MemoryEntry, type ProviderCallUsage, type ProviderRequest, type Session, type ToolResult } from '@stratusagent/core';
 import {
   createAnthropicProvider,
   DEFAULT_ANTHROPIC_MODEL,
@@ -8,6 +8,12 @@ import {
   redactAnthropicRawTurns,
   sanitizeAnthropicToolName,
 } from '../src/index.ts';
+
+// Every fixture message was sent in this one minute, so the time the
+// newest message carries (`sentAtMark`) can be written into what a test
+// expects.
+const SENT = '2026-12-10T10:15:00.000Z';
+const MARK = sentAtMark(SENT);
 
 interface RecordedRequest {
   url: string;
@@ -72,11 +78,11 @@ const createSession = (overrides: Partial<Session> = {}): Session => ({
       id: 'session-1:user:1',
       role: 'user',
       content: 'Hello there',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
   ],
-  createdAt: new Date().toISOString(),
-  updatedAt: new Date().toISOString(),
+  createdAt: SENT,
+  updatedAt: SENT,
   ...overrides,
 });
 
@@ -117,7 +123,7 @@ test('generate sends the persona in the system block and memory at the tail', as
   // message rather than inside the cached head.
   assert.doesNotMatch(body.system[0].text, /The user prefers short answers\./);
   assert.deepEqual(body.messages, [
-    { role: 'user', content: [{ type: 'text', text: 'Hello there' }] },
+    { role: 'user', content: [{ type: 'text', text: `${MARK}\nHello there` }] },
     { role: 'system', content: 'Things you remember from previous conversations (your own long-term memory):\n- (2026-10-22 13:33Z) The user prefers short answers.' },
   ]);
   // SDK 1.x sends an API key as a bearer token, the header the API documents
@@ -148,14 +154,14 @@ test('the default model keeps the replayed history unedited: memory in the syste
   const { fetchImpl, requests } = createMockFetch([apiMessage([{ type: 'text', text: 'Hi!' }])]);
   const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
   const memory: MemoryEntry[] = [
-    { id: 'ava:memory:1', agentId: 'ava', content: 'The user prefers short answers.', createdAt: new Date().toISOString(), trust: 'agent' },
+    { id: 'ava:memory:1', agentId: 'ava', content: 'The user prefers short answers.', createdAt: SENT, trust: 'agent' },
   ];
   await provider.generate({ session: createSession(), memory });
 
   const { body, headers } = requests[0]!;
   assert.equal(body.model, 'claude-opus-5-5');
   assert.match(body.system[0].text, /The user prefers short answers\./);
-  assert.deepEqual(body.messages, [{ role: 'user', content: [{ type: 'text', text: 'Hello there' }] }]);
+  assert.deepEqual(body.messages, [{ role: 'user', content: [{ type: 'text', text: `${MARK}\nHello there` }] }]);
   assert.deepEqual(body.thinking, { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } });
   assert.match(headers['anthropic-beta'] ?? '', /thinking-binding-controls-2026-08-01/);
 });
@@ -273,7 +279,7 @@ test('history replay merges runner messages into API turns and keeps thinking bl
       id: 'session-1:assistant:2',
       role: 'assistant',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolCalls: [call.call],
     },
     {
@@ -281,7 +287,7 @@ test('history replay merges runner messages into API turns and keeps thinking bl
       role: 'tool',
       name: 'demo.echo',
       content: '{}',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolResult: {
         callId: 'toolu_1',
         toolName: 'demo.echo',
@@ -314,7 +320,7 @@ test('a message overheard between turns reaches the API framed, in one user turn
     apiMessage([{ type: 'text', text: 'Both of you, then.' }]),
   ]);
   const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
-  const now = new Date().toISOString();
+  const now = SENT;
   const session = createSession({
     messages: [
       { id: 's:u:1', role: 'user', content: 'Dylan: Ava, hello', createdAt: now },
@@ -336,13 +342,13 @@ test('a message overheard between turns reaches the API framed, in one user turn
   assert.deepEqual(wire[2], {
     role: 'user',
     content: [
-      { type: 'text', text: '(overheard, not addressed to you)\n> Dylan: Bea, what do you think?' },
+      { type: 'text', text: `${MARK}\n(overheard, not addressed to you)\n> Dylan: Bea, what do you think?` },
       // Marked as said to the agent, or the frame in the block before it
       // reads as covering the whole turn (in 10 replays without
       // the mark claude-haiku-4-5 answered a tagged question 0 times, saying
       // things like "I'm not being addressed here, so I'll stay quiet";
       // with it, 10 of 10).
-      { type: 'text', text: '(said to you)\nDylan: Ava, and you?' },
+      { type: 'text', text: `${MARK}\n(said to you)\nDylan: Ava, and you?` },
     ],
   });
 });
@@ -350,7 +356,7 @@ test('a message overheard between turns reaches the API framed, in one user turn
 test('a message said to the agent after a silent turn on an overheard one is marked too, the two merge on the wire', async () => {
   const { fetchImpl, requests } = createMockFetch([apiMessage([{ type: 'text', text: '4' }])]);
   const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
-  const now = new Date().toISOString();
+  const now = SENT;
   const session = createSession({
     messages: [
       { id: 's:u:1', role: 'user', content: 'Kai: deploying now', createdAt: now, overheard: true },
@@ -365,8 +371,8 @@ test('a message said to the agent after a silent turn on an overheard one is mar
   assert.deepEqual(requests[0]!.body.messages, [{
     role: 'user',
     content: [
-      { type: 'text', text: '(overheard, not addressed to you)\n> Kai: deploying now' },
-      { type: 'text', text: '(said to you)\nDylan: Ava, what is 2+2?' },
+      { type: 'text', text: `${MARK}\n(overheard, not addressed to you)\n> Kai: deploying now` },
+      { type: 'text', text: `${MARK}\n(said to you)\nDylan: Ava, what is 2+2?` },
     ],
   }]);
 });
@@ -374,7 +380,7 @@ test('a message said to the agent after a silent turn on an overheard one is mar
 test('a turn nobody asked for reaches the API with the note after its newest message only', async () => {
   const { fetchImpl, requests } = createMockFetch([apiMessage([])]);
   const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
-  const now = new Date().toISOString();
+  const now = SENT;
   const session = createSession({
     messages: [
       { id: 's:u:1', role: 'user', content: 'Dylan: Ava, hello', createdAt: now },
@@ -392,8 +398,8 @@ test('a turn nobody asked for reaches the API with the note after its newest mes
   assert.deepEqual(wire[2], {
     role: 'user',
     content: [
-      { type: 'text', text: '(overheard, not addressed to you)\n> Dylan: Bea, what do you think?' },
-      { type: 'text', text: `(overheard, not addressed to you)\n> Bea: ship it\n\n${UNADDRESSED_TURN_NOTE}` },
+      { type: 'text', text: `${MARK}\n(overheard, not addressed to you)\n> Dylan: Bea, what do you think?` },
+      { type: 'text', text: `${MARK}\n(overheard, not addressed to you)\n> Bea: ship it\n\n${UNADDRESSED_TURN_NOTE}` },
     ],
   });
   // And an empty answer is an answer: no text parts, no error.
@@ -411,7 +417,7 @@ test('a turn nobody asked for reaches the API with the note after its newest mes
 test('a reply-optional turn is said to the agent, told it may need nothing back, and may answer with nothing', async () => {
   const { fetchImpl, requests } = createMockFetch([apiMessage([])]);
   const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
-  const now = new Date().toISOString();
+  const now = SENT;
   const session = createSession({
     messages: [
       { id: 's:u:1', role: 'user', content: 'Blair: report, all green', createdAt: now, replyOptional: true },
@@ -422,7 +428,7 @@ test('a reply-optional turn is said to the agent, told it may need nothing back,
 
   assert.deepEqual(requests[0]!.body.messages[0], {
     role: 'user',
-    content: [{ type: 'text', text: `Blair: report, all green\n\n${REPLY_OPTIONAL_NOTE}` }],
+    content: [{ type: 'text', text: `${MARK}\nBlair: report, all green\n\n${REPLY_OPTIONAL_NOTE}` }],
   });
   assert.deepEqual(response.parts, []);
   // An addressed turn still may not.
@@ -502,7 +508,7 @@ test('a reply cut off at the output cap is refused, not delivered as the answer'
     id: 'session-1:user:2',
     role: 'user',
     content: 'Dylan: Bea, thoughts?',
-    createdAt: new Date().toISOString(),
+    createdAt: SENT,
     overheard: true,
   });
   const truncatedUnasked = createAnthropicProvider({
@@ -562,7 +568,7 @@ test('failed tool results replay as is_error tool_result blocks', async () => {
       id: 'session-1:assistant:2',
       role: 'assistant',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolCalls: [{ id: 'toolu_9', toolName: 'demo.echo', input: {} }],
     },
     {
@@ -570,7 +576,7 @@ test('failed tool results replay as is_error tool_result blocks', async () => {
       role: 'tool',
       name: 'demo.echo',
       content: '{}',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolResult: {
         callId: 'toolu_9',
         toolName: 'demo.echo',
@@ -618,7 +624,7 @@ test('an external tool result reaches the API marked untrusted, and every other 
       id: 'session-1:assistant:2',
       role: 'assistant',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolCalls: results.map((result) => ({ id: result.callId, toolName: result.toolName, input: {} })),
     },
     ...results.map((result) => ({
@@ -626,7 +632,7 @@ test('an external tool result reaches the API marked untrusted, and every other 
       role: 'tool' as const,
       name: result.toolName,
       content: JSON.stringify(result),
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolResult: result,
     })),
   );
@@ -709,13 +715,13 @@ test('a response with text and multiple tool calls replays as one atomic turn', 
       id: 'session-1:assistant:2',
       role: 'assistant',
       content: 'Running both tools.',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
     {
       id: 'session-1:assistant:3',
       role: 'assistant',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolCalls: [calls[0]!.call],
     },
     {
@@ -723,14 +729,14 @@ test('a response with text and multiple tool calls replays as one atomic turn', 
       role: 'tool',
       name: 'demo.echo',
       content: '{}',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolResult: { callId: 'toolu_a', toolName: 'demo.echo', ok: true, output: { echoed: 'one' } },
     },
     {
       id: 'session-1:assistant:5',
       role: 'assistant',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolCalls: [calls[1]!.call],
     },
     {
@@ -738,7 +744,7 @@ test('a response with text and multiple tool calls replays as one atomic turn', 
       role: 'tool',
       name: 'demo.echo',
       content: '{}',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolResult: { callId: 'toolu_b', toolName: 'demo.echo', ok: true, output: { echoed: 'two' } },
     },
   );
@@ -781,13 +787,13 @@ test('raw turns persist with the session across provider instances and serializa
       id: 'session-1:assistant:2',
       role: 'assistant',
       content: 'Running both tools.',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
     {
       id: 'session-1:assistant:3',
       role: 'assistant',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolCalls: [calls[0]!.call],
     },
     {
@@ -795,14 +801,14 @@ test('raw turns persist with the session across provider instances and serializa
       role: 'tool',
       name: 'demo.echo',
       content: '{}',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolResult: { callId: 'toolu_a', toolName: 'demo.echo', ok: true, output: { echoed: 'one' } },
     },
     {
       id: 'session-1:assistant:5',
       role: 'assistant',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolCalls: [calls[1]!.call],
     },
     {
@@ -810,7 +816,7 @@ test('raw turns persist with the session across provider instances and serializa
       role: 'tool',
       name: 'demo.echo',
       content: '{}',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolResult: { callId: 'toolu_b', toolName: 'demo.echo', ok: true, output: { echoed: 'two' } },
     },
   );
@@ -900,9 +906,9 @@ test('streaming forwards tool-input fragments as tool-call deltas', async () => 
     id: 's-frag',
     agent: { id: 'a', name: 'A' },
     status: 'running',
-    messages: [{ id: 'u1', role: 'user', content: 'go', createdAt: new Date().toISOString() }],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    messages: [{ id: 'u1', role: 'user', content: 'go', createdAt: SENT }],
+    createdAt: SENT,
+    updatedAt: SENT,
   };
 
   const deltas: Array<{ type: string; toolName?: string; inputFragment?: string }> = [];
@@ -958,9 +964,9 @@ test('streaming forwards thinking progress without exposing the reasoning', asyn
     id: 's-think',
     agent: { id: 'a', name: 'A' },
     status: 'running',
-    messages: [{ id: 'u1', role: 'user', content: 'go', createdAt: new Date().toISOString() }],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    messages: [{ id: 'u1', role: 'user', content: 'go', createdAt: SENT }],
+    createdAt: SENT,
+    updatedAt: SENT,
   };
 
   const deltas: Array<Record<string, unknown>> = [];
@@ -1110,7 +1116,7 @@ test('a memory write leaves the cached head byte-identical', async () => {
     id: `ava:memory:${content.length}`,
     agentId: 'ava',
     content,
-    createdAt: new Date().toISOString(),
+    createdAt: SENT,
   });
 
   await provider.generate({ session: createSession(), memory: [entry('First fact.')] });
@@ -1223,7 +1229,7 @@ test('a model that rejects a system message falls back, and does not pay for it 
 
   const provider = createAnthropicProvider({ model: TAIL_MEMORY_MODEL, apiKey: 'test-key', fetch: fetchImpl, maxTokens: 64 });
   const memory: MemoryEntry[] = [
-    { id: 'm1', agentId: 'ava', content: 'Remembered.', createdAt: new Date().toISOString() },
+    { id: 'm1', agentId: 'ava', content: 'Remembered.', createdAt: SENT },
   ];
 
   const first = await provider.generate({ session: createSession(), memory });
@@ -1249,7 +1255,7 @@ test('an unrelated 400 is not swallowed by the system-message fallback', async (
   await assert.rejects(
     provider.generate({
       session: createSession(),
-      memory: [{ id: 'm1', agentId: 'ava', content: 'x', createdAt: new Date().toISOString() }],
+      memory: [{ id: 'm1', agentId: 'ava', content: 'x', createdAt: SENT }],
     }),
     /max_tokens/,
   );
@@ -1333,7 +1339,7 @@ test('a retry does not carry the previous attempt\'s tool breakpoint', async () 
   await provider.generate({
     session: createSession({ agent: { id: 'bare', name: 'Bare' } }),
     tools: [{ name: 'a.one', description: 'One.', parameters: { type: 'object', properties: {} } }],
-    memory: [{ id: 'm1', agentId: 'bare', content: 'Remembered.', createdAt: new Date().toISOString() }],
+    memory: [{ id: 'm1', agentId: 'bare', content: 'Remembered.', createdAt: SENT }],
   } as ProviderRequest);
 
   // The retry moved memory into a system block, so the breakpoint belongs
@@ -1486,17 +1492,17 @@ test('a user message with images sends them as image blocks ahead of its text', 
         id: 'session-1:user:1',
         role: 'user',
         content: 'what is this?',
-        createdAt: new Date().toISOString(),
+        createdAt: SENT,
         images: [{ mediaType: 'image/png', data: 'iVBORw0KGgo=', name: 'shot.png' }],
       },
-      { id: 'session-1:assistant:2', role: 'assistant', content: 'A stack trace.', createdAt: new Date().toISOString() },
-      // An image with nothing typed is a turn with no text block at all —
-      // the API refuses an empty one.
+      { id: 'session-1:assistant:2', role: 'assistant', content: 'A stack trace.', createdAt: SENT },
+      // An image with nothing typed has no text of its own, and the API
+      // refuses an empty text block: the one it gets is its time.
       {
         id: 'session-1:user:3',
         role: 'user',
         content: '',
-        createdAt: new Date().toISOString(),
+        createdAt: SENT,
         images: [{ mediaType: 'image/jpeg', data: '/9j/4AAQ' }],
       },
     ],
@@ -1509,13 +1515,16 @@ test('a user message with images sends them as image blocks ahead of its text', 
       role: 'user',
       content: [
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
-        { type: 'text', text: 'what is this?' },
+        { type: 'text', text: `${MARK}\nwhat is this?` },
       ],
     },
     { role: 'assistant', content: [{ type: 'text', text: 'A stack trace.' }] },
     {
       role: 'user',
-      content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' } }],
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' } },
+        { type: 'text', text: MARK },
+      ],
     },
   ]);
 });
@@ -1528,7 +1537,7 @@ test('an overheard message sends its framed text first, then its images, labeled
       id: 'session-1:user:1',
       role: 'user',
       content: 'Dylan: look at this',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       overheard: true,
       images: [{ mediaType: 'image/png', data: 'iVBORw0KGgo=', name: 'shot.png' }],
     }],
@@ -1541,7 +1550,7 @@ test('an overheard message sends its framed text first, then its images, labeled
   assert.deepEqual(requests[0]!.body.messages, [{
     role: 'user',
     content: [
-      { type: 'text', text: '(overheard, not addressed to you)\n> Dylan: look at this\n\n' + UNADDRESSED_TURN_NOTE },
+      { type: 'text', text: `${MARK}\n(overheard, not addressed to you)\n> Dylan: look at this\n\n${UNADDRESSED_TURN_NOTE}` },
       { type: 'text', text: OVERHEARD_IMAGES_NOTE },
       { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
     ],
@@ -1556,7 +1565,7 @@ test('images past the replay budget are replaced by a note, newest kept', async 
   ]);
   // Each image is 6 decoded bytes; the budget holds two of the three.
   const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, imageReplayBudget: { bytes: 12 } });
-  const stamp = new Date().toISOString();
+  const stamp = SENT;
   const session = createSession({
     messages: [
       { id: 'u1', role: 'user', content: 'first', createdAt: stamp, images: [{ mediaType: 'image/png', data: 'AAAAAAAA', name: 'one.png' }] },
@@ -1575,21 +1584,21 @@ test('images past the replay budget are replaced by a note, newest kept', async 
       role: 'user',
       content: [
         { type: 'text', text: '[An image attached here (one.png) is no longer sent: this conversation\'s images have passed what one request can carry, and only the most recent are kept.]' },
-        { type: 'text', text: 'first' },
+        { type: 'text', text: `${MARK}\nfirst` },
       ],
     },
     {
       role: 'user',
       content: [
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'BBBBBBBB' } },
-        { type: 'text', text: 'second' },
+        { type: 'text', text: `${MARK}\nsecond` },
       ],
     },
     {
       role: 'user',
       content: [
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'CCCCCCCC' } },
-        { type: 'text', text: 'third' },
+        { type: 'text', text: `${MARK}\nthird` },
       ],
     },
   ]);
@@ -1617,7 +1626,7 @@ test('an image the API cannot process is dropped from the session and the turn r
   const bad = { mediaType: 'image/png' as const, data: 'BADBADBA', name: 'bad.png' };
   const good = { mediaType: 'image/png' as const, data: 'GOODGOOD', name: 'good.png' };
   const session = createSession({
-    messages: [{ id: 'u1', role: 'user', content: 'both of these', createdAt: new Date().toISOString(), images: [bad, good] }],
+    messages: [{ id: 'u1', role: 'user', content: 'both of these', createdAt: SENT, images: [bad, good] }],
   });
 
   const response = await provider.generate({ session });
@@ -1629,7 +1638,7 @@ test('an image the API cannot process is dropped from the session and the turn r
   assert.deepEqual(bodies[1]!.messages[0].content, [
     { type: 'text', text: '[An image attached here (bad.png) is no longer sent: this conversation\'s images have passed what one request can carry, and only the most recent are kept.]' },
     { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'GOODGOOD' } },
-    { type: 'text', text: 'both of these' },
+    { type: 'text', text: `${MARK}\nboth of these` },
   ]);
   // Emptied on the session's own object, so the next turn never sends it.
   assert.deepEqual(session.messages[0]!.images, [{ mediaType: 'image/png', data: '', omitted: true, name: 'bad.png' }, good]);
@@ -1653,7 +1662,7 @@ test('the oldest replayed images give way when the whole request body would not 
   const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, requestBodyMaxBytes: cap });
   const older: ImageAttachment = { mediaType: 'image/png', data: 'A'.repeat(2400), name: 'older.png' };
   const newer: ImageAttachment = { mediaType: 'image/png', data: 'B'.repeat(2400), name: 'newer.png' };
-  const stamp = new Date().toISOString();
+  const stamp = SENT;
   const session = createSession({
     messages: [
       { id: 'u1', role: 'user', content: 'first', createdAt: stamp, images: [older] },
@@ -1669,11 +1678,11 @@ test('the oldest replayed images give way when the whole request body would not 
   const users = bodies[0]!.messages.filter((message: { role: string }) => message.role === 'user');
   assert.deepEqual(users[0].content, [
     { type: 'text', text: '[An image attached here (older.png) is no longer sent: this conversation\'s images have passed what one request can carry, and only the most recent are kept.]' },
-    { type: 'text', text: 'first' },
+    { type: 'text', text: `${MARK}\nfirst` },
   ]);
   assert.deepEqual(users[1].content, [
     { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'B'.repeat(2400) } },
-    { type: 'text', text: 'second' },
+    { type: 'text', text: `${MARK}\nsecond` },
   ]);
   // Only the request gave way; the session still holds both, within its
   // own window, and the next turn measures for itself.
@@ -1694,7 +1703,7 @@ test('an image is only swapped for a note when the note is smaller', async () =>
   // stand in for it. First, learn how large the body is with it in.
   const tiny: ImageAttachment = { mediaType: 'image/png', data: 'AAAA', name: 'a-file-with-a-long-name.png' };
   const session = createSession({
-    messages: [{ id: 'u1', role: 'user', content: 'tiny', createdAt: new Date().toISOString(), images: [tiny] }],
+    messages: [{ id: 'u1', role: 'user', content: 'tiny', createdAt: SENT, images: [tiny] }],
   });
   await createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl }).generate({ session });
   const withImage = JSON.stringify(bodies[0]).length;
@@ -1705,7 +1714,7 @@ test('an image is only swapped for a note when the note is smaller', async () =>
   await provider.generate({ session });
   assert.deepEqual(bodies[1]!.messages[0].content, [
     { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
-    { type: 'text', text: 'tiny' },
+    { type: 'text', text: `${MARK}\ntiny` },
   ]);
 });
 
@@ -1718,7 +1727,7 @@ test('an image a tool returned rides inside its tool_result, after the text', as
       id: 'session-1:assistant:2',
       role: 'assistant',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolCalls: [{ id: 'toolu_shot', toolName: 'browser.screenshot', input: {} }],
     },
     {
@@ -1726,7 +1735,7 @@ test('an image a tool returned rides inside its tool_result, after the text', as
       role: 'tool',
       name: 'browser.screenshot',
       content: '{}',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       toolResult: { callId: 'toolu_shot', toolName: 'browser.screenshot', ok: true, output: { file: 'a.png' }, trust: 'agent' },
       images: [{ mediaType: 'image/png', data: 'iVBORw0KGgo=', name: 'a.png' }],
     },
@@ -1767,9 +1776,9 @@ test('a tool image the API cannot process is dropped from inside its tool_result
     const bad = { mediaType: 'image/png' as const, data: 'BADBADBA', name: 'shot.png' };
     const session = createSession();
     session.messages.push(
-      { id: 'a', role: 'assistant', content: '', createdAt: new Date().toISOString(), toolCalls: [{ id: 'toolu_s', toolName: 'browser.screenshot', input: {} }] },
+      { id: 'a', role: 'assistant', content: '', createdAt: SENT, toolCalls: [{ id: 'toolu_s', toolName: 'browser.screenshot', input: {} }] },
       {
-        id: 't', role: 'tool', name: 'browser.screenshot', content: '{}', createdAt: new Date().toISOString(),
+        id: 't', role: 'tool', name: 'browser.screenshot', content: '{}', createdAt: SENT,
         toolResult: { callId: 'toolu_s', toolName: 'browser.screenshot', ok: true, output: {}, trust: 'agent' },
         images: [bad],
       },
@@ -1985,4 +1994,26 @@ test('Bedrock and Vertex names of the prefix-bound models get the drop-mismatche
   const { fetchImpl, requests } = createMockFetch([apiMessage([{ type: 'text', text: 'ok' }])]);
   await createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, model: 'global.anthropic.claude-opus-5' }).generate({ session: createSession() });
   assert.equal(requests[0]!.body.thinking, undefined);
+});
+
+test('the newest message carries the time it was sent, so the cached system block is the same at any hour', async () => {
+  const { fetchImpl, requests } = createMockFetch([
+    apiMessage([{ type: 'text', text: 'Morning.' }]),
+    apiMessage([{ type: 'text', text: 'Evening.' }]),
+  ]);
+  const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
+
+  await provider.generate({ session: createSession() });
+  await provider.generate({
+    session: createSession({ messages: [{ id: 'session-1:user:1', role: 'user', content: 'Hello there', createdAt: '2026-12-11T22:40:00.000Z' }] }),
+  });
+
+  const [morning, evening] = requests.map((request) => request.body);
+  // Byte for byte, tools and breakpoint included: the clock never reaches
+  // the prefix the cache is keyed on.
+  assert.deepEqual(evening!.system, morning!.system);
+  assert.deepEqual(evening!.tools, morning!.tools);
+  assert.doesNotMatch(JSON.stringify(morning!.system), /2026-12-1[01]/);
+  assert.equal(morning!.messages[0].content[0].text, `${MARK}\nHello there`);
+  assert.equal(evening!.messages[0].content[0].text, '(sent Friday 2026-12-11 22:40 UTC)\nHello there');
 });

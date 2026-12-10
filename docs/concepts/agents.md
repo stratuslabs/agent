@@ -265,6 +265,16 @@ that ordinary Markdown is converted for it
 carrying the agent, never from a message, and a channel that sets none adds
 nothing.
 
+Every message a turn runs on opens with the time it was sent, such as
+`(sent Thursday 2026-12-10 10:15 UTC)`, so the agent knows the date and time
+without running `date`, and how long ago the earlier turns of a
+conversation were. The time is on the message, not in the system prompt,
+which stays the same from turn to turn so the provider can keep caching
+it, and a message keeps it as history, so the conversation the model has
+already read never changes under it. Lines the agent only overheard, and
+the thread history a conversation opens with, carry no time: the runtime
+knows when it read them, not when they were written.
+
 Whether agents follow these rules is a model's behavior, not something a
 unit test can settle; `pnpm eval:defaults` runs a small set of scenarios
 against the configured model

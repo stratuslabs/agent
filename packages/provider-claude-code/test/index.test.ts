@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { DEFAULT_MAX_TURNS, OVERHEARD_IMAGES_NOTE, UNADDRESSED_TURN_NOTE, promptWasDelivered, TURN_LIMIT_NOTE, CONTINUE_NOTE, UNTRUSTED_TOOL_RESULT_NOTE } from '@stratusagent/core';
+import { DEFAULT_MAX_TURNS, OVERHEARD_IMAGES_NOTE, UNADDRESSED_TURN_NOTE, promptWasDelivered, TURN_LIMIT_NOTE, CONTINUE_NOTE, UNTRUSTED_TOOL_RESULT_NOTE, sentAtMark } from '@stratusagent/core';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
@@ -26,6 +26,12 @@ import {
   type ClaudeCodeStreamMessage,
 } from '../src/index.ts';
 
+// Every fixture message was sent in this one minute, so the time the
+// newest message carries (`sentAtMark`) can be written into what a test
+// expects.
+const SENT = '2026-12-10T10:15:00.000Z';
+const MARK = sentAtMark(SENT);
+
 const createSession = (overrides: Partial<Session> = {}): Session => ({
   id: 'session-1',
   agent: { id: 'ava', name: 'Ava', instructions: 'Be warm and concise.' },
@@ -35,11 +41,11 @@ const createSession = (overrides: Partial<Session> = {}): Session => ({
       id: 'session-1:user:1',
       role: 'user',
       content: 'Hello there',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
   ],
-  createdAt: new Date().toISOString(),
-  updatedAt: new Date().toISOString(),
+  createdAt: SENT,
+  updatedAt: SENT,
   ...overrides,
 });
 
@@ -69,7 +75,7 @@ test('generate runs a turn through the Agent SDK and returns the result text', a
       id: 'ava:memory:1',
       agentId: 'ava',
       content: 'The user prefers short answers.',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
   ];
 
@@ -77,7 +83,7 @@ test('generate runs a turn through the Agent SDK and returns the result text', a
   assert.deepEqual(response.parts, [{ type: 'text', text: 'Hi! Lovely to meet you.' }]);
 
   const call = calls[0]!;
-  assert.equal(call.prompt, 'Hello there');
+  assert.equal(call.prompt, `${MARK}\nHello there`);
   const options = call.options as {
     model?: string;
     systemPrompt?: { type?: string; prompt?: string; snapshot?: boolean };
@@ -157,7 +163,7 @@ test('an image on the newest message reaches Claude Code as an image, not a note
       id: 'session-1:user:1',
       role: 'user',
       content: 'can you read the list off this image?',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       images: [{ mediaType: 'image/jpeg', data: '/9j/4AAQ', name: 'IMG_3612.jpg' }],
     }],
   });
@@ -179,7 +185,7 @@ test('an image on the newest message reaches Claude Code as an image, not a note
     message: {
       role: 'user',
       content: [
-        { type: 'text', text: 'can you read the list off this image?' },
+        { type: 'text', text: `${MARK}\ncan you read the list off this image?` },
         { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' } },
       ],
     },
@@ -201,7 +207,7 @@ test('an overheard message reaches Claude Code framed first, its images after th
       id: 'session-1:user:1',
       role: 'user',
       content: 'Dylan: look at this',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       overheard: true,
       images: [{ mediaType: 'image/jpeg', data: '/9j/4AAQ', name: 'IMG_3612.jpg' }],
     }],
@@ -214,7 +220,7 @@ test('an overheard message reaches Claude Code framed first, its images after th
     sent.push(message);
   }
   assert.deepEqual(sent[0]!.message.content, [
-    { type: 'text', text: '(overheard, not addressed to you)\n> Dylan: look at this\n\n' + UNADDRESSED_TURN_NOTE + '\n\n' + OVERHEARD_IMAGES_NOTE },
+    { type: 'text', text: `${MARK}\n(overheard, not addressed to you)\n> Dylan: look at this\n\n${UNADDRESSED_TURN_NOTE}\n\n${OVERHEARD_IMAGES_NOTE}` },
     { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' } },
   ]);
   assert.deepEqual(response.parts, []);
@@ -233,7 +239,7 @@ test('an image sent with no words reaches Claude Code without an empty text bloc
       id: 'session-1:user:1',
       role: 'user',
       content: '',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
       images: [{ mediaType: 'image/png', data: 'iVBORw0K', name: 'screenshot.png' }],
     }],
   });
@@ -241,7 +247,8 @@ test('an image sent with no words reaches Claude Code without an empty text bloc
   await createClaudeCodeProvider({ queryFn }).generate({ session });
 
   // Slack hands a screenshot-only message over with empty text, and the API
-  // rejects `{ type: 'text', text: '' }` outright.
+  // rejects `{ type: 'text', text: '' }` outright. The text block that goes
+  // is the time the message was sent, never an empty one.
   const sent: unknown[] = [];
   for await (const message of prompts[0] as AsyncIterable<unknown>) {
     sent.push(message);
@@ -251,7 +258,10 @@ test('an image sent with no words reaches Claude Code without an empty text bloc
     parent_tool_use_id: null,
     message: {
       role: 'user',
-      content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0K' } }],
+      content: [
+        { type: 'text', text: MARK },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0K' } },
+      ],
     },
   }]);
 });
@@ -259,7 +269,7 @@ test('an image sent with no words reaches Claude Code without an empty text bloc
 test('a message with no image still reaches Claude Code as a plain prompt string', async () => {
   const { queryFn, calls } = createFakeQuery([{ type: 'result', subtype: 'success', is_error: false, result: 'Hi.' }]);
   await createClaudeCodeProvider({ queryFn }).generate({ session: createSession() });
-  assert.equal(calls[0]!.prompt, 'Hello there');
+  assert.equal(calls[0]!.prompt, `${MARK}\nHello there`);
 });
 
 test('multi-turn sessions are rendered as a transcript', async () => {
@@ -274,13 +284,13 @@ test('multi-turn sessions are rendered as a transcript', async () => {
       id: 'session-1:assistant:2',
       role: 'assistant',
       content: 'Hi, I am Ava.',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
     {
       id: 'session-1:user:3',
       role: 'user',
       content: 'What did I just say?',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
   );
 
@@ -288,9 +298,9 @@ test('multi-turn sessions are rendered as a transcript', async () => {
 
   const prompt = calls[0]!.prompt;
   assert.match(prompt, /Conversation so far:/);
-  assert.match(prompt, /\[user\] Hello there/);
+  assert.ok(prompt.includes(`[user] ${MARK}\nHello there`), prompt);
   assert.match(prompt, /\[assistant\] Hi, I am Ava\./);
-  assert.match(prompt, /\[user\] What did I just say\?/);
+  assert.ok(prompt.includes(`[user] ${MARK}\nWhat did I just say?`), prompt);
   assert.match(prompt, /replying to the latest user message/);
 });
 
@@ -325,7 +335,7 @@ test('error results and empty responses surface as errors', async () => {
     id: 'session-1:user:2',
     role: 'user',
     content: 'Dylan: Bea, thoughts?',
-    createdAt: new Date().toISOString(),
+    createdAt: SENT,
     overheard: true,
   });
   await assert.rejects(() => empty.generate({ session: unasked }), /ended without reporting a result/);
@@ -340,7 +350,7 @@ test('error results and empty responses surface as errors', async () => {
     id: 'session-1:user:2',
     role: 'user',
     content: 'Blair: report, all green',
-    createdAt: new Date().toISOString(),
+    createdAt: SENT,
     replyOptional: true,
   });
   assert.deepEqual(await silent.generate({ session: optional }), { parts: [] });
@@ -1000,7 +1010,7 @@ test('transcripts replay hosted tool calls alongside their results', async () =>
     },
   });
 
-  const now = new Date().toISOString();
+  const now = SENT;
   await provider.generate({
     session: createSession({
       messages: [
@@ -1045,20 +1055,20 @@ test('the first turn records the SDK session id, and the next one resumes it', a
   // Captured without a handshake: the id rides on every message.
   assert.equal(session.metadata?.[SDK_SESSION_METADATA_KEY], 'sdk-abc');
   assert.equal((calls[0]!.options as { resume?: string }).resume, undefined);
-  assert.equal(calls[0]!.prompt, 'Hello there');
+  assert.equal(calls[0]!.prompt, `${MARK}\nHello there`);
 
   // The next turn continues that SDK session instead of re-sending the
   // conversation: the SDK is already holding everything before this
   // message, so replaying it would both cost more and leave the SDK no
   // state of its own between turns.
   session.messages.push(
-    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: new Date().toISOString() },
-    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: new Date().toISOString() },
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: SENT },
+    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: SENT },
   );
   await provider.generate({ session, memory: [] });
 
   assert.equal((calls[1]!.options as { resume?: string }).resume, 'sdk-abc');
-  assert.equal(calls[1]!.prompt, 'And now?');
+  assert.equal(calls[1]!.prompt, `${MARK}\nAnd now?`);
   assert.doesNotMatch(calls[1]!.prompt, /Conversation so far:/);
 });
 
@@ -1081,8 +1091,8 @@ test('a resumed turn asks for the current system prompt and date, never the sess
   // An operator edits the soul between two turns of one conversation.
   session.agent = { ...session.agent, instructions: 'Be brief and exact.' };
   session.messages.push(
-    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: new Date().toISOString() },
-    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: new Date().toISOString() },
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: SENT },
+    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: SENT },
   );
   await provider.generate({ session, memory: [] });
 
@@ -1124,8 +1134,8 @@ test('an SDK session that no longer exists replays history into a fresh one', as
 
   const session = createSession({ metadata: { [SDK_SESSION_METADATA_KEY]: 'sdk-gone' } });
   session.messages.push(
-    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: new Date().toISOString() },
-    { id: 'session-1:user:3', role: 'user', content: 'Still there?', createdAt: new Date().toISOString() },
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: SENT },
+    { id: 'session-1:user:3', role: 'user', content: 'Still there?', createdAt: SENT },
   );
 
   const response = await provider.generate({ session, memory: [] });
@@ -1165,8 +1175,8 @@ test('an image the API refuses is dropped, and the turn replays into a fresh ses
   const image = { mediaType: 'image/png' as const, data: 'iVBORw0K', name: 'broken.png' };
   const session = createSession({ metadata: { [SDK_SESSION_METADATA_KEY]: 'sdk-old' } });
   session.messages.push(
-    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: new Date().toISOString() },
-    { id: 'session-1:user:3', role: 'user', content: 'what is this?', createdAt: new Date().toISOString(), images: [image] },
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: SENT },
+    { id: 'session-1:user:3', role: 'user', content: 'what is this?', createdAt: SENT, images: [image] },
   );
 
   const response = await provider.generate({ session, memory: [] });
@@ -1196,7 +1206,7 @@ test('an image refusal is recovered once, and a second refusal fails the turn', 
   };
   const provider = createClaudeCodeProvider({ authToken: 'sk-ant-oat-test', queryFn });
   const session = createSession({
-    messages: [{ id: 'session-1:user:1', role: 'user', content: 'look', createdAt: new Date().toISOString(), images: [{ mediaType: 'image/png', data: 'iVBORw0K' }] }],
+    messages: [{ id: 'session-1:user:1', role: 'user', content: 'look', createdAt: SENT, images: [{ mediaType: 'image/png', data: 'iVBORw0K' }] }],
   });
 
   // The retry sends no image, so a refusal naming one is not this turn's
@@ -1654,7 +1664,7 @@ const createAccountingQuery = (spends: Spend[], results: Array<Partial<ClaudeCod
 };
 
 const nextTurn = (session: Session, n: number): void => {
-  const now = new Date().toISOString();
+  const now = SENT;
   session.messages.push(
     { id: `session-1:assistant:${n}`, role: 'assistant', content: 'ok', createdAt: now },
     { id: `session-1:user:${n}`, role: 'user', content: `Turn ${n}`, createdAt: now },
@@ -1829,8 +1839,8 @@ test('an SDK session is resumed only under the sign-in that made it', async () =
   assert.ok(!JSON.stringify(session.metadata).includes('synthetic-token-a'));
 
   session.messages.push(
-    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: new Date().toISOString() },
-    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: new Date().toISOString() },
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: SENT },
+    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: SENT },
   );
   // Another token: a fresh SDK session, the whole history replayed into it.
   await createClaudeCodeProvider({ authToken: 'synthetic-token-b', queryFn }).generate({ session, memory: [] });
