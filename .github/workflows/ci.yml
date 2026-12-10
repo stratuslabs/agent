@@ -104,7 +104,7 @@ jobs:
     name: release smoke
     if: >-
       github.event_name == 'pull_request' &&
-      (startsWith(github.head_ref, 'release-') || contains(github.head_ref, '/release-') || github.head_ref == 'agt-459-ci-release-smoke')
+      (startsWith(github.head_ref, 'release-') || contains(github.head_ref, '/release-'))
     permissions:
       contents: read
     uses: ./.github/workflows/release-smoke.yml
