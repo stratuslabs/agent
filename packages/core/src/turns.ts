@@ -402,16 +402,21 @@ export const turnFailureFor = (session: Pick<Session, 'messages' | 'status' | 'l
  * annotated with advice.
  */
 export const promptTextOf = (
-  message: Pick<Message, 'content' | 'overheard' | 'replyOptional'>,
+  message: Pick<Message, 'content' | 'overheard' | 'replyOptional'> & Partial<Pick<Message, 'createdAt' | 'observed'>>,
   options: PromptTextOptions = {},
 ): string => {
+  // A message a turn ran on opens on the time it was sent, the outermost
+  // of its frames, so every note that follows a message still follows it;
+  // see `sentAtMark`.
+  const mark = message.observed === true ? undefined : sentAtMark(message.createdAt);
+  const sent = (text: string): string => (mark === undefined ? text : text.length > 0 ? `${mark}\n${text}` : mark);
   if (message.overheard !== true) {
     // Said to the agent, as written, and marked so when an overheard
     // message comes before it in the same run; a reply-optional
     // one is told, when it is the turn's, that it may need nothing back.
-    const said = options.afterOverheard === true
+    const said = sent(options.afterOverheard === true
       ? (message.content.length > 0 ? `${SAID_TO_YOU_MARK}\n${message.content}` : SAID_TO_YOU_MARK)
-      : message.content;
+      : message.content);
     return message.replyOptional === true && options.latest === true
       ? `${said}\n\n${REPLY_OPTIONAL_NOTE}`
       : said;
@@ -420,8 +425,60 @@ export const promptTextOf = (
     .split(/\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]/)
     .map((line) => `> ${line}`)
     .join('\n');
-  const framed = `(overheard, not addressed to you)\n${quoted}`;
+  const framed = sent(`(overheard, not addressed to you)\n${quoted}`);
   return options.latest === true ? `${framed}\n\n${UNADDRESSED_TURN_NOTE}` : framed;
+};
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+/**
+ * When a message was sent, as every message a turn ran on opens on it:
+ * `(sent Thursday 2026-12-10 10:15 UTC)`. `undefined` for a time that
+ * does not parse, so a hand-built message gets no mark rather than a
+ * wrong one.
+ *
+ * This is how an agent knows what time it is, and how old the earlier
+ * turns of its conversation are. The system prompt holds no date, so
+ * before this the model could not tell without running `date`. It lives
+ * on the messages, not in the system prompt, because a clock there would
+ * change the system prompt's bytes every turn and lose the provider's
+ * prompt cache; and a harness resuming its own session is sent only the
+ * newest messages, the turn's among them.
+ *
+ * On every turn's message, not only the newest, so that a message renders
+ * the same on every turn. Some models bind the thinking they replay to the
+ * exact text before it (`bindsThinkingToConversation` in the Anthropic
+ * provider): a mark that was on the newest message and gone from it a
+ * turn later would edit that text, and the API would drop the reasoning
+ * of every earlier turn, on every turn. The other frames hold to the same
+ * rule (`messagesAfterOverheard`).
+ *
+ * Not on an `observed` message, which started no turn. Its `createdAt` is
+ * when the runtime took it in, and for the thread context a session opens
+ * with (`RunInput.earlier`) that is the moment of the dispatch, not when
+ * anyone wrote it, so a mark there would be false. Leaving it out also
+ * keeps the cost to one mark per turn rather than one per line of a busy
+ * channel. Whether a message is observed is stored on the message, so
+ * this, too, never changes after the fact.
+ *
+ * The time is the message's own `createdAt`, not a clock read when the
+ * request is built, so it is true for as long as the text is kept: a turn
+ * that waited, for an approval or a restart, reads as sent when it was
+ * sent. UTC with the weekday, to the minute, built from the UTC fields so
+ * the host's time zone cannot change it. The reply rules already tell the
+ * model to give a person times in their own zone when it knows it.
+ */
+export const sentAtMark = (createdAt: string | undefined): string | undefined => {
+  if (createdAt === undefined || createdAt.length === 0) {
+    return undefined;
+  }
+  const at = new Date(createdAt);
+  if (Number.isNaN(at.getTime())) {
+    return undefined;
+  }
+  const two = (value: number): string => String(value).padStart(2, '0');
+  const date = `${at.getUTCFullYear()}-${two(at.getUTCMonth() + 1)}-${two(at.getUTCDate())}`;
+  return `(sent ${WEEKDAYS[at.getUTCDay()]} ${date} ${two(at.getUTCHours())}:${two(at.getUTCMinutes())} UTC)`;
 };
 
 /**

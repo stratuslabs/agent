@@ -33,8 +33,11 @@ const toolCall = (id: string, name: string, input: Record<string, unknown>): Res
 const systemOf = (request: CapturedRequest | undefined): string =>
   (request?.messages ?? []).filter((message) => message.role === 'system').map((message) => message.content).join('\n');
 
-const lastUserOf = (request: CapturedRequest): string =>
+const rawLastUserOf = (request: CapturedRequest): string =>
   [...request.messages].reverse().find((message) => message.role === 'user')?.content ?? '';
+
+/** What the newest user message said, without the time a turn's message opens on. */
+const lastUserOf = (request: CapturedRequest): string => rawLastUserOf(request).replace(/^\(sent [^)\n]*\)\n/, '');
 
 const AVA = ['---', 'name: Ava', 'id: ava', 'provider: openai', 'model: model-a', 'tools: ["*"]', '---', '', 'You are Ava.', ''].join('\n');
 
@@ -114,6 +117,9 @@ test('a firing is told it is its own standing order; a person\'s turn and the ta
   assert.equal(firing.length, 2, 'the firing called the model before and after its tool call');
   for (const request of firing) {
     assert.ok(systemOf(request).includes(FIRING_NOTE), systemOf(request));
+    // A standing order runs with nobody there to say the time: the firing
+    // carries it, as every turn does.
+    assert.match(rawLastUserOf(request), /^\(sent \w+day \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\ncheck the queue$/);
   }
 
   const worker = captured.find((request) => lastUserOf(request) === 'TASK-JOB');

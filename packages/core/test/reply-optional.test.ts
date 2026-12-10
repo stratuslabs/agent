@@ -16,6 +16,7 @@ import {
   latestTurnReply,
   noReplyAnswerOf,
   promptTextOf,
+  sentAtMark,
   turnReactionFor,
   type Message,
   type ModelProvider,
@@ -66,10 +67,10 @@ test('the reply-optional note opens on answering, and says a question or request
 
 test('a reply-optional message is said to the agent, and only the newest is followed by the note', () => {
   const message = user('Blair: shipped it', { replyOptional: true });
-  assert.equal(promptTextOf(message, { latest: true }), `Blair: shipped it\n\n${REPLY_OPTIONAL_NOTE}`);
-  // Rendered again on a later turn, it is history: bare, as said.
-  assert.equal(promptTextOf(message), 'Blair: shipped it');
-  assert.equal(promptTextOf(user('Dylan: Ava, why?'), { latest: true }), 'Dylan: Ava, why?');
+  assert.equal(promptTextOf(message, { latest: true }), `${sentAtMark(at)}\nBlair: shipped it\n\n${REPLY_OPTIONAL_NOTE}`);
+  // Rendered again on a later turn, it is history: as said, with no note.
+  assert.equal(promptTextOf(message), `${sentAtMark(at)}\nBlair: shipped it`);
+  assert.equal(promptTextOf(user('Dylan: Ava, why?'), { latest: true }), `${sentAtMark(at)}\nDylan: Ava, why?`);
 });
 
 test('a turn may stay quiet when its message is overheard or reply-optional, and only then', () => {
@@ -98,7 +99,7 @@ test('a reply-optional turn stores its flag, is told it may stay quiet, and the 
   const first = opened.messages[0];
   assert.equal(first?.replyOptional, true);
   assert.equal(first?.overheard, undefined);
-  assert.equal(provider.prompts[0], `Blair: report, all green\n\n${REPLY_OPTIONAL_NOTE}`);
+  assert.equal(provider.prompts[0], `${sentAtMark(first?.createdAt)}\nBlair: report, all green\n\n${REPLY_OPTIONAL_NOTE}`);
   // The marker is stored as the silence an overheard turn leaves: an
   // empty assistant message, so no reader takes it for something said.
   assert.equal(opened.status, 'completed');
@@ -153,7 +154,7 @@ test('reply-optional is ignored on a turn nobody asked for: the overheard frame 
   const session = await runner.run({ sessionId: 's', agent: AGENT, userMessage: 'Dylan: Bea, go', addressed: false, replyOptional: true });
   assert.equal(session.messages[0]?.overheard, true);
   assert.equal(session.messages[0]?.replyOptional, undefined);
-  assert.equal(provider.prompts[0], `(overheard, not addressed to you)\n> Dylan: Bea, go\n\n${UNADDRESSED_TURN_NOTE}`);
+  assert.equal(provider.prompts[0], `${sentAtMark(session.messages[0]?.createdAt)}\n(overheard, not addressed to you)\n> Dylan: Bea, go\n\n${UNADDRESSED_TURN_NOTE}`);
 });
 
 const said = (text: string): Pick<ProviderResponse, 'parts'> => ({ parts: [{ type: 'text', text }] });

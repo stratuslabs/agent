@@ -42,8 +42,11 @@ const toolsOf = (request: CapturedRequest | undefined): string[] =>
 const systemOf = (request: CapturedRequest | undefined): string =>
   (request?.messages ?? []).filter((message) => message.role === 'system').map((message) => message.content).join('\n');
 
-const lastUserOf = (request: CapturedRequest): string =>
+const rawLastUserOf = (request: CapturedRequest): string =>
   [...request.messages].reverse().find((message) => message.role === 'user')?.content ?? '';
+
+/** What the newest user message said, without the time a turn's message opens on. */
+const lastUserOf = (request: CapturedRequest): string => rawLastUserOf(request).replace(/^\(sent [^)\n]*\)\n/, '');
 
 const homeWith = async (soul: string): Promise<string> => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-gw-front-'));

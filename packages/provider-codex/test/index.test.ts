@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { promptWasDelivered, UNTRUSTED_TOOL_RESULT_NOTE } from '@stratusagent/core';
+import { promptWasDelivered, UNTRUSTED_TOOL_RESULT_NOTE, sentAtMark } from '@stratusagent/core';
 import { test } from 'node:test';
 import type {
   MemoryEntry,
@@ -21,6 +21,12 @@ import {
   type CodexRunTurn,
 } from '../src/index.ts';
 
+// Every fixture message was sent in this one minute, so the time the
+// newest message carries (`sentAtMark`) can be written into what a test
+// expects.
+const SENT = '2026-12-10T10:15:00.000Z';
+const MARK = sentAtMark(SENT);
+
 const createSession = (overrides: Partial<Session> = {}): Session => ({
   id: 'session-1',
   agent: { id: 'ava', name: 'Ava', instructions: 'Be warm and concise.' },
@@ -30,11 +36,11 @@ const createSession = (overrides: Partial<Session> = {}): Session => ({
       id: 'session-1:user:1',
       role: 'user',
       content: 'Hello there',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
   ],
-  createdAt: new Date().toISOString(),
-  updatedAt: new Date().toISOString(),
+  createdAt: SENT,
+  updatedAt: SENT,
   ...overrides,
 });
 
@@ -75,7 +81,7 @@ test('generate runs a turn through the Codex SDK and returns the reply text', as
       id: 'ava:memory:1',
       agentId: 'ava',
       content: 'The user prefers short answers.',
-      createdAt: new Date().toISOString(),
+      createdAt: SENT,
     },
   ];
 
@@ -83,7 +89,7 @@ test('generate runs a turn through the Codex SDK and returns the reply text', as
   assert.deepEqual(response.parts, [{ type: 'text', text: 'Hi! Lovely to meet you.' }]);
 
   const call = calls[0]!;
-  assert.equal(call.input, 'Hello there');
+  assert.equal(call.input, `${MARK}\nHello there`);
   assert.equal(call.threadOptions.model, DEFAULT_CODEX_MODEL);
   const config = call.clientOptions.config as CapturedConfig;
   assert.match(config.developer_instructions ?? '', /You are Ava\. Be warm and concise\./);
@@ -146,15 +152,15 @@ test('multi-turn sessions are rendered as a transcript for a fresh thread', asyn
   const provider = createCodexProvider({ runTurn });
   const session = createSession();
   session.messages.push(
-    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi, I am Ava.', createdAt: new Date().toISOString() },
-    { id: 'session-1:user:3', role: 'user', content: 'What did I just say?', createdAt: new Date().toISOString() },
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi, I am Ava.', createdAt: SENT },
+    { id: 'session-1:user:3', role: 'user', content: 'What did I just say?', createdAt: SENT },
   );
 
   await provider.generate({ session });
 
   const input = calls[0]!.input;
   assert.match(input, /Conversation so far:/);
-  assert.match(input, /\[user\] Hello there/);
+  assert.ok(input.includes(`[user] ${MARK}\nHello there`), input);
   assert.match(input, /\[assistant\] Hi, I am Ava\./);
   assert.match(input, /replying to the latest user message/);
 });
@@ -180,7 +186,7 @@ test('failed turns and empty responses surface as errors', async () => {
     id: 'session-1:user:2',
     role: 'user',
     content: 'Dylan: Bea, thoughts?',
-    createdAt: new Date().toISOString(),
+    createdAt: SENT,
     overheard: true,
   });
   assert.deepEqual(await empty.generate({ session: unasked }), { parts: [] });
@@ -190,7 +196,7 @@ test('failed turns and empty responses surface as errors', async () => {
     id: 'session-1:user:2',
     role: 'user',
     content: 'Blair: report, all green',
-    createdAt: new Date().toISOString(),
+    createdAt: SENT,
     replyOptional: true,
   });
   assert.deepEqual(await empty.generate({ session: optional }), { parts: [] });
@@ -427,14 +433,14 @@ test('the first turn records the codex thread id, and the next one resumes it', 
   assert.equal(calls[0]!.resumeThreadId, undefined);
 
   session.messages.push(
-    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: new Date().toISOString() },
-    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: new Date().toISOString() },
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: SENT },
+    { id: 'session-1:user:3', role: 'user', content: 'And now?', createdAt: SENT },
   );
   await provider.generate({ session });
 
   // The resumed thread already holds everything before this message.
   assert.equal(calls[1]!.resumeThreadId, 'thread-abc');
-  assert.equal(calls[1]!.input, 'And now?');
+  assert.equal(calls[1]!.input, `${MARK}\nAnd now?`);
 });
 
 test('a thread codex no longer has replays history into a fresh one', async () => {
@@ -456,8 +462,8 @@ test('a thread codex no longer has replays history into a fresh one', async () =
   const provider = createCodexProvider({ runTurn, onResumeFailed: (error) => failures.push(error) });
   const session = createSession({ metadata: { [CODEX_THREAD_METADATA_KEY]: 'thread-gone' } });
   session.messages.push(
-    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: new Date().toISOString() },
-    { id: 'session-1:user:3', role: 'user', content: 'Still there?', createdAt: new Date().toISOString() },
+    { id: 'session-1:assistant:2', role: 'assistant', content: 'Hi.', createdAt: SENT },
+    { id: 'session-1:user:3', role: 'user', content: 'Still there?', createdAt: SENT },
   );
 
   const response = await provider.generate({

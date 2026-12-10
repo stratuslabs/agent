@@ -10,6 +10,7 @@ import {
   latestTurnReply,
   markPromptDelivered,
   promptTextOf,
+  sentAtMark,
   type ModelProvider,
   type ProviderRequest,
   type ProviderResponse,
@@ -52,7 +53,7 @@ test('a turn dispatched unaddressed stores its message overheard, is told so, an
   // the first write, and the prompt ends on the note.
   const opened = await runner.run({ sessionId: 's', agent: AGENT, userMessage: 'Dylan: Bea, thoughts?', addressed: false });
   assert.equal(opened.messages[0]?.overheard, true);
-  assert.equal(provider.prompts[0], `(overheard, not addressed to you)\n> Dylan: Bea, thoughts?\n\n${UNADDRESSED_TURN_NOTE}`);
+  assert.equal(provider.prompts[0], `${sentAtMark(opened.messages[0]?.createdAt)}\n(overheard, not addressed to you)\n> Dylan: Bea, thoughts?\n\n${UNADDRESSED_TURN_NOTE}`);
   // It said nothing, and that is a completed turn with no reply — not a
   // failure, and not an answer either. The silence leaves an empty
   // assistant message: the boundary of a turn that happened, so a harness
@@ -73,8 +74,8 @@ test('a turn dispatched unaddressed stores its message overheard, is told so, an
   assert.equal(
     provider.prompts[1],
     [
-      '(overheard, not addressed to you)\n> Dylan: Bea, thoughts?',
-      `(overheard, not addressed to you)\n> Bea: ship it\n\n${UNADDRESSED_TURN_NOTE}`,
+      `${sentAtMark(again.messages[0]?.createdAt)}\n(overheard, not addressed to you)\n> Dylan: Bea, thoughts?`,
+      `${sentAtMark(again.messages.findLast((message) => message.role === 'user')?.createdAt)}\n(overheard, not addressed to you)\n> Bea: ship it\n\n${UNADDRESSED_TURN_NOTE}`,
     ].join('\n'),
   );
   assert.equal(latestTurnReply(again), undefined);

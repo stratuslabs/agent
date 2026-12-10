@@ -1095,6 +1095,7 @@ export {
   redactSecrets,
   REPLY_OPTIONAL_NOTE,
   SAID_TO_YOU_MARK,
+  sentAtMark,
   SILENT_REACTIONS,
   type SilentReaction,
   startsTurn,
