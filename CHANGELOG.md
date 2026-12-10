@@ -136,7 +136,7 @@ first turn:
   mid-task; their outcome lists the follow-ups instead.
 - **Gemini can use tools on the `openai` provider.** Gemini models on an
   OpenAI-compatible endpoint now keep working across tool steps. The recipe
-  is in [the config reference](docs/reference/config.md). So far this has
+  is in [the config reference](https://github.com/stratuslabs/agent/blob/v0.15.0/docs/reference/config.md). So far this has
   been tested against a stand-in endpoint, not a live Gemini key.
 - **Delete an agent without losing its history.** Remove one from the
   dashboard, or with `DELETE /api/v1/agents/:id`. Its soul moves to
@@ -147,7 +147,7 @@ first turn:
 - **`stratus skills --format json`** lists skills as data for your scripts.
   Contributed by @tyuou2.
 - **Phone calls with the Vapi plugin**, set up step by step in
-  [docs/guides/phone.md](docs/guides/phone.md).
+  [the phone guide](https://github.com/stratuslabs/agent/blob/v0.15.0/docs/guides/phone.md).
 
 ### Improved
 

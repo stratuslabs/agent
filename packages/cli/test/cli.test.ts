@@ -207,6 +207,13 @@ test('CHANGELOG.md has user-facing notes for the version being released', async 
       `CHANGELOG.md links somewhere not known to be public: ${url}`,
     );
   }
+  // The Release page shows the same text, and a relative link there
+  // resolves under /releases/tag/, so every Markdown link is a full URL.
+  assert.doesNotMatch(
+    changelog,
+    /\]\((?!https?:\/\/)/,
+    'CHANGELOG.md has a relative link, which breaks on the GitHub Release page',
+  );
   assert.doesNotMatch(
     changelog,
     /\/Users\/|\/home\/[a-z]|<[@#!][A-Z0-9]+>|\b[CU]0[A-Z0-9]{8,}\b/,
