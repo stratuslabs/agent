@@ -318,17 +318,24 @@ test('a key stored whose grant then fails is still announced, so the change on d
     // Holding the soul lock parks the grant behind this, and the owner check
     // ran before the key was stored: so once the value is on disk, a
     // reassigned soul is what the grant finds. Gated on the store itself,
-    // over a bounded run of reads rather than a clock.
+    // however long a slow disk takes to flush it. Given up when the answer
+    // came back without it, or when a value that never lands would hold
+    // this lock, and the grant behind it, forever.
+    let answered = false;
+    const stored = async (): Promise<boolean> =>
+      (await readFile(credentialsFile, 'utf8').catch(() => '')).includes('ghp-secret-value');
     const reassigned = withSoulFileLock(async () => {
-      for (let attempt = 0; attempt < 10_000; attempt += 1) {
-        if ((await readFile(credentialsFile, 'utf8').catch(() => '')).includes('ghp-secret-value')) {
-          await writeFile(soulFile, '---\nname: Bea\nid: bea\nprovider: openai\nmodel: model-a\n---\n\nYou are Bea.\n');
-          return;
+      const hangGuard = Date.now() + 20_000;
+      while (!(await stored())) {
+        if ((answered || Date.now() > hangGuard) && !(await stored())) {
+          throw new Error('the value was never stored');
         }
+        await new Promise((resolve) => setTimeout(resolve, 5));
       }
-      throw new Error('the value was never stored');
+      await writeFile(soulFile, '---\nname: Bea\nid: bea\nprovider: openai\nmodel: model-a\n---\n\nYou are Bea.\n');
     });
-    const result = await gateway.provideCredential({ requestId, value: 'ghp-secret-value', actor: 'U-DYLAN' });
+    const result = await gateway.provideCredential({ requestId, value: 'ghp-secret-value', actor: 'U-DYLAN' })
+      .finally(() => { answered = true; });
     await reassigned;
 
     assert.equal(result.ok, false);
