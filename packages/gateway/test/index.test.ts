@@ -740,20 +740,43 @@ test('a turn recovered from a parked approval after a restart has a time limit t
   }
 });
 
-test('a daemon stop that cuts off a turn leaves no time limit running behind it', async () => {
+test('a daemon stop that cuts off a turn leaves no time limit running behind it', async (t) => {
   const home = await newHome();
   await writeSoul(home, 'slow.md', '---\nname: Slow\nprovider: openai\nmodel: model-slow\n---\n\nYou stall.\n');
-  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: hangingOpenAi() };
+  let waitedOn!: () => void;
+  const providerWaitedOn = new Promise<void>((resolve) => { waitedOn = resolve; });
+  const hanging = hangingOpenAi();
+  const fetchImpl = ((url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    waitedOn();
+    return hanging(url, init);
+  }) as typeof fetch;
+  // The test owns the clock, as the restart tests do. The stop's first
+  // window ends when the test says so and the second never runs out, so a
+  // stalled runner can't make the stop shut down around the aborted turn
+  // and close the store under the turn's own record of how it ended. The
+  // time limit runs on the same clock, so whether it is still armed after
+  // the stop is read by moving the clock past it. The hang guard keeps
+  // the real timer.
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl };
   const warnings: string[] = [];
   const gateway = createGateway({ env, idleTimeoutMs: 0, turnTimeLimitMs: 300, stopDrainTimeoutMs: 20, warn: (line) => warnings.push(line) });
   await gateway.start();
   const turn = gateway.dispatch({ sessionId: 'cut-1', agentId: 'slow', userMessage: 'hang' }).catch((error: unknown) => error);
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  await gateway.stop();
+  await providerWaitedOn;
+  const stopped = gateway.stop();
+  t.mock.timers.tick(20);
+  const stop = await Promise.race([
+    stopped.then(() => 'stopped'),
+    new Promise<'hung'>((resolve) => realSetTimeout(() => resolve('hung'), 5_000)),
+  ]);
+  assert.equal(stop, 'stopped');
   const ended = await turn;
   assert.ok(ended instanceof RunAbortedError && !/time limit/.test(ended.message), String(ended));
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  t.mock.timers.tick(1_000);
   assert.deepEqual(warnings.filter((line) => line.startsWith('time limit:')), []);
+  t.mock.timers.reset();
 });
 
 test('a background task ending on the conversation is not activity for the watchdog of the turn running there', async () => {
