@@ -429,11 +429,11 @@ const mention = (text: string, overrides: Partial<import('../src/index.ts').Slac
 });
 
 /**
- * A tag of Ava in a thread that claims the thread and runs no turn: all it
- * carries is a file the adapter cannot open. A bare tag would be answered.
- * For tests that fill the in-memory records.
+ * A tag of Ava in a thread that claims the thread. Every tag a person sends
+ * gets a turn, so the tests that fill the in-memory records with these
+ * answer them at once.
  */
-const silentMention = (ts: string, thread_ts: string) => mention('<@B-AVA>', { ts, thread_ts, files: [{ name: 'filler.bin' }] });
+const fillerMention = (ts: string, thread_ts: string) => mention('<@B-AVA> filler', { ts, thread_ts });
 
 test('the adapter tells its agents how replies look in Slack', () => {
   const adapter = createSlackChannelAdapter({
@@ -3925,7 +3925,8 @@ test('a message with attachments tells the turn what arrived and that it cannot 
       files: [{ name: 'server.log' }, { title: 'crash dump' }],
     },
   });
-  // A file dropped in with nothing said is not a question; nothing answers it.
+  // A file dropped in with nothing said gets a turn too, so the agent can
+  // say it could not open it rather than leave the person waiting.
   await socket.deliver('app_mention', {
     body: { team_id: 'T1', event_id: 'evt-files-bare' },
     event: {
@@ -3945,6 +3946,7 @@ test('a message with attachments tells the turn what arrived and that it cannot 
   // file with no type could be text, and with no URL it is not downloaded.
   assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
     "Dylan: here's the log\n[Attached, name only: server.log, crash dump (could not be downloaded). You have only the names, so say so rather than guessing at what is in them.]",
+    'Dylan: (sent only files you could not open, and no message; ask for them in a form you can open)\n[Attached, name only: screenshot.png (could not be downloaded). You have only the names, so say so rather than guessing at what is in them.]',
   ]);
 });
 
@@ -8999,6 +9001,44 @@ test('a bare tag is someone checking the agent is there, and gets an answer in a
   const said = [...web.posts, ...web.updates].filter((message) => message.text === 'here').map((message) => message.channel);
   assert.deepEqual([...new Set(said)].sort(), ['C1', 'D1']);
   assert.equal(said.length >= 3, true, JSON.stringify(said));
+});
+
+test('a person\'s tag or DM carrying only a file the agent cannot open gets a turn that names the file, in a channel, a thread and a DM', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'can you export it?'));
+  const logs: string[] = [];
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    log: (line) => logs.push(line),
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    // A compressed design file: downloaded, and not text or an image.
+    fetchFile: async () => ({ status: 200, contentType: 'application/octet-stream', body: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x08, 0x00]) }),
+  });
+  await adapter.start(gateway);
+
+  const pen = [{ id: 'F1', name: 'design.pen', mimetype: 'application/octet-stream', size: 10, url_private_download: 'https://files.slack.com/F1/download' }];
+  await socket.deliver('app_mention', mention('<@B-AVA>', { ts: '966.0', subtype: 'file_share', files: pen }));
+  await socket.deliver('app_mention', mention(' <@B-AVA> ', { ts: '967.1', thread_ts: '967.0', subtype: 'file_share', files: pen }));
+  await socket.deliver('message', mention('', { type: 'message', ts: '968.0', channel: 'D1', channel_type: 'im', subtype: 'file_share', files: pen }));
+  await adapter.stop();
+
+  // A stand-in like the bare tag's, plus the note that names the file and
+  // why it was not read, so the reply can say so and ask for another form.
+  const note = '\n[Attached, name only: design.pen (not readable as text or as an image). You have only the names, so say so rather than guessing at what is in them.]';
+  const standIn = '(sent only files you could not open, and no message; ask for them in a form you can open)';
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [dispatch.sessionId, dispatch.userMessage]), [
+    ['slack:ava:T1:C1:966.0', `Dylan: ${standIn}${note}`],
+    ['slack:ava:T1:C1:967.0', `Dylan: ${standIn}${note}`],
+    ['slack:ava:T1:D1', `${standIn}${note}`],
+  ]);
+  const said = [...web.posts, ...web.updates].filter((message) => message.text === 'can you export it?').map((message) => message.channel);
+  assert.deepEqual([...new Set(said)].sort(), ['C1', 'D1']);
+  // A turn ran on each, so none of them leaves a skip line.
+  assert.deepEqual(logs.filter((line) => line.includes('took no turn on')), []);
 });
 
 test('an image the token may not read falls back to the note and names the scope', async () => {
@@ -15575,12 +15615,11 @@ test('an untagged stop that only the sessions can place still cancels the turn o
   void socket.deliver('app_mention', mention('<@B-AVA> long job'));
   await until(() => signals.length === 1);
   // Enough other threads to evict this one from the in-memory holder
-  // record while the turn is still running. A tag with only a file it
-  // cannot open claims its thread and says nothing, so none of these runs
-  // a turn.
+  // record while the turn is still running. Each tag claims its thread,
+  // and its turn answers at once.
   const fillers: Array<Promise<void>> = [];
   for (let index = 0; index < 2001; index += 1) {
-    fillers.push(socket.deliver('app_mention', silentMention(`200.${index}`, `3${index}.0`)));
+    fillers.push(socket.deliver('app_mention', fillerMention(`200.${index}`, `3${index}.0`)));
   }
   await Promise.all(fillers);
   await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.3', thread: '100.1' }));
@@ -15731,7 +15770,7 @@ for (const listens of ['mentions', 'judge'] as const) {
     // Evict this thread from the in-memory holder record while the turn runs.
     const fillers: Array<Promise<void>> = [];
     for (let index = 0; index < 2001; index += 1) {
-      fillers.push(socket.deliver('app_mention', silentMention(`200.${index}`, `3${index}.0`)));
+      fillers.push(socket.deliver('app_mention', fillerMention(`200.${index}`, `3${index}.0`)));
     }
     await Promise.all(fillers);
     await socket.deliver('message', channelMessage({ text: 'stop', ts: '100.3', thread: '100.1' }));
@@ -15788,7 +15827,7 @@ for (const evicted of [false, true]) {
     if (evicted) {
       const fillers: Array<Promise<void>> = [];
       for (let index = 0; index < 2001; index += 1) {
-        const filler = silentMention(`200.${index}`, `3${index}.0`);
+        const filler = fillerMention(`200.${index}`, `3${index}.0`);
         fillers.push(socketAva.deliver('app_mention', filler));
       }
       await Promise.all(fillers);
@@ -16802,7 +16841,7 @@ test('an owner the thread read settled is forgotten with the thread\'s record, s
   );
   const fillers: Array<Promise<void>> = [];
   for (let index = 0; index < 2001; index += 1) {
-    fillers.push(socketAva.deliver('app_mention', silentMention(`700.${index}`, `7${index}.0`)));
+    fillers.push(socketAva.deliver('app_mention', fillerMention(`700.${index}`, `7${index}.0`)));
   }
   await Promise.all(fillers);
   const before = gateway.dispatches.filter((dispatch) => dispatch.agentId === 'ava').length;
@@ -20168,16 +20207,14 @@ test('the agent\'s own edits and bookkeeping that names nobody leave no skip lin
   assert.deepEqual(skips(), []);
 });
 
-test('a mention carrying only a file the agent cannot open leaves a skip line', async () => {
+test('a person\'s mention carrying only a file the agent cannot open gets its turn and leaves no skip line', async () => {
   const { socket, gateway, adapter, skips } = skipLogAdapter({ principals: ['U-DYLAN'] });
   await adapter.start(gateway);
   await socket.deliver('app_mention', mention('<@B-AVA>', { ts: '303.1', subtype: 'file_share', files: [{ name: 'design.bin' }] }));
   await adapter.stop();
 
-  assert.equal(gateway.dispatches.length, 0);
-  assert.deepEqual(skips(), [
-    'slack: ava took no turn on message 303.1 in C1, which names it: it carries only files the agent could not open, and nothing else was said (event app_mention, subtype file_share, edited no)',
-  ]);
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.sessionId), ['slack:ava:T1:C1:303.1']);
+  assert.deepEqual(skips(), []);
 });
 
 test('a team agent\'s tag with agent mentions off leaves one skip line', async () => {
@@ -20228,7 +20265,7 @@ test('a bot post with no Slack user (a webhook or integration) that names an age
   }
 });
 
-test('an empty tag says why it got no turn: another agent\'s says so, and only a file-only tag blames files', async () => {
+test('an empty or file-only tag that gets no turn says why: another agent\'s says so, and only a file-only one blames files', async () => {
   const { socketAva, gateway, adapter, logs } = agentMentionAdapter({ team: { nova: 'U-NOVA' } });
   await adapter.start(gateway);
   // A person's bare tag is a check-in and gets its turn, so no line.
@@ -20237,12 +20274,19 @@ test('an empty tag says why it got no turn: another agent\'s says so, and only a
   await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: '<@B-AVA>', ts: '306.2' }));
   // A person's DM with nothing in it carries no file to blame.
   await socketAva.deliver('message', mention('  ', { type: 'message', ts: '306.3', channel: 'D1', channel_type: 'im' }));
+  // A team agent's tag carrying only a file nothing here opens gets no turn
+  // either, and the line says it was an agent's and names the files.
+  const agentFile = botMention({ user: 'U-NOVA', text: '<@B-AVA>', ts: '306.4', subtype: 'file_share' });
+  await socketAva.deliver('app_mention', { ...agentFile, event: { ...agentFile.event, files: [{ name: 'design.pen' }] } });
+  // A person's tag carrying only such a file is answered, so no line.
+  await socketAva.deliver('app_mention', mention('<@B-AVA>', { ts: '306.5', subtype: 'file_share', files: [{ name: 'design.pen' }] }));
   await adapter.stop();
 
-  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.sessionId), ['slack:ava:T1:C1:306.1']);
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.sessionId), ['slack:ava:T1:C1:306.1', 'slack:ava:T1:C1:306.5']);
   assert.deepEqual(logs.filter((line) => line.includes('took no turn on')), [
     'slack: ava took no turn on message 306.2 in C1, which names it: it is another agent\'s tag with nothing else said, and agents do not answer those (event app_mention, subtype none, edited no)',
     'slack: ava took no turn on message 306.3 in D1, which is a DM to it: nothing was said in it (event message, subtype none, edited no)',
+    'slack: ava took no turn on message 306.4 in C1, which names it: it is another agent\'s tag carrying only files the agent could not open, and agents do not answer those (event app_mention, subtype file_share, edited no)',
   ]);
 });
 
