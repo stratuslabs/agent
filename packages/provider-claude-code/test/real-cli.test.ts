@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import type { Session } from '@stratusagent/core';
+import type { ProviderCallUsage, Session } from '@stratusagent/core';
 
 import { createClaudeCodeProvider, SDK_SESSION_METADATA_KEY } from '../src/index.ts';
 
@@ -62,13 +62,19 @@ const startMessagesApi = async (): Promise<{ server: Server; url: string; seen: 
       const event = (type: string, data: Record<string, unknown>): void => {
         res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
       };
+      // Each request spends a different, known amount, so a turn's
+      // reported usage says which requests it counted.
+      const n = seen.length;
       event('message_start', {
-        message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } },
+        message: {
+          id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null,
+          usage: { input_tokens: 100 * n, cache_read_input_tokens: 1000 * n, cache_creation_input_tokens: 10_000 * n, output_tokens: 1 },
+        },
       });
       event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
       event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'ok' } });
       event('content_block_stop', { index: 0 });
-      event('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } });
+      event('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 10 * n } });
       event('message_stop', {});
       res.end();
     });
@@ -166,6 +172,54 @@ test('a resumed Claude Code session runs on the current system prompt and date, 
       // prompt is what says what day it is now.
       assert.match(resumed.body, new RegExp(`Today's date is ${yesterday}`));
       assert.match(resumed.system, new RegExp(`Today's date is ${today}\\.`));
+    });
+  } finally {
+    server.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('a resumed Claude Code session reports only that turn\'s tokens, not the session\'s running total', { timeout: 120_000 }, async () => {
+  const { server, url, seen } = await startMessagesApi();
+  const home = await mkdtemp(join(tmpdir(), 'stratus-claude-code-'));
+  try {
+    await withCliEnvironment(url, home, async () => {
+      const provider = createClaudeCodeProvider({ authToken: 'sk-ant-oat01-placeholder-not-a-token' });
+      const now = new Date().toISOString();
+      const session: Session = {
+        id: 'real-cli-usage',
+        agent: { id: 'ava', name: 'Ava', instructions: 'Be brief.' },
+        status: 'running',
+        messages: [{ id: 'real-cli-usage:user:1', role: 'user', content: 'Hello there', createdAt: now }],
+        createdAt: now,
+        updatedAt: now,
+      };
+      const turnUsage = async (): Promise<ProviderCallUsage[]> => {
+        const records: ProviderCallUsage[] = [];
+        await provider.generate({ session, memory: [], onUsage: (record) => records.push(record) });
+        return records;
+      };
+      const strip = (records: ProviderCallUsage[]) => records.map(({ inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }) => (
+        { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }
+      ));
+
+      const first = await turnUsage();
+      assert.equal(seen.length, 1);
+      assert.deepEqual(strip(first), [{ inputTokens: 100, outputTokens: 10, cacheReadTokens: 1000, cacheWriteTokens: 10_000 }]);
+
+      for (const [turn, n] of [[2, 2], [3, 3]] as const) {
+        session.messages.push(
+          { id: `real-cli-usage:assistant:${turn}`, role: 'assistant', content: 'ok', createdAt: now },
+          { id: `real-cli-usage:user:${turn}`, role: 'user', content: `Turn ${turn}`, createdAt: now },
+        );
+        const usage = await turnUsage();
+        assert.equal(seen.length, n, 'each turn should make one request');
+        assert.deepEqual(
+          strip(usage),
+          [{ inputTokens: 100 * n, outputTokens: 10 * n, cacheReadTokens: 1000 * n, cacheWriteTokens: 10_000 * n }],
+          `turn ${turn} should report its own request only`,
+        );
+      }
     });
   } finally {
     server.close();

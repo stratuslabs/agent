@@ -65,6 +65,17 @@ export const SDK_SESSION_METADATA_KEY = 'claudeCodeSessionId';
 export const SDK_SESSION_AUTH_METADATA_KEY = 'claudeCodeAuth';
 
 /**
+ * The running token totals the stored Claude Code SDK session last
+ * reported, per model, with the id of the SDK session they belong to.
+ *
+ * The SDK's `modelUsage` is a running total, and a resumed session starts
+ * from the totals its transcript saved, so a resumed turn's result also
+ * carries every earlier turn of that SDK session. The provider subtracts
+ * these to report what the turn itself spent. Only token counts are kept.
+ */
+export const SDK_SESSION_USAGE_METADATA_KEY = 'claudeCodeUsage';
+
+/**
  * Where a session records the codex thread it is continuing.
  *
  * The kernel's session id is ours and durable; the thread id is codex's

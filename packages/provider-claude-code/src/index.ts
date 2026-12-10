@@ -39,6 +39,7 @@ import {
   renderTranscriptPrompt,
   SDK_SESSION_AUTH_METADATA_KEY,
   SDK_SESSION_METADATA_KEY,
+  SDK_SESSION_USAGE_METADATA_KEY,
   type HostedToolExecutor,
 } from '@stratusagent/providers';
 
@@ -50,7 +51,7 @@ export { bridgedToolNames, hasHostedToolSideEffects, markHostedToolSideEffects }
 
 // The session keys moved there too, because the host names them whether or
 // not this package is installed.
-export { SDK_SESSION_AUTH_METADATA_KEY, SDK_SESSION_METADATA_KEY };
+export { SDK_SESSION_AUTH_METADATA_KEY, SDK_SESSION_METADATA_KEY, SDK_SESSION_USAGE_METADATA_KEY };
 
 export const DEFAULT_CLAUDE_CODE_MODEL = 'claude-opus-5-5';
 
@@ -556,6 +557,94 @@ const rememberSdkSessionId = (session: ProviderRequest['session'], id: string, f
   metadata[SDK_SESSION_AUTH_METADATA_KEY] = fingerprint;
 };
 
+type ModelTotals = Record<string, ClaudeCodeModelUsage>;
+
+const USAGE_COUNTS = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'] as const;
+
+/** One model's token counts and nothing else, without the zero and non-number ones. */
+const countsOf = (usage: unknown): ClaudeCodeModelUsage => {
+  const counts: ClaudeCodeModelUsage = {};
+  if (typeof usage !== 'object' || usage === null) {
+    return counts;
+  }
+  for (const field of USAGE_COUNTS) {
+    const value = (usage as Record<string, unknown>)[field];
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      counts[field] = value;
+    }
+  }
+  return counts;
+};
+
+/** The totals this SDK session last reported, if they were stored for it. */
+const readUsageTotals = (session: ProviderRequest['session'], sdkSession: string): ModelTotals | undefined => {
+  const stored = session.metadata?.[SDK_SESSION_USAGE_METADATA_KEY] as { sdkSession?: unknown; byModel?: unknown } | undefined;
+  if (typeof stored !== 'object' || stored === null || stored.sdkSession !== sdkSession
+    || typeof stored.byModel !== 'object' || stored.byModel === null) {
+    return undefined;
+  }
+  const totals: ModelTotals = {};
+  for (const [model, usage] of Object.entries(stored.byModel)) {
+    totals[model] = countsOf(usage);
+  }
+  return totals;
+};
+
+/**
+ * Store a result's running totals for the next query on the same SDK
+ * session to start from. A result with no counts at all is the SDK's
+ * zeroed crash-or-startup placeholder, which says nothing about the
+ * session, so the totals stored before it stay.
+ */
+const rememberUsageTotals = (session: ProviderRequest['session'], sdkSession: string, totals: ModelTotals): void => {
+  const byModel: Record<string, Record<string, number>> = {};
+  for (const [model, usage] of Object.entries(totals)) {
+    const counts = Object.fromEntries(Object.entries(countsOf(usage)).filter((entry): entry is [string, number] => typeof entry[1] === 'number'));
+    if (Object.keys(counts).length > 0) {
+      byModel[model] = counts;
+    }
+  }
+  if (Object.keys(byModel).length === 0) {
+    return;
+  }
+  (session.metadata ??= {})[SDK_SESSION_USAGE_METADATA_KEY] = { sdkSession, byModel };
+};
+
+/**
+ * What one query spent: its result's running totals, less the totals the
+ * SDK session started from when the query resumed it.
+ *
+ * Only when the totals continue from the stored ones: every model stored
+ * still listed, and no count lower. A transcript saved without totals, or
+ * a session whose running total was reset, starts from nothing, and then
+ * the result's totals are the query's own.
+ */
+const spentSince = (totals: ModelTotals, start: ModelTotals | undefined): ModelTotals => {
+  if (start === undefined) {
+    return totals;
+  }
+  const continues = Object.entries(start).every(([model, before]) => {
+    const now = totals[model];
+    return now !== undefined && USAGE_COUNTS.every((field) => (now[field] ?? 0) >= (before[field] ?? 0));
+  });
+  if (!continues) {
+    return totals;
+  }
+  const spent: ModelTotals = {};
+  for (const [model, usage] of Object.entries(totals)) {
+    const before = start[model] ?? {};
+    const own: ClaudeCodeModelUsage = {};
+    for (const field of USAGE_COUNTS) {
+      const value = usage[field];
+      if (typeof value === 'number') {
+        own[field] = value - (before[field] ?? 0);
+      }
+    }
+    spent[model] = own;
+  }
+  return spent;
+};
+
 /**
  * Whether a failed run is Claude refusing the sign-in. The Agent SDK passes
  * the CLI's text through, which says so in a handful of ways: an HTTP 401,
@@ -876,8 +965,16 @@ export const createClaudeCodeProvider = ({
     const kernelNameFor = (wireName: string): string => wireToKernel.get(wireName) ?? wireName;
 
     /**
-     * Report one attempt's per-model totals through the request's usage
-     * sink, one call per model.
+     * Report what one query spent through the request's usage sink, one
+     * call per model.
+     *
+     * `modelUsage` is the SDK session's running total, and a resumed
+     * session starts from the totals its transcript saved, so a resumed
+     * query's result also carries every earlier query on that SDK session:
+     * earlier turns, and earlier attempts and wrap-ups in this one. The
+     * totals each query ends on are stored with the session, keyed by the
+     * SDK session they belong to, and the next query on it reports only
+     * what was added since.
      *
      * Per model rather than summed, because a harness turn routinely spends
      * against several — a sub-agent on a cheaper one, a compaction pass on
@@ -892,9 +989,18 @@ export const createClaudeCodeProvider = ({
      * measurement, and recording it would state a cost of zero for a call
      * nobody can see.
      */
-    const reportUsage = (byModel: Record<string, ClaudeCodeModelUsage> | undefined): void => {
+    const reportUsage = (totals: ModelTotals | undefined, sdkSession: string | undefined): void => {
+      if (!totals) {
+        return;
+      }
+      const byModel = sdkSession === undefined ? totals : spentSince(totals, readUsageTotals(request.session, sdkSession));
+      // Kept whether or not this turn has a sink: a later turn that has
+      // one would otherwise subtract totals from before this query.
+      if (sdkSession !== undefined) {
+        rememberUsageTotals(request.session, sdkSession, totals);
+      }
       const onUsage = request.onUsage;
-      if (!onUsage || !byModel) {
+      if (!onUsage) {
         return;
       }
       for (const [reportedModel, usage] of Object.entries(byModel)) {
@@ -951,9 +1057,11 @@ export const createClaudeCodeProvider = ({
       // that turn's answer follows this one's rather than replacing it.
       let answersSteered = false;
       // The LATEST result's totals, not a sum across results: the SDK
-      // documents `modelUsage` as the running total for the query() call, so
-      // adding two results together would double-count the first.
-      let attemptUsage: Record<string, ClaudeCodeModelUsage> | undefined;
+      // documents `modelUsage` as a running total, so adding two results
+      // together would double-count the first. With the SDK session they
+      // belong to, which is what says where the running total started.
+      let attemptUsage: ModelTotals | undefined;
+      let attemptSdkSession: string | undefined;
       // Set when this attempt ran out of turns with a session to wrap up.
       let ranOutOfTurns = false;
       try {
@@ -991,6 +1099,7 @@ export const createClaudeCodeProvider = ({
           // the tokens the run spent before it broke, and those were spent.
           if (message.modelUsage) {
             attemptUsage = message.modelUsage;
+            attemptSdkSession = message.session_id;
           }
           // The input closes on the result, which ends the query, unless a
           // message steered in is still unlisted: the CLI took it too late
@@ -1055,7 +1164,7 @@ export const createClaudeCodeProvider = ({
         // counts on the error result, and a failed harness turn that
         // reported nothing would leave the run unreconcilable against
         // Anthropic's own numbers — the only external check this has.
-        reportUsage(attemptUsage);
+        reportUsage(attemptUsage, attemptSdkSession);
       }
     };
 
@@ -1063,7 +1172,8 @@ export const createClaudeCodeProvider = ({
     let wrappedUp = false;
     const wrapUp = async (sdkSessionId: string): Promise<void> => {
       refuseTools = true;
-      let attemptUsage: Record<string, ClaudeCodeModelUsage> | undefined;
+      let attemptUsage: ModelTotals | undefined;
+      let attemptSdkSession: string | undefined;
       resetIdleTimer();
       try {
         for await (const message of queryFn({
@@ -1082,6 +1192,7 @@ export const createClaudeCodeProvider = ({
           }
           if (message.modelUsage) {
             attemptUsage = message.modelUsage;
+            attemptSdkSession = message.session_id ?? sdkSessionId;
           }
           if (message.subtype === 'success' && !message.is_error) {
             completed = true;
@@ -1094,7 +1205,7 @@ export const createClaudeCodeProvider = ({
           );
         }
       } finally {
-        reportUsage(attemptUsage);
+        reportUsage(attemptUsage, attemptSdkSession);
       }
     };
 

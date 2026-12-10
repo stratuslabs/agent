@@ -7,7 +7,11 @@ import {
   RAW_TURNS_METADATA_KEY,
   redactAnthropicRawTurns,
 } from '@stratusagent/provider-anthropic';
-import { DEFAULT_CODEX_MODEL, TOOL_CALL_EXTRAS_METADATA_KEY } from '@stratusagent/providers';
+import {
+  DEFAULT_CODEX_MODEL,
+  SDK_SESSION_USAGE_METADATA_KEY,
+  TOOL_CALL_EXTRAS_METADATA_KEY,
+} from '@stratusagent/providers';
 import {
   DEFAULT_OPENAI_MODEL,
   PROVIDER_STATE_METADATA_KEYS,
@@ -33,6 +37,12 @@ test('the Anthropic names state keeps are the adapter\'s own', () => {
   assert.equal(DEFAULT_ANTHROPIC_MODEL, ADAPTER_DEFAULT_MODEL);
   assert.equal(ANTHROPIC_RAW_TURNS_METADATA_KEY, RAW_TURNS_METADATA_KEY);
   assert.ok(PROVIDER_STATE_METADATA_KEYS.includes(RAW_TURNS_METADATA_KEY));
+});
+
+test('the Claude Code usage totals stay with the transcript they were counted on', () => {
+  // A fresh transcript starts a fresh SDK session, whose running total
+  // starts from nothing.
+  assert.ok(PROVIDER_STATE_METADATA_KEYS.includes(SDK_SESSION_USAGE_METADATA_KEY));
 });
 
 test('defaultModelFor names each built-in provider\'s default model', () => {
