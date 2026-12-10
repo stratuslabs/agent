@@ -1,6 +1,16 @@
 # Release smoke check
 
-One command, run before a release PR merges:
+CI runs it on a GitHub-hosted macOS runner
+(`.github/workflows/release-smoke.yml`) in two places:
+
+- On a release pull request, one whose head branch is `release-<version>`
+  or `<name>/release-<version>`, as the `release smoke` job.
+- On the tag, in the Release workflow. Its publish job needs the check to
+  pass, so the `release` environment's approval is only asked for after it
+  has.
+
+To run it yourself, on a branch from the Actions tab (**Release smoke
+check**, Run workflow) or locally:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -33,10 +43,10 @@ Each check prints `PASS`, `FAIL` or `NOT RUN`, then a summary line.
 
 - Exit `0`: every check passed.
 - Exit `1`: a check failed. The daemon's output follows the failures.
-- Exit `2`: nothing failed, but a check could not run. This is not a pass.
-  The usual cause is a shell that is itself sandboxed, such as an agent's
-  `shell.run`: macOS cannot start a sandbox inside another one. Run it
-  from a plain terminal.
+- Exit `2`: nothing failed, but a check could not run. This is not a pass,
+  and it fails the CI job too. The usual cause is a shell that is itself
+  sandboxed, such as an agent's `shell.run`: macOS cannot start a sandbox
+  inside another one. Run it from a plain terminal or in CI.
 
 `--repo <dir>` checks another checkout, such as a tag's worktree, with this
 copy of the script. A checkout with no `node_modules` gets

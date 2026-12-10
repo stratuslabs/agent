@@ -6,7 +6,15 @@ on:
       - 'v*'
 
 jobs:
+  # The release smoke check on macOS, on the tagged commit. Publish needs it,
+  # so the release environment's approval is only asked for once it passed.
+  smoke:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-smoke.yml
+
   publish:
+    needs: smoke
     runs-on: ubuntu-latest
     # The release environment holds the publish credentials and needs a
     # required reviewer's approval before this job starts.

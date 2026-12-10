@@ -6,18 +6,20 @@
 
 ## Release smoke check
 
-<!-- Required before merge. Run from a plain terminal on macOS, not from a
-     shell that is itself sandboxed (an agent's shell.run is), at this
-     PR's head:
+<!-- Required before merge. CI runs it on macOS as the `release smoke` job
+     when this PR's branch is named release-<version> (or
+     <name>/release-<version>), and again on the tag before publishing.
+     Link the passing run for this PR's head. If CI can't run it (no macOS
+     runner for a long stretch), run it from a plain terminal on macOS, not
+     from a shell that is itself sandboxed (an agent's shell.run is):
 
        pnpm install --frozen-lockfile
        pnpm smoke:release
 
-     Paste the summary line and every FAIL or NOT RUN line. Exit 0 is the
-     only pass; NOT RUN means a check could not run there, so run it
-     somewhere it can. See scripts/release-smoke/README.md. -->
+     and paste the summary line and every FAIL or NOT RUN line. Exit 0 is
+     the only pass. See scripts/release-smoke/README.md. -->
 
-- Ran on (OS, Node, commit):
+- CI run (or OS, Node, commit for a local run):
 - Result:
 
 ## After tagging: canary
