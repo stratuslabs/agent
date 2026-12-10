@@ -2,7 +2,26 @@
 
 <!-- Version, from what, and whether it is a patch or a minor and why.
      List every default change and contract change a host must read
-     before upgrading, then the rest of what merged since the last tag. -->
+     before upgrading, then the rest of what merged since the last tag.
+
+     Add this version's section to CHANGELOG.md in this PR; a test fails
+     until it's there. The release workflow publishes that section as the
+     GitHub Release, so it is the release's public face.
+
+     Sections: "Before you upgrade" (what to do or expect; leave it out if
+     nothing), then "New", "Improved" and "Fixed".
+
+     Technical first, with a marketing ear. Readers are developers running
+     Stratus, so be accurate and specific: the command, the config key,
+     what behaves differently. Write it clearly, and make every item say
+     why it's worth caring about: a short bold lead with what it gets the
+     reader, then the specifics. Claim only what is true and checked; no
+     speed or quality claims without a measurement.
+
+     Public information only: no card keys or PR numbers, no teammate,
+     agent or client names, no private repos, internal hosts, paths or
+     Slack links, and nothing about products not yet announced. The test
+     catches keys, links and paths; the names are on the reviewer. -->
 
 ## Release smoke check
 

@@ -154,6 +154,7 @@ The reasoning:
 | Run it on a server, in Docker or under a system unit | [Deployment](https://github.com/stratuslabs/agent/blob/main/docs/guides/deployment.md) |
 | Understand souls, ids, and memory | [Agents](https://github.com/stratuslabs/agent/blob/main/docs/concepts/agents.md) · [Memory](https://github.com/stratuslabs/agent/blob/main/docs/concepts/memory.md) |
 | Fix a surprise | [Troubleshooting](https://github.com/stratuslabs/agent/blob/main/docs/guides/troubleshooting.md) |
+| See what changed in each release | [Changelog](https://github.com/stratuslabs/agent/blob/main/CHANGELOG.md) |
 
 The full index: [docs](https://github.com/stratuslabs/agent/blob/main/docs/README.md).
 

@@ -2,7 +2,9 @@
 
 `~/.stratus` is a real on-disk format — config, credentials, souls, and
 each agent's own [state directory](../reference/state-layout.md) — so
-upgrading is more than `npm install -g`. Two pieces handle it.
+upgrading is more than `npm install -g`. Two pieces handle it. What
+changed in each release, and what to do before upgrading to it, is in the
+[Changelog](../../CHANGELOG.md).
 
 ## State is versioned, and migrations run themselves
 
