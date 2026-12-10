@@ -8,8 +8,11 @@
      until it's there. The release workflow publishes that section as the
      GitHub Release. Write it for people running Stratus: "Before you
      upgrade" (what to do or expect; leave it out if nothing), then "New",
-     "Improved" and "Fixed", in plain words. No card keys, PR numbers or
-     internal names. -->
+     "Improved" and "Fixed", in plain words. Public information only: no
+     card keys or PR numbers, no teammate, agent or client names, no
+     private repos, internal hosts, paths or Slack links, and nothing about
+     products not yet announced. The test catches keys, links and paths;
+     the names are on the reviewer. -->
 
 ## Release smoke check
 

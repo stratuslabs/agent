@@ -192,6 +192,26 @@ test('CHANGELOG.md has user-facing notes for the version being released', async 
     /\b(?:AGT|AGE|AB|GUI|HQ|INF|SCA|SER|STL|STE|UP|WAV)-\d+\b|(?:^|[\s(])#\d+\b/m,
     'CHANGELOG.md names a card key or PR number',
   );
+  // Links go only to places anyone can open. Add a prefix here once it's
+  // checked to be public. Names that are internal (teammates, clients,
+  // products not yet announced) can't be listed in a public test without
+  // publishing them, so the release PR's review is what catches those.
+  const publicLinks = [
+    'https://github.com/stratuslabs/agent/',
+    'https://github.com/stratuslabs/plugins/',
+    'https://www.npmjs.com/package/@stratusagent/',
+  ];
+  for (const url of changelog.match(/https?:\/\/[^\s)>\]]*[^\s)>\].,;:]/g) ?? []) {
+    assert.ok(
+      publicLinks.some((prefix) => `${url}/`.startsWith(prefix)),
+      `CHANGELOG.md links somewhere not known to be public: ${url}`,
+    );
+  }
+  assert.doesNotMatch(
+    changelog,
+    /\/Users\/|\/home\/[a-z]|<[@#!][A-Z0-9]+>|\b[CU]0[A-Z0-9]{8,}\b/,
+    'CHANGELOG.md names a local path or a Slack id',
+  );
 });
 
 test('the CLI refuses Node versions below the floor its manifests declare', () => {
