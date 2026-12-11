@@ -69,6 +69,43 @@ const utf8Width = (lead: number | undefined): number => {
   return byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
 };
 
+/**
+ * What one byte of a page weighs as sent. The content reaches the model
+ * inside a JSON string, where a quote, a backslash or a line break is
+ * escaped to two characters and any other control character to six.
+ * Every other byte weighs one, never less than what it decodes to: a
+ * character outside ASCII takes as many bytes as it is wide and at most
+ * two UTF-16 units, and a byte that is not valid UTF-8 decodes to one.
+ */
+const sentWeight = (byte: number): number => {
+  if (byte === 0x22 || byte === 0x5c || byte === 0x0a || byte === 0x0d || byte === 0x09 || byte === 0x08 || byte === 0x0c) {
+    return 2;
+  }
+  return byte < 0x20 ? 6 : 1;
+};
+
+/**
+ * How many of `bytes` fit in `budget` as sent, ending on a whole
+ * character. Counted in raw bytes, a page dense with quotes, line breaks or
+ * other control characters reached the model at up to six times the cap.
+ * A first character that alone weighs more than the budget is still
+ * returned, so paging moves forward.
+ */
+const sentLength = (bytes: Buffer, budget: number): number => {
+  let sent = 0;
+  for (let at = 0; at < bytes.length; at += 1) {
+    sent += sentWeight(bytes[at]!);
+    if (sent > budget) {
+      let end = at;
+      while (end > 0 && isContinuation(bytes[end])) {
+        end -= 1;
+      }
+      return end > 0 ? end : Math.min(bytes.length, utf8Width(bytes[0]));
+    }
+  }
+  return bytes.length;
+};
+
 const readContained = async (
   resolved: ResolvedPath,
   maxBytes: number,
@@ -139,7 +176,9 @@ const readContained = async (
     const end = start + bytesRead;
     // Only a page that stops short of the end is trimmed to a character
     // boundary; the file's own last byte is where it ends, whole or not.
-    const kept = end < info.size ? wholeCharacterLength(read) : bytesRead;
+    // Then the page is held to the cap as sent, which leaves text with
+    // nothing to escape exactly as long as it was.
+    const kept = sentLength(read.subarray(0, end < info.size ? wholeCharacterLength(read) : bytesRead), maxBytes);
     const nextOffset = start + kept < info.size ? start + kept : undefined;
     return {
       content: read.subarray(0, kept).toString('utf8'),

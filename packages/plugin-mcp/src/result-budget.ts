@@ -11,7 +11,7 @@
  * transcript, in characters, counting the joined text and the JSON of
  * `structuredContent` separately.
  *
- * Every first-party tool caps what it returns — `fs.read` at 64 KB,
+ * Every first-party tool caps what it returns — `fs.read` at 40 KB,
  * `shell.run` and `browser.read` at 100 KB, `web.fetch` at 400 KB — and
  * a bridged result was the one that did not. Binary blocks already land on
  * disk rather than in the result, so this is about text, and text is the
