@@ -231,11 +231,20 @@ export interface AgentSlackConfig {
   /**
    * Channel ids where this agent answers every new top-level message from
    * an admitted sender without being mentioned — a channel that is "the
-   * place you talk to this agent". Threads there follow the soul's
-   * `listens` like anywhere else. Per-agent only: the top-level `slack`
-   * block refuses it, since one channel cannot be every agent's home.
+   * place you talk to this agent". An untagged reply in a thread there
+   * that is this agent's is answered too, unless `homeThreads` is
+   * `false`. Per-agent only: the top-level `slack` block refuses it,
+   * since one channel cannot be every agent's home.
    */
   homeChannels?: string[];
+  /**
+   * In this agent's home channels, whether an untagged reply from an
+   * admitted sender in a thread the agent holds is answered as if it
+   * named the agent, whatever the soul's `listens` says. `true`, the
+   * default; `false` leaves those replies to `listens`, as anywhere else.
+   * Per-agent only, like `homeChannels`.
+   */
+  homeThreads?: boolean;
   /**
    * Whether this agent answers when another team agent's Slack bot
    * mentions it. Off by default. At the top level it turns it
@@ -259,7 +268,7 @@ export interface AgentSlackConfig {
  * Read only from a **trusted** config, like `principals`: how the daemon
  * posts into the operator's workspace is not a cloned repository's call.
  */
-export interface SlackConfig extends Omit<AgentSlackConfig, 'homeChannels' | 'agentMentionsFrom'> {
+export interface SlackConfig extends Omit<AgentSlackConfig, 'homeChannels' | 'homeThreads' | 'agentMentionsFrom'> {
   /** Per-agent overrides, keyed by agent id. */
   agents?: Record<string, AgentSlackConfig>;
   /**

@@ -2185,12 +2185,12 @@ test('the slack block sets each agent\'s reply mode, per agent over the default,
   }, 'test-config');
   assert.deepEqual(config.slack, { replies: 'stream', agents: { bea: { replies: 'final' }, cy: {}, dee: { replies: 'texts' } } });
   // Texting style is a third mode, opted into per agent.
-  assert.deepEqual(resolveAgentSlack(config.slack, 'dee'), { replies: 'texts', linkPreviews: true, busyReaction: true, homeChannels: [], agentMentions: false });
-  assert.deepEqual(resolveAgentSlack(config.slack, 'ava'), { replies: 'stream', linkPreviews: true, busyReaction: true, homeChannels: [], agentMentions: false });
-  assert.deepEqual(resolveAgentSlack(config.slack, 'bea'), { replies: 'final', linkPreviews: true, busyReaction: true, homeChannels: [], agentMentions: false });
-  assert.deepEqual(resolveAgentSlack(config.slack, 'cy'), { replies: 'stream', linkPreviews: true, busyReaction: true, homeChannels: [], agentMentions: false });
+  assert.deepEqual(resolveAgentSlack(config.slack, 'dee'), { replies: 'texts', linkPreviews: true, busyReaction: true, homeChannels: [], homeThreads: true, agentMentions: false });
+  assert.deepEqual(resolveAgentSlack(config.slack, 'ava'), { replies: 'stream', linkPreviews: true, busyReaction: true, homeChannels: [], homeThreads: true, agentMentions: false });
+  assert.deepEqual(resolveAgentSlack(config.slack, 'bea'), { replies: 'final', linkPreviews: true, busyReaction: true, homeChannels: [], homeThreads: true, agentMentions: false });
+  assert.deepEqual(resolveAgentSlack(config.slack, 'cy'), { replies: 'stream', linkPreviews: true, busyReaction: true, homeChannels: [], homeThreads: true, agentMentions: false });
   // No block at all: the default is the reply posted once, finished.
-  assert.deepEqual(resolveAgentSlack(undefined, 'ava'), { replies: 'final', linkPreviews: true, busyReaction: true, homeChannels: [], agentMentions: false });
+  assert.deepEqual(resolveAgentSlack(undefined, 'ava'), { replies: 'final', linkPreviews: true, busyReaction: true, homeChannels: [], homeThreads: true, agentMentions: false });
   // A misspelling is refused rather than read as the default, which would
   // look like the setting silently did nothing.
   assert.throws(
@@ -2266,8 +2266,8 @@ test('slack homeChannels is per-agent, deduplicated, and refuses anything but ch
   const config = validateConfigFile({
     slack: { agents: { atlas: { homeChannels: ['C0EXAMPLE01', 'C0EXAMPLE01', 'G0PRIVATE1'] } } },
   }, 'test-config');
-  assert.deepEqual(resolveAgentSlack(config.slack, 'atlas'), { replies: 'final', linkPreviews: true, busyReaction: true, homeChannels: ['C0EXAMPLE01', 'G0PRIVATE1'], agentMentions: false });
-  assert.deepEqual(resolveAgentSlack(config.slack, 'blair'), { replies: 'final', linkPreviews: true, busyReaction: true, homeChannels: [], agentMentions: false });
+  assert.deepEqual(resolveAgentSlack(config.slack, 'atlas'), { replies: 'final', linkPreviews: true, busyReaction: true, homeChannels: ['C0EXAMPLE01', 'G0PRIVATE1'], homeThreads: true, agentMentions: false });
+  assert.deepEqual(resolveAgentSlack(config.slack, 'blair'), { replies: 'final', linkPreviews: true, busyReaction: true, homeChannels: [], homeThreads: true, agentMentions: false });
   // A shared home channel would have every agent answer every message.
   assert.throws(
     () => validateConfigFile({ slack: { homeChannels: ['C0EXAMPLE01'] } }, 'test-config'),
@@ -2280,6 +2280,25 @@ test('slack homeChannels is per-agent, deduplicated, and refuses anything but ch
       /Invalid slack\.agents\.atlas\.homeChannels/,
     );
   }
+});
+
+test('slack homeThreads is per-agent, on unless set false, and refuses anything but true or false', () => {
+  const config = validateConfigFile({
+    slack: { agents: { atlas: { homeChannels: ['C0EXAMPLE01'], homeThreads: false }, blair: { homeChannels: ['C0EXAMPLE02'] } } },
+  }, 'test-config');
+  assert.equal(resolveAgentSlack(config.slack, 'atlas').homeThreads, false);
+  assert.equal(resolveAgentSlack(config.slack, 'blair').homeThreads, true);
+  assert.equal(resolveAgentSlack(undefined, 'blair').homeThreads, true);
+  // It only means something next to an agent's own home channels.
+  assert.throws(
+    () => validateConfigFile({ slack: { homeThreads: false } }, 'test-config'),
+    /Invalid slack\.homeThreads in config test-config: homeThreads is per-agent/,
+  );
+  // "false" as a string would read as on.
+  assert.throws(
+    () => validateConfigFile({ slack: { agents: { atlas: { homeThreads: 'false' } } } }, 'test-config'),
+    /Invalid slack\.agents\.atlas\.homeThreads in config test-config: expected true or false, received "false"\./,
+  );
 });
 
 test('api.publicUrl loads as an http(s) address without a trailing slash, and anything else is refused', async () => {
