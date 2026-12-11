@@ -264,6 +264,7 @@ const pageOf = (whole: string, requested: unknown, maxChars: number): {
 
 const createFetchTool = (config: JsonObject): Tool => ({
   name: 'web.fetch',
+  activity: 'reading a web page',
   description: 'Retrieve a URL and return its readable text. No browser, no JavaScript.',
   // Gated: it reaches a service outside Stratus, on an address an agent
   // chose. The address policy decides *where*; approval decides *whether*.

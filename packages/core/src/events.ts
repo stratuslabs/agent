@@ -330,6 +330,33 @@ export type StratusEvent =
    */
   | { type: 'session.stopped-early'; sessionId: string; reason: StoppedEarlyReason; continuations: number }
   /**
+   * What the agent is doing right now, in plain words a channel can show or
+   * say while it works: a status line, a voice layer's filler, a device's
+   * screen. The gateway sends it as a tool call starts, on the conversation
+   * the call is for: the turn's own session, and the conversation that
+   * started a background task for each of the task's calls (`taskId`, the
+   * task that conversation started). `activity` is the tool's
+   * `Tool.activity`, or "using <tool name>" (`resolveToolActivity`).
+   * `workerAgentId` is the agent making the call, present when it is not
+   * `agentId`, the conversation's own.
+   *
+   * Sent only when the words change for that conversation, so a run of
+   * calls to one tool is one event; a turn or a task starting or ending
+   * there starts over, so a channel that cleared its status at a reply
+   * hears the next words. Never a call's input or result, and never reply
+   * text: the words are fixed on the tool before any call. A task's carry
+   * no turn: it outlives the turn that started it.
+   */
+  | {
+      type: 'session.activity';
+      sessionId: string;
+      agentId: string;
+      activity: string;
+      toolName: string;
+      taskId?: string;
+      workerAgentId?: string;
+    }
+  /**
    * A background task started, began waiting on a person, or ended:
    * `agent.delegate` with `background: true` wrote it, its
    * worker asked for an approval (`task.waiting-approval`, sent before the

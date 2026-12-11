@@ -125,6 +125,7 @@ export const MEMORY_TOOL_NAME = 'memory.remember';
  */
 export const createRememberTool = (store: AgentMemoryStore): Tool => ({
   name: MEMORY_TOOL_NAME,
+  activity: 'making a note',
   description: 'Save a fact to your long-term memory so you can recall it in future conversations on any channel. Never save a key, token, or password. When a fact you saved has changed, save the new one with supersedes rather than leaving two that disagree.',
   // The agent's own memory, keyed to the agent and read by nobody else.
   risk: 'safe',
@@ -199,6 +200,7 @@ export const createRecallTool = (store: Pick<AgentMemoryStore, 'search'>, option
   const now = clockOf(options);
   return {
     name: RECALL_TOOL_NAME,
+    activity: 'checking notes',
     description: 'Search your long-term memory for facts you have remembered. Your prompt carries only the pinned facts and a short recent tail; use this to find everything else, including facts that have expired.',
     risk: 'safe',
     // A search: what it counts toward ranking is derived, never the record.
@@ -264,6 +266,7 @@ export const FORGET_TOOL_NAME = 'memory.forget';
  */
 export const createForgetTool = (store: AgentMemoryStore): Tool => ({
   name: FORGET_TOOL_NAME,
+  activity: 'removing a note',
   description: 'Forget one of your remembered facts by its id (from memory.recall or memory.remember). It stops informing future conversations.',
   risk: 'safe',
   parameters: {
@@ -301,6 +304,7 @@ export const PIN_TOOL_NAME = 'memory.pin';
  */
 export const createPinTool = (store: AgentMemoryStore): Tool => ({
   name: PIN_TOOL_NAME,
+  activity: 'pinning a note',
   description: 'Keep one of your remembered facts in front of you every turn. The pinned set is small and capped, so pin only what you always need.',
   risk: 'safe',
   parameters: {

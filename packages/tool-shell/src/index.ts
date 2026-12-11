@@ -780,6 +780,7 @@ const LEDGER_READ_TIMEOUT_MS = 1_000;
 export const createShellTool = (config: JsonObject = {}, options: ShellToolOptions = {}): LocalCommandTool => {
   const tool = defineLocalCommandTool({
     name: 'shell.run',
+    activity: 'running a command',
     description: 'Run a shell command. The command is what gets approved, so write it plainly.',
     // `unknown`, because nobody can say: `git status` is the agent's own
     // work and `curl https://…` is a stranger's page, and they come back

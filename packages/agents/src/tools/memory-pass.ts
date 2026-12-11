@@ -218,6 +218,7 @@ export const createMemoryPassTools = (
 
   const remember: Tool = {
     name: MEMORY_TOOL_NAME,
+    activity: 'making a note',
     description: 'Save one lasting fact to your long-term memory. Use supersedes to replace a fact memory.recall showed you.',
     risk: 'safe',
     parameters: {

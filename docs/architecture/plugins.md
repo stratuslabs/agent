@@ -189,6 +189,35 @@ is `external`: a server's card in the thread would read as the agent's own
 words. A post reaches only the conversation the reply goes to, so it needs
 no approval of its own beyond the tool's `risk`.
 
+### What a call is doing, in words
+
+A tool may say, once, what a call of it is doing in a few plain words:
+`activity: 'checking notes'`, `'searching the web'`, `'running a command'`.
+Lowercase, no trailing punctuation, at most 40 characters
+(`ACTIVITY_MAX_CHARS`), so a channel can frame them: "is checking notes…"
+in a Slack status, "I'm checking notes" on a call. They are fixed text on
+the tool and never built from a call's input, because they go to a status
+everyone in the channel can see and to a voice plugin's model: no path,
+command, query or name. A tool without them, or with words that don't fit,
+reads "using <tool name>" (`resolveToolActivity` in core). Every tool
+Stratus ships has them; models are never shown them.
+
+A channel reads them from one bus event, `session.activity`, sent by the
+gateway as a call starts, on the conversation the call is for: the turn's
+own session, and the conversation that started a background task for each
+of that task's calls, with `taskId` (and `workerAgentId` when another
+agent is doing the work). So the conversation that handed work off keeps
+hearing what that work is doing until the task ends. It is sent only when
+the words change for a conversation, so ten `fs.read` calls in a row are
+one "reading a file", and a turn or task starting or ending there starts
+over. It never carries a call's input or result, or reply text. A channel
+filters it by its own `sessionId`, the way it already filters
+`tool.called`; one that wants nothing of it ignores it, and a plugin that
+also runs on an older core, which never sends it, keeps its own words as
+the fallback. A synchronous `agent.delegate` or a sub-agent's calls are
+told on their own sessions, not the caller's: the caller hears
+"handing off the work" while it waits.
+
 ### What the module exports
 
 `Plugin` describes the object the registry receives. It does not say how the

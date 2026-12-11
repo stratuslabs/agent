@@ -127,6 +127,7 @@ const ageOf = (startedAt: string, now: number): string => {
 export const createTaskTools = (host: TaskToolsHost, { now = Date.now }: { now?: () => number } = {}): Tool[] => [
   {
     name: TASKS_TOOL_NAME,
+    activity: 'checking on tasks',
     description: 'List your background tasks (the ones agent.delegate started with background: true): every one still running or '
       + 'whose result hasn\'t reached its conversation yet, then your most recent finished ones. Each has its id, status, worker, '
       + 'age and step count. Report a task\'s state from this list or from its notice, never from memory of what you meant to do.',
@@ -142,6 +143,7 @@ export const createTaskTools = (host: TaskToolsHost, { now = Date.now }: { now?:
   },
   {
     name: CANCEL_TASK_TOOL_NAME,
+    activity: 'stopping a task',
     description: 'Stop one of your background tasks by its id. A stopped task is not resumed, and a notice in its conversation '
       + 'says it was stopped. A task that already finished is left as it is, and its result still arrives.',
     risk: 'gated',
@@ -187,6 +189,7 @@ export const createTaskTools = (host: TaskToolsHost, { now = Date.now }: { now?:
   },
   {
     name: MESSAGE_TASK_TOOL_NAME,
+    activity: 'updating a task',
     description: 'Pass a follow-up about one of your running background tasks into it: an edit, a correction, something to '
       + 'add. It joins the task\'s running turn at its next step. Only the conversation that started the task can do this. '
       + 'A task that has ended takes nothing; start a new one instead. If the task ends before reading it, its result says so.',

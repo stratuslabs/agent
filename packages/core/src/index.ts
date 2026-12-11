@@ -926,6 +926,7 @@ export {
 
 // The tool contract, in its own module (see the top of tools.ts).
 export {
+  ACTIVITY_MAX_CHARS,
   type ApprovalContext,
   type ApprovalDecision,
   type ApprovalPolicy,
@@ -951,6 +952,7 @@ export {
   raiseRiskTo,
   renderToolResultContent,
   resolveCallRisk,
+  resolveToolActivity,
   resolveToolRisk,
   type SkillRequirementFinding,
   type Tool,

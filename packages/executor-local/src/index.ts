@@ -154,6 +154,8 @@ export interface LocalCommandToolDefinition {
   risk?: ToolRisk;
   /** See Tool.outputTrust in @stratusagent/core. Omitted means `agent`. */
   outputTrust?: TrustLevel;
+  /** See Tool.activity in @stratusagent/core. */
+  activity?: string;
   /** See Tool.trustBeforeCall in @stratusagent/core. */
   trustBeforeCall?(session: Session): TrustLevel | undefined | Promise<TrustLevel | undefined>;
   createCommand(
@@ -221,6 +223,7 @@ export const defineLocalCommandTool = ({
   parameters,
   risk,
   outputTrust,
+  activity,
   trustBeforeCall,
   createCommand,
   settleTrust,
@@ -234,6 +237,7 @@ export const defineLocalCommandTool = ({
   // processes, so it is the last place a declared risk should go missing.
   ...(risk ? { risk } : {}),
   ...(outputTrust ? { outputTrust } : {}),
+  ...(activity !== undefined ? { activity } : {}),
   ...(trustBeforeCall ? { trustBeforeCall } : {}),
   runtime: 'local-command',
   createCommand,

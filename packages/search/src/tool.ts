@@ -141,6 +141,7 @@ export const createWebSearchTool = (options: WebSearchToolOptions): Tool => {
 
   return {
     name: WEB_SEARCH_TOOL_NAME,
+    activity: 'searching the web',
     description:
       'Search the web and get back titles, URLs, and snippets. Returns results to read with web.fetch — it does not fetch them.',
     // A query acts on nothing, and the risk model grades acting on the

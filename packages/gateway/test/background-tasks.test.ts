@@ -1687,3 +1687,31 @@ test('time limit: a task stopped before its limit ends cancelled, and the limit 
     await fixture.stop();
   }
 });
+
+test('a conversation hears its own calls and its background task\'s calls in plain words, and the task\'s carry the task', async () => {
+  const events: StratusEvent[] = [];
+  const fixture = await taskGateway({ tasks: { enabled: true }, onEvent: (event) => events.push(event) });
+  try {
+    const origin = 'fixture:ava:C9';
+    const result = fixture.delegated(await fixture.ask(origin, { to: 'mia', prompt: 'GATED', background: true }));
+    assert.equal(result.ok, true, result.error);
+    const task = (result.output as { task: string }).task;
+    const row = await fixture.settled(task);
+    assert.equal(row.status, 'completed');
+
+    const told = events.filter((event): event is Extract<StratusEvent, { type: 'session.activity' }> =>
+      event.type === 'session.activity' && event.sessionId === origin);
+    // The kernel tool's own words for the turn's call, and a plugin tool
+    // without any read as its name, from the worker's session.
+    assert.deepEqual(told, [
+      { type: 'session.activity', sessionId: origin, agentId: 'ava', activity: 'handing off the work', toolName: 'agent.delegate' },
+      { type: 'session.activity', sessionId: origin, agentId: 'ava', activity: 'using fixture.gated', toolName: 'fixture.gated', taskId: task, workerAgentId: 'mia' },
+    ]);
+    // Said as the worker's call starts, not once it is done.
+    const toldAt = events.indexOf(told[1]!);
+    const doneAt = events.findIndex((event) => event.type === 'tool.completed' && event.result.toolName === 'fixture.gated');
+    assert.ok(toldAt >= 0 && toldAt < doneAt, `${toldAt} < ${doneAt}`);
+  } finally {
+    await fixture.stop();
+  }
+});
