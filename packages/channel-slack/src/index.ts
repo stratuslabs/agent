@@ -60,6 +60,7 @@ import { createAdmitter } from './admission.ts';
 import { createInbound } from './inbound.ts';
 import { readNamedFile } from './uploads.ts';
 import { addressTeammates } from './teammates.ts';
+import { createTaskStatus, type TaskStatus } from './task-status.ts';
 import type {
   SlackAdapterOptions,
   SlackAgentConfig,
@@ -426,6 +427,28 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
    * the one queued ahead of it — see `ReplyRenderer.after`.
    */
   const replyOrder = new Map<string, Promise<void>>();
+  /**
+   * By conversation, the renderers whose turn has begun and has not yet
+   * posted everything: they own its status. Not `renderers`, which a turn
+   * leaves as its dispatch settles, before its slow final posts.
+   */
+  const statusOwners = new Map<string, Set<ReplyRenderer>>();
+  const ownerOf = (sessionId: string): ReplyRenderer | undefined => statusOwners.get(sessionId)?.values().next().value;
+  /**
+   * A conversation's background tasks, in its status between its turns.
+   * A turn's renderer owns the status from the moment the turn begins
+   * until it has posted everything it will.
+   */
+  const newTaskStatus = (): TaskStatus => createTaskStatus({
+    warn,
+    turnShowing: (sessionId) => ownerOf(sessionId) !== undefined,
+    headTarget: (sessionId) => renderers.get(sessionId)?.[0]?.statusTarget(),
+    ownerTarget: (sessionId) => ownerOf(sessionId)?.statusTarget(),
+    reassert: (sessionId) => (ownerOf(sessionId) ?? renderers.get(sessionId)?.[0])?.refreshLoading(),
+  });
+  let taskStatus = newTaskStatus();
+  /** Renderers whose posting already hands the status back, so a turn reported running twice hands it back once. */
+  const handsStatusBack = new WeakSet<ReplyRenderer>();
   /**
    * Files a turn nobody here rendered produced — a recovery's screenshot,
    * say — keyed by session, waiting for the turn's outcome to be posted so
@@ -1955,6 +1978,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
             for (const queue of renderers.values()) {
               queue[0]?.appPosted(web, channelId, thread);
             }
+            taskStatus.appPosted(web, channelId, thread);
           }
         }
         return first ?? { channel: channelId, ts: '' };
@@ -2490,9 +2514,19 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           track(settleCredentialPost(event));
           return;
         }
+        if (event.type === 'task.started') {
+          taskStatus.started(event.sessionId, event.taskId);
+        }
         // A background task has ended: a Stop's line naming it may go out.
         if (event.type === 'task.completed' || event.type === 'task.failed' || event.type === 'task.cancelled' || event.type === 'task.interrupted') {
           noteTaskEnded(event);
+          taskStatus.ended(event.sessionId, event.taskId);
+        }
+        // A background task's call: its words go in the conversation's
+        // status once no turn there is showing its own. The renderer below
+        // hears them too, for the words of its own calls.
+        if (event.type === 'session.activity' && event.taskId !== undefined) {
+          taskStatus.activity(event);
         }
         if (event.type === 'tool.approval-resolved') {
           if (askingAfterLine.has(event.requestId)) {
@@ -2533,6 +2567,21 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         const active = gateway.activeTurnId?.(event.sessionId);
         if (event.type === 'session.updated' && event.status === 'running' && head && (!exact || active === head.turnId)) {
           head.beginTurn();
+          taskStatus.turnBegan(event.sessionId, head.statusTarget());
+          if (!handsStatusBack.has(head)) {
+            handsStatusBack.add(head);
+            const sessionId = event.sessionId;
+            const owners = statusOwners.get(sessionId) ?? new Set<ReplyRenderer>();
+            owners.add(head);
+            statusOwners.set(sessionId, owners);
+            void head.posted.then(() => {
+              owners.delete(head);
+              if (owners.size === 0 && statusOwners.get(sessionId) === owners) {
+                statusOwners.delete(sessionId);
+              }
+              taskStatus.turnPosted(sessionId, head.statusTarget());
+            });
+          }
         }
         // A renderer at the head that has not seen its turn start is
         // queued behind the turn ending now, and its placeholder is
@@ -2603,6 +2652,8 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           track(report.then(() => {}).finally(() => {
             claim?.release();
             head?.refreshLoading();
+            // Its post took down a running task's status too.
+            taskStatus.turnPosted(event.sessionId, undefined);
           }));
           return;
         }
@@ -2615,6 +2666,8 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           track(report.then(() => {}).finally(() => {
             claim?.release();
             head?.refreshLoading();
+            // Its post took down a running task's status too.
+            taskStatus.turnPosted(event.sessionId, undefined);
           }));
           return;
         }
@@ -2723,6 +2776,11 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       }
       unsubscribe?.();
       unsubscribe = undefined;
+      // A task does not outlive the process that ran it, so a status one
+      // is showing would only stand until Slack's own timeout.
+      await taskStatus.stop();
+      taskStatus = newTaskStatus();
+      statusOwners.clear();
       clearTaskStops();
       gatewayRef = undefined;
       connections.length = 0;
