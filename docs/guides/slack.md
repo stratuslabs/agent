@@ -356,11 +356,14 @@ placeholder, the reply is edited in as before and the tagged agent misses it.
 To have an agent read more like someone texting, set `texts`: it works the
 way `final` does, but each paragraph of a reply is posted as a message of
 its own, in order, in the same thread. The words before a tool are split the
-same way. A code block, a list, a heading with the paragraph under it, and a
-line ending in a colon with what it introduces each stay in one message. A
-reply is at most five messages, and anything past the fifth paragraph stays
-together in the last one. A reply that tags another agent is the exception
-and goes out as one message, because the tagged agent reads only a message
+same way. A code block, a quote, a list, a heading with the paragraph under
+it, and a line ending in a colon with what it introduces each stay in one
+message. Every Slack agent is told to put anything meant to be copied, such
+as a draft or a command, in one code block, or in one quote when its
+formatting should come along, so it arrives whole. A reply is at most five
+messages, and anything past the fifth paragraph stays together in the last
+one. A reply that tags another agent is the exception and goes out as one
+message, because the tagged agent reads only a message
 that names it, so a split reply would reach it as the tagged paragraph
 alone. Another agent here means an agent on this daemon, one on the agent's
 `agentMentions` team, or anyone Slack says is a bot (asked once per user
@@ -713,7 +716,10 @@ already turns on for approval buttons; no scope is added.
   "Where you are" section: links, emphasis, lists, quotes, and code show,
   ordinary Markdown with `[label](url)` links is converted, and headings and
   tables come out as bold lines and a plain-text grid. So an agent links
-  what it mentions instead of guessing whether Slack can show a link.
+  what it mentions instead of guessing whether Slack can show a link. The
+  same line asks it to put anything meant to be copied, such as a draft or a
+  command, in one code block (pastes as plain text) or one quote (keeps its
+  formatting), so it can be copied in one go.
 - **Bookmarks** — a `message.read` of a channel's top level also returns the
   channel's bookmarks. It needs the `bookmarks:read` scope, which the
   manifest asks for. An app created before it should have the scope added

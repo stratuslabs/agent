@@ -207,8 +207,8 @@ export type PrincipalsAdmit = 'anyone' | 'principals';
  * posts a placeholder at once and edits it as the reply is written, which
  * is how every reply looked before `final` existed. `texts` is `final`
  * with each paragraph posted as a message of its own, the way a person
- * texts: code blocks, lists and a heading with its paragraph stay whole,
- * and a reply is at most five messages.
+ * texts: code blocks, quotes, lists and a heading with its paragraph stay
+ * whole, and a reply is at most five messages.
  */
 export type SlackReplyMode = 'final' | 'stream' | 'texts';
 

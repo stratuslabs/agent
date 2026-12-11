@@ -60,6 +60,35 @@ test('an emoji at the end of a paragraph is not an introduction', () => {
   assert.deepEqual(textingParts('Shipped :tada:\n\nNext up is 949.'), ['Shipped :tada:', 'Next up is 949.']);
 });
 
+test('a quote with blank lines between its paragraphs stays one message', () => {
+  // A draft meant to be copied: split at each paragraph, it could not be
+  // copied in one go.
+  const draft = '> Hi Sam,\n\n> Thanks for the call today. The plan is below.\n\n> Best,\n> Blair';
+  assert.deepEqual(
+    textingParts(`Here is the draft:\n\n${draft}\n\nWant me to send it?`),
+    [`Here is the draft:\n\n${draft}`, 'Want me to send it?'],
+  );
+  assert.deepEqual(textingParts(`One sec.\n\n${draft}\n\nDone.`), ['One sec.', draft, 'Done.']);
+});
+
+test('a quote paragraph continues a quote that started under a line of prose or ran on without its marker', () => {
+  assert.deepEqual(
+    textingParts('Draft below\n> Hi Sam,\nthanks for the call\n\n > Best,\n > Blair\n\nAfter.'),
+    ['Draft below\n> Hi Sam,\nthanks for the call\n\n > Best,\n > Blair', 'After.'],
+  );
+});
+
+test('two quotes with a paragraph of prose between them are separate messages', () => {
+  assert.deepEqual(
+    textingParts('> Option A\n\nThat one is shorter.\n\n> Option B'),
+    ['> Option A', 'That one is shorter.', '> Option B'],
+  );
+});
+
+test('a greater-than sign mid-line is not a quote', () => {
+  assert.deepEqual(textingParts('p90 > 10 s\n\n> quoted'), ['p90 > 10 s', '> quoted']);
+});
+
 test('a heading on its own stays with the paragraph under it', () => {
   assert.deepEqual(textingParts('## Result\n\nAll green.\n\nNext up is 949.'), ['## Result\n\nAll green.', 'Next up is 949.']);
 });
