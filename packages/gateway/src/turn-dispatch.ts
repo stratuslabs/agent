@@ -32,7 +32,7 @@ import {
   ROLLED_OVER_TO_METADATA_KEY,
   SUB_AGENT_METADATA_KEY,
 } from './session-keys.ts';
-import { assertStateCompatible, type RuntimeConfig, type StateEnvironment } from '@stratusagent/state';
+import { assertStateCompatible, runtimeAtEffort, type RuntimeConfig, type StateEnvironment } from '@stratusagent/state';
 
 /** What the turn dispatch closes over in `createGateway`. */
 export interface TurnDispatchDeps {
@@ -171,8 +171,10 @@ export const createTurnDispatch = ({
     }
 
     // A front turn runs on the agent's own runtime, its fallback included:
-    // only its tools, step cap and prompt note differ.
-    const config = await runtimeForAgent(source);
+    // only its tools, step cap, prompt note and, when `front:` names one,
+    // its effort differ.
+    const agentConfig = await runtimeForAgent(source);
+    const config = front?.effort !== undefined ? runtimeAtEffort(agentConfig, front.effort) : agentConfig;
     const runner = runnerFor(config, source.definition.id, subAgent !== undefined, front !== undefined);
     // Which executor the turn's tool calls run through — the built-in
     // under the name `stratus run` has always recorded, a contributed one

@@ -53,6 +53,8 @@ test('front: round-trips through the soul writer, an empty block, an empty tools
     'front:\n  tools: []\n',
     'front:\n  model: claude-haiku-5-5\n',
     'front:\n  model: claude-haiku-5-5\n  provider: anthropic\n  tools:\n    - fs.read\n',
+    'front:\n  effort: low\n',
+    'front:\n  effort: medium\n  tools:\n    - fs.read\n',
   ]) {
     const soul = parseSoul(soulWith(frontmatter));
     const reread = parseSoul(formatSoul(soul));
@@ -65,6 +67,21 @@ test('front: round-trips through the soul writer, an empty block, an empty tools
   // An older block's model stays in the file a rewrite leaves, since a
   // build from before this one refuses a front: without it.
   assert.match(formatSoul(parseSoul(soulWith('front:\n  model: claude-haiku-5-5\n'))), /^front:\n {2}model: claude-haiku-5-5$/m);
+});
+
+test('front: effort: is the effort a front turn runs at, apart from the agent\'s own', () => {
+  const soul = parseSoul(soulWith('effort: high\nfront:\n  effort: low\n'));
+  assert.deepEqual(soul.front, { effort: 'low' });
+  assert.equal(soul.effort, 'high');
+  assert.deepEqual(parseSoul(soulWith('front:\n  effort: medium\n  tools: [fs.read]\n')).front, { effort: 'medium', tools: ['fs.read'] });
+  // Unset, a front turn runs at the agent's effort, as before the key existed.
+  assert.equal(parseSoul(soulWith('effort: high\nfront:\n')).front?.effort, undefined);
+  // Strict like the soul's own effort: a misspelled level would leave the
+  // front at the agent's effort, the thing the key exists to change.
+  assert.throws(
+    () => parseSoul(soulWith('front:\n  effort: fast\n')),
+    /Soul frontmatter front: effort: "fast" is not an effort level; use one of low, medium, high, xhigh, max\./,
+  );
 });
 
 test('a field edit that leaves front: alone keeps it in the rewritten soul', () => {

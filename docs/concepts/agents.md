@@ -393,6 +393,7 @@ model: claude-opus-5-5
 tools: ["*"]
 front:
   # tools: [fs.read, ...]     optional; replaces the quick set below
+  # effort: low               optional; front turns only, see below
 ---
 ```
 
@@ -418,12 +419,19 @@ front:
   continuing.
 - **The agent's own model.** A front turn runs on the model and provider
   every other turn of the agent runs on, its configured fallback included.
+- **Its own effort, optionally.** `front.effort` (`low`, `medium`, `high`,
+  `xhigh` or `max`) sets how hard the model works on front turns, so a
+  person waiting gets a first answer sooner from the same model, while
+  background tasks, schedules and triggers keep the soul's own `effort:`.
+  It is lowered per model and reaches the fallback the same way `effort:`
+  does, and `stratus serve` logs what front turns are sent. Without it,
+  front turns run at the soul's `effort:`.
 - **Same agent.** One name, one memory, one set of credentials and one Slack
   app. The front is told in its prompt that it is the conversation side and
   to hand longer work, or anything needing more than a couple of rounds of
   tool calls, to a background task, and to start that task rather than say
   something cannot be done when its own tools cannot settle it, so the soul
-  does not have to say it. `effort:` applies to front turns too.
+  does not have to say it.
 
 In 0.15 the block named a model of its own, `front.model`, and optionally
 `front.provider`. A soul that still names them loads, and they are ignored:
@@ -435,8 +443,9 @@ control API's `GET /agents` show the front on the agent's own model.
 
 A 0.15 build refuses a `front:` block with no `model:` line, and a build from
 before 0.15 refuses any `front:` block, as it refuses any key it does not
-know. Before going back to one, add a `model:` line to the block (0.15) or
-remove the block. Deleting the block turns the front off; nothing else is
+know. A build from before `front.effort` existed refuses an `effort:` line in
+the block. Before going back to one, remove that line, add a `model:` line to
+the block (0.15) or remove the block. Deleting the block turns the front off; nothing else is
 left behind.
 
 ## Deleting an agent

@@ -322,7 +322,8 @@ looking to find out what is running.
 ### `front` runs on the agent's own model
 
 An agent whose soul has a `front:` block carries it in `GET /agents` as
-`front: { model?, tools? }`: `tools` as the soul writes it, and `model`, the
+`front: { model?, tools?, effort? }`: `tools` and `effort` as the soul writes
+them, and `model`, the
 one its conversation turns run on, which is always the agent's own, the same
 as `runsOn.model` and absent when that is (see
 [Front](../../docs/concepts/agents.md#front)). A `model` or `provider` an

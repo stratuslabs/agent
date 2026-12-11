@@ -2,6 +2,7 @@ import {
   BUILTIN_PROVIDER_NAMES,
   describeEffort,
   resolveEffort,
+  type EffortLevel,
   ToolRegistry,
   type AgentModelContext,
   type ContributionRegistry,
@@ -459,32 +460,69 @@ export const runsOnHarness = (
   config.provider === 'codex' || (config.provider === 'anthropic' && Boolean(config.authToken) && !config.apiKey);
 
 /**
- * What a run's effort setting does, for the daemon log: the agent's soul
+ * What a run's effort settings do, for the daemon log: the agent's soul
  * asked for a level, and this says what each model serving it is sent,
- * on which runtime. `undefined` when the soul sets no effort — those
- * agents send none and stay on each model's default.
+ * on which runtime, and then the same for its front turns when the soul's
+ * `front:` names an effort of its own. `undefined` when the soul sets
+ * neither — those agents send none and stay on each model's default.
  *
  * Read from the resolved config, the same fields provider construction
- * reads, so the line cannot describe a request the providers do not make.
+ * reads (and, for front turns, {@link runtimeAtEffort}'s), so the line
+ * cannot describe a request the providers do not make.
  */
 export const describeRuntimeEffort = (config: RuntimeConfig): string | undefined => {
   const requested = config.soul?.effort;
-  if (requested === undefined || config.provider === 'demo') {
+  const frontRequested = config.soul?.front?.effort;
+  if (config.provider === 'demo' || (requested === undefined && frontRequested === undefined)) {
     return undefined;
   }
   const agent = config.soul?.agent.id ?? 'default agent';
   const source = config.soulPath ? `soul ${config.soulPath}` : 'soul';
-  const primary = config.provider === 'anthropic'
-    ? `${agent}: effort ${describeEffort(config.model, resolveEffort(config.model, requested))} on ${config.model} via ${runsOnHarness(config) ? 'Claude Code harness' : 'Messages API'}, from ${source}`
-    : `${agent}: effort not sent (asked ${requested} in ${source}; the ${config.provider} provider takes no effort setting)`;
-  const fallback = config.fallback;
-  if (!fallback) {
-    return primary;
+  const clauses: string[] = [];
+  if (requested !== undefined) {
+    const primary = config.provider === 'anthropic'
+      ? `effort ${describeEffort(config.model, resolveEffort(config.model, requested))} on ${config.model} via ${runsOnHarness(config) ? 'Claude Code harness' : 'Messages API'}, from ${source}`
+      : `effort not sent (asked ${requested} in ${source}; the ${config.provider} provider takes no effort setting)`;
+    const fallback = config.fallback;
+    clauses.push(fallback
+      ? `${primary}; fallback ${fallback.model}: ${fallback.provider === 'anthropic' && fallback.effort
+        ? describeEffort(fallback.model, resolveEffort(fallback.model, fallback.effort))
+        : `not sent (the ${fallback.provider} provider takes no effort setting)`}`
+      : primary);
   }
-  const fallbackEffort = fallback.provider === 'anthropic' && fallback.effort
-    ? describeEffort(fallback.model, resolveEffort(fallback.model, fallback.effort))
-    : `not sent (the ${fallback.provider} provider takes no effort setting)`;
-  return `${primary}; fallback ${fallback.model}: ${fallbackEffort}`;
+  if (frontRequested !== undefined) {
+    // Never the demo provider: `runtimeAtEffort` keeps the provider.
+    const front = runtimeAtEffort(config, frontRequested) as Exclude<RuntimeConfig, { provider: 'demo' }>;
+    const primary = front.provider === 'anthropic' && front.effort
+      ? `front turns: effort ${describeEffort(front.model, resolveEffort(front.model, front.effort))}`
+      : `front turns: effort not sent (asked ${frontRequested} in ${source}; the ${front.provider} provider takes no effort setting)`;
+    const fallback = front.fallback;
+    clauses.push(fallback
+      ? `${primary}, fallback ${fallback.model}: ${fallback.provider === 'anthropic' && fallback.effort
+        ? describeEffort(fallback.model, resolveEffort(fallback.model, fallback.effort))
+        : 'not sent'}`
+      : primary);
+  }
+  return `${agent}: ${clauses.join('; ')}`;
+};
+
+/**
+ * The runtime a front turn runs on when its soul's `front:` names an
+ * effort: the same model, provider and fallback, with that effort in place
+ * of the agent's. Only the Anthropic variant takes an effort, so any other
+ * primary keeps its config; an Anthropic fallback takes the front's effort
+ * the way it takes the agent's. Effort is a provider-construction input,
+ * so the gateway's runner key gives front turns a provider of their own.
+ */
+export const runtimeAtEffort = (config: RuntimeConfig, effort: EffortLevel): RuntimeConfig => {
+  if (config.provider === 'demo') {
+    return config;
+  }
+  const fallback = config.fallback?.provider === 'anthropic' ? { ...config.fallback, effort } : config.fallback;
+  if (config.provider === 'anthropic') {
+    return { ...config, effort, ...(fallback ? { fallback } : {}) };
+  }
+  return fallback === config.fallback ? config : { ...config, fallback } as RuntimeConfig;
 };
 
 /**
