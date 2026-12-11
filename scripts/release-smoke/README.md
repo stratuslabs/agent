@@ -52,6 +52,10 @@ Each check prints `PASS`, `FAIL` or `NOT RUN`, then a summary line.
 copy of the script. A checkout with no `node_modules` gets
 `pnpm install --frozen-lockfile` first. `--no-build` skips `pnpm build`.
 `--keep` leaves the scratch directory behind and prints where it is.
+Otherwise, at the end, it stops the daemon, waits for it to exit (killing it
+after 20 seconds), and then removes the scratch directory. A directory it
+still can't remove is reported and doesn't change the result, since the
+checks are what the run is for.
 
 ## The background task check
 

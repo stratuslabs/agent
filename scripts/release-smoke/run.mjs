@@ -53,14 +53,39 @@ const packs = path.join(install, 'packs');
 let daemon;
 let daemonLog = '';
 
+// Stops the daemon and waits for it to exit, so nothing writes into the
+// scratch home while it is removed. A daemon shutting down writes its last
+// log lines into logs/, and a removal racing it once failed a release run
+// with ENOTEMPTY after every check had passed.
+const stopDaemon = async () => {
+  if (!daemon || daemon.exitCode !== null || daemon.signalCode !== null) {
+    return;
+  }
+  const exited = new Promise((resolve) => daemon.once('exit', () => resolve(true)));
+  daemon.kill('SIGTERM');
+  if (!await Promise.race([exited, sleep(20_000).then(() => false)])) {
+    console.error('release-smoke: the daemon had not exited 20 seconds after SIGTERM, so it was killed');
+    daemon.kill('SIGKILL');
+    await Promise.race([exited, sleep(5_000)]);
+  }
+};
+
+// Synchronous, for the paths that exit straight after it (a failed step, a
+// signal), where the daemon may still be shutting down: the removal retries,
+// and one that still fails is said rather than thrown, since the scratch
+// directory is not what the run checks.
 const cleanup = () => {
-  if (daemon && daemon.exitCode === null) {
+  if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
     daemon.kill('SIGTERM');
   }
   if (keep) {
     console.log(`kept ${root}`);
-  } else {
-    rmSync(root, { recursive: true, force: true });
+    return;
+  }
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (error) {
+    console.error(`release-smoke: could not remove ${root} (${error instanceof Error ? error.message : String(error)})`);
   }
 };
 
@@ -438,6 +463,7 @@ if (results.some((result) => result.status === 'FAIL') && daemonLog) {
   console.error('--- daemon output (last 4000 chars)');
   console.error(daemonLog.slice(-4000));
 }
+await stopDaemon();
 cleanup();
 const failed = results.filter((result) => result.status === 'FAIL').length;
 const notRun = results.filter((result) => result.status === 'NOT RUN').length;
