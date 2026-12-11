@@ -163,6 +163,7 @@ export const createMoveTool = (
   protectedHolders: () => Promise<string[]>,
 ): Tool => ({
   name: 'fs.move',
+  activity: 'moving a file',
   description: 'Move or rename a file or directory inside this agent’s roots. Provenance labels move with it, so content from outside still reads as outside after the move. Refuses to overwrite.',
   // Gated like fs.write: it changes what is where, and outlives the turn.
   risk: 'gated',

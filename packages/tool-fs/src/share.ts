@@ -142,6 +142,7 @@ export const createShareTool = (
   serialized: KeyedSerializer,
 ): Tool => ({
   name: 'fs.share',
+  activity: 'sharing a file',
   description: 'Send a file inside one of this agent’s roots to the person you are replying to, such as an image, a PDF, or a CSV you made. What is sent is the file as it is now. In Slack it is posted in the thread as an attachment; where files cannot be shown, nothing is sent. Up to 50 MB.',
   // Safe for the reason `message.say` is: it reaches only the conversation
   // the reply goes to, and an agent that may read a file there may already

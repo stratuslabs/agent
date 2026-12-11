@@ -130,6 +130,10 @@ worker asks a person to approve a call (that `tool.approval-requested` names
 the task too), then `task.completed`, `task.failed`, `task.cancelled` or
 `task.interrupted` when it ends, recorded on the conversation that started
 it with the task id and its worker's session and agent. What it was asked and answered stays in those two sessions.
+What a conversation was told its agent is doing is `session.activity`: the
+tool and its fixed words ("checking notes"), plus the task id when the call
+was a background task's, recorded on the conversation that started it. One
+line each time the words change, never the call's input.
 See [Memory](../concepts/memory.md#where-a-fact-came-from). For
 what it records about a shell command — the scope, never the command — see
 [Shell commands](./shell.md#what-the-log-records-about-a-command). A call

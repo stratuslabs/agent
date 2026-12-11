@@ -833,6 +833,64 @@ test('a background task ending on the conversation is not activity for the watch
   }
 });
 
+test('a background task\'s activity told to the conversation is not activity for the watchdog of the turn running there', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'slow.md', '---\nname: Slow\nprovider: anthropic\nmodel: model-slow\n---\n\nYou stall.\n');
+  const warnings: string[] = [];
+  let gateway: ReturnType<typeof createGateway> | undefined;
+  // Once the provider is waited on, a task this conversation started tells
+  // it what it is doing every 50 ms for 3 s while the provider says
+  // nothing. That is the task working, not the provider, so the turn is
+  // still aborted about 1 s in.
+  let sent = 0;
+  let telling: NodeJS.Timeout | undefined;
+  let waitedOnAt = 0;
+  const fetchImpl = ((_url: unknown, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      if (init?.signal?.aborted) {
+        reject(new DOMException('aborted', 'AbortError'));
+        return;
+      }
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+      if (telling === undefined) {
+        waitedOnAt = Date.now();
+        telling = setInterval(() => {
+          if (sent >= 60) {
+            clearInterval(telling);
+            return;
+          }
+          sent += 1;
+          void gateway?.bus.emit({
+            type: 'session.activity',
+            sessionId: 'stalled-3',
+            agentId: 'slow',
+            activity: sent % 2 === 0 ? 'reading a file' : 'searching the web',
+            toolName: sent % 2 === 0 ? 'fs.read' : 'web.search',
+            taskId: 't_x',
+          });
+        }, 50);
+      }
+    })) as typeof fetch;
+  const env = { homeDir: home, cwd: home, processEnv: { ANTHROPIC_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  gateway = createGateway({ env, idleTimeoutMs: 1_000, warn: (line) => warnings.push(line) });
+  await gateway.start();
+  try {
+    await assert.rejects(
+      () => gateway.dispatch({ sessionId: 'stalled-3', agentId: 'slow', userMessage: 'hang' }),
+      (error: Error) => error instanceof RunAbortedError && /no activity/.test(error.message),
+    );
+    const waited = Date.now() - waitedOnAt;
+    assert.ok(waitedOnAt > 0, 'the provider was waited on');
+    assert.ok(waited < 2_500, `the watchdog fired ${waited}ms into the provider wait, not about 1000ms`);
+    assert.ok(sent >= 2, `activity was told during the stall (${sent})`);
+    const line = warnings.find((warning) => warning.startsWith('watchdog:'));
+    assert.doesNotMatch(line ?? '', /last heard: session\.activity/);
+  } finally {
+    clearInterval(telling);
+    await gateway.stop();
+  }
+});
+
 test('the idle watchdog stays off for non-streaming providers', async () => {
   const home = await newHome();
   await writeSoul(home, 'steady.md', '---\nname: Steady\nprovider: openai\nmodel: model-a\n---\n\nYou take your time.\n');

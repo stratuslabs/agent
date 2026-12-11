@@ -303,6 +303,23 @@ export const DEFAULT_TOOL_RISK: ToolRisk = 'gated';
 export const resolveToolRisk = (tool: Pick<Tool, 'risk'> | undefined): ToolRisk =>
   tool?.risk ?? DEFAULT_TOOL_RISK;
 
+/** The longest `Tool.activity` that is sent as the tool wrote it. */
+export const ACTIVITY_MAX_CHARS = 40;
+
+/**
+ * What a call of `toolName` is doing, in words a person can read or hear:
+ * the tool's own `activity`, or "using <tool name>" for a tool without
+ * usable words (none, blank, over `ACTIVITY_MAX_CHARS`, or carrying a line
+ * break or other control character, which no status line or voice can
+ * frame). One rule, so every channel says the same thing for a tool.
+ */
+export const resolveToolActivity = (tool: Pick<Tool, 'activity'> | undefined, toolName: string): string => {
+  const words = tool?.activity?.trim();
+  return words !== undefined && words.length > 0 && words.length <= ACTIVITY_MAX_CHARS && !/[\u0000-\u001f\u007f-\u009f]/.test(words)
+    ? words
+    : `using ${toolName}`;
+};
+
 const RISK_ORDER: Record<ToolRisk, number> = { safe: 0, gated: 1, dangerous: 2 };
 
 /**
@@ -921,6 +938,22 @@ export interface Tool {
    * (`READ_ONLY_CALLS_AT_ONCE`).
    */
   readOnly?: boolean;
+  /**
+   * What a call is doing, in a few plain words a person can read or hear
+   * while it runs: "checking notes", "searching the web", "running a
+   * command". The gateway sends them to the conversation the call is for
+   * (`session.activity`), background work included, so a channel shows
+   * the same words for every tool without a name table of its own.
+   *
+   * Fixed text on the tool, never built from a call's input: the words go
+   * to a Slack status everyone in the channel can see and to a voice
+   * plugin's model, so they must not carry a path, a command, a query or a
+   * name. Lowercase, no trailing punctuation, at most
+   * `ACTIVITY_MAX_CHARS` (40), so a channel can frame them ("is checking
+   * notes…", "I'm checking notes"). Omitted, or longer than that, the
+   * call reads "using <tool name>". Not advertised to models.
+   */
+  activity?: string;
   /**
    * The shell command this invocation would run, for a tool whose danger
    * lives in its arguments rather than in its identity.

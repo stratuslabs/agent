@@ -28,6 +28,7 @@ export const createWriteTool = (
   isProtected: () => Promise<ProtectedPathGuard>,
 ): Tool => ({
   name: 'fs.write',
+  activity: 'writing a file',
   description: 'Write a UTF-8 text file inside one of this agent’s roots.',
   // Gated, not safe: it acts on the world outside Stratus and outlives the
   // turn. Reading inside a root a human chose is the thing that does not.

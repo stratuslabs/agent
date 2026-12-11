@@ -300,6 +300,7 @@ export const createSearchTool = (
   isProtected: () => Promise<ProtectedPathGuard>,
 ): Tool => ({
   name: 'fs.search',
+  activity: 'searching files',
   description: 'Search file contents for literal text under one of this agent’s roots.',
   risk: 'safe',
   readOnly: true,

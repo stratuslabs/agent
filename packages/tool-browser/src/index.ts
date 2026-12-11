@@ -400,6 +400,7 @@ const createTools = (
 ): Tool[] => {
   const goto: Tool = {
     name: 'browser.goto',
+    activity: 'opening a web page',
     description: 'Open a URL in this conversation’s browser page.',
     risk: 'gated',
     // Every one of these four returns a page-supplied `title`, and `read`
@@ -433,6 +434,7 @@ const createTools = (
 
   const read: Tool = {
     name: 'browser.read',
+    activity: 'reading a web page',
     description: 'Read the current page as text, optionally navigating first.',
     risk: 'gated',
     outputTrust: 'external',
@@ -465,6 +467,7 @@ const createTools = (
 
   const screenshot: Tool = {
     name: 'browser.screenshot',
+    activity: 'taking a screenshot',
     description: 'Save a screenshot of the current page, return its path, and show it to you as an image.',
     risk: 'gated',
     outputTrust: 'external',
@@ -523,6 +526,7 @@ const createTools = (
 
   const act: Tool = {
     name: 'browser.act',
+    activity: 'working in the browser',
     description: 'Click or type on the current page.',
     // `gated`, and judged per site — see `originFor` below. It was
     // `dangerous` (a human every time, in every mode, so an installed

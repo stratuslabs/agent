@@ -694,6 +694,13 @@ asked or answered. A task outlives the turn that started it, so these carry
 no `turnId`. Its end goes out before its outcome is added to the
 conversation, and once: only a restored home that finds a task it had
 called finished was cut off sends `task.interrupted` after it.
+`session.activity` joined it with the activity feed: what the agent is doing
+in a tool's own fixed words (`activity`, `toolName`), sent as a call starts
+and only when the words change, on the conversation the call is for. A
+background task's calls are sent to the conversation that started it with
+`taskId` (and `workerAgentId` when another agent does the work), and carry
+no `turnId` for the same reason the task's events don't. Never a call's
+input or result.
 `task.waiting-approval` joined them when a task's worker asks a person to
 approve a call: sent just before the `tool.approval-requested` that
 carries the same `taskId`, and again for a later question once the earlier

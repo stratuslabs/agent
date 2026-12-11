@@ -133,6 +133,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
   return [
     {
       name: SCHEDULE_EVERY_TOOL_NAME,
+      activity: 'setting a schedule',
       description: 'Set a recurring schedule for yourself: an interval ("30m", "1d") or a five-field cron expression, the prompt each firing runs, and optionally the destination your reports are pre-authorized to post to. Creating a schedule needs human approval once; its firings then run unattended.',
       risk: 'gated',
       parameters: {
@@ -152,6 +153,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
     },
     {
       name: SCHEDULE_AT_TOOL_NAME,
+      activity: 'setting a schedule',
       description: 'Schedule a one-shot run of a prompt at a future time (ISO-8601). Needs human approval once; the firing then runs unattended.',
       risk: 'gated',
       parameters: {
@@ -178,6 +180,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
     },
     {
       name: SCHEDULE_ON_TOOL_NAME,
+      activity: 'setting a schedule',
       description: 'Set an event trigger for yourself: when a delivery from an operator-configured event source (like "github") passes your filter, run your prompt with the event appended. '
         + 'The filter uses the CloudEvents dialects exact, prefix, suffix, all, any and not over attributes such as type, subject, actor and author; a key like "data.review.body" matches a string inside the event\'s data. '
         + 'The event text is from outside, so the turn runs labeled external. Needs human approval once; firings then run unattended.',
@@ -233,6 +236,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
     },
     {
       name: SCHEDULE_LIST_TOOL_NAME,
+      activity: 'checking schedules',
       description: 'List your own schedules: cadence, prompt, destination, and when each fires next.',
       // A read of state this agent itself created.
       risk: 'safe',
@@ -254,6 +258,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
     },
     {
       name: SCHEDULE_CANCEL_TOOL_NAME,
+      activity: 'cancelling a schedule',
       description: 'Cancel one of your schedules by id. Cancelling also revokes the pre-authorized destination that was approved with it.',
       // Cancel only ever NARROWS authority — it destroys a human-minted
       // grant — and it is the reversal that keeps schedule creation short
@@ -282,6 +287,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
     },
     {
       name: SCHEDULE_EXTEND_TOOL_NAME,
+      activity: 'changing a schedule',
       description: 'Slow one of your own recurring schedules: a longer "every" for an interval schedule, or for a cron schedule a cron that fires only at times it already fires. '
         + 'Runs without approval, since it only drops firings a person already approved. The prompt and destination stay as they were, and a note is posted where the schedule reports. '
         + 'To run more often or change anything else, set a new schedule and cancel this one.',

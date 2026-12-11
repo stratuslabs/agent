@@ -60,6 +60,7 @@ export const createMessageSendTool = (
   options: { defaultThread?: DefaultThreadResolver; reportsTo?: ReportDestinationResolver } = {},
 ): Tool => ({
   name: MESSAGE_SEND_TOOL_NAME,
+  activity: 'sending a message',
   description: 'Send a message to a channel or DM you are not currently talking in, at the top level or as a reply in one of its threads. '
     + 'Not for the conversation you are replying in: say that in your reply, or mid-task with message.say. '
     + 'Returns the posted message\'s id, and the thread to name to reply under it: '
@@ -206,6 +207,7 @@ export type ConversationSayer = (input: { session: Session; text: string }) => P
  */
 export const createMessageSayTool = (say: ConversationSayer): Tool => ({
   name: MESSAGE_SAY_TOOL_NAME,
+  activity: 'sending an update',
   description: 'Send the person you are working for one short message now, in the conversation you are replying in, before your reply. '
     + 'Words you write between tool calls are not shown to them, so this is how to reach them before you finish. '
     + 'Use it only when you need them (a decision, an OK, something only they can give), they asked to hear from you mid-task, or they would want to know something before you finish. '
@@ -433,6 +435,7 @@ export const createMessageReadTool = (
   options: { refusalFor?: ConversationReadRefusal } = {},
 ): Tool => ({
   name: MESSAGE_READ_TOOL_NAME,
+  activity: 'reading messages',
   description: 'Read recent messages in a channel your app is a member of, or one thread in it. '
     + 'Direct messages and group DMs cannot be read with this, except the one this conversation is in, and approval does not change that. '
     + 'Without thread: the top level, newest first. With thread: that thread\'s root and replies, oldest first. '

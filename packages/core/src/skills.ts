@@ -348,6 +348,7 @@ export const createSkillReadTool = (
   options: SkillReadToolOptions = {},
 ): Tool => ({
   name: SKILL_READ_TOOL_NAME,
+  activity: 'reading instructions',
   description:
     'Load the full instructions of one of your skills by id. Call this before relying on a skill — the one-line list in your instructions is only a pointer, not the procedure. A long skill comes in parts: read on with the nextOffset a part returns.',
   risk: 'safe',

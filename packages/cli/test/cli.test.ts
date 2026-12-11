@@ -19289,3 +19289,12 @@ test('stratus tasks and stratus tasks cancel reach the running daemon\'s tasks',
   assert.equal(down.code, 1);
   assert.match(down.stderr, /^Error: no running daemon found/);
 });
+
+test('the structured log says what a conversation was told its agent is doing: the tool\'s fixed words, and the task when it is a task\'s', () => {
+  assert.deepEqual(eventDetail({
+    type: 'session.activity', sessionId: 's1', agentId: 'ava', activity: 'checking notes', toolName: 'memory.recall',
+  }), { tool: 'memory.recall', activity: 'checking notes' });
+  assert.deepEqual(eventDetail({
+    type: 'session.activity', sessionId: 's1', agentId: 'ava', activity: 'searching the web', toolName: 'web.search', taskId: 't_01', workerAgentId: 'mia',
+  }), { tool: 'web.search', activity: 'searching the web', taskId: 't_01', workerAgentId: 'mia' });
+});

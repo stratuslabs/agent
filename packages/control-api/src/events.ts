@@ -190,8 +190,8 @@ export const createEventStream = (gateway: Gateway) => {
     // heard anything.
     // A background task outlives the turn that started it, so its
     // events are no turn's, least of all whichever one its conversation is
-    // running when it ends.
-    const current = event.type.startsWith('task.')
+    // running when it ends; nor are its calls' words told there.
+    const current = event.type.startsWith('task.') || (event.type === 'session.activity' && event.taskId !== undefined)
       ? undefined
       : turnOverrides.get(event.sessionId) ?? gateway.activeTurnId(event.sessionId);
     const turnId = event.type === 'permission.decided' && event.shadow === true

@@ -109,6 +109,7 @@ import {
 } from './schedules.ts';
 import { ShardedSessionStore } from './sessions.ts';
 import { createSubAgents } from './sub-agents.ts';
+import { startActivityFeed } from './activity.ts';
 import { createBackgroundTasks } from './background-tasks.ts';
 import type { TaskRow } from './tasks.ts';
 import { createSteering } from './steering.ts';
@@ -1907,6 +1908,10 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     };
   };
 
+  /** Events on a turn's session that say nothing about its provider (see the subscriptions in `withWatchdog`). */
+  const passesWatchdogBy = (event: StratusEvent): boolean =>
+    event.type.startsWith('task.') || event.type === 'session.activity';
+
   /**
    * Progress-based abort, armed only while the turn is actually awaiting a
    * streaming provider — the one phase where silence means a stall. Tool
@@ -2036,9 +2041,11 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // A background task's start or end names the conversation that started
     // it, but it isn't this turn's provider doing anything: heard
     // as activity, every task ending would give a stalled provider a fresh
-    // window. Both subscriptions pass it by.
+    // window. Both subscriptions pass it by, and `session.activity` too: a
+    // task's calls are told to that conversation, and its own calls'
+    // words are only ever said beside their `tool.called`.
     const unsubscribeObserver = bus.subscribe((event: StratusEvent) => {
-      if (!('sessionId' in event) || event.sessionId !== sessionId || event.type.startsWith('task.')) {
+      if (!('sessionId' in event) || event.sessionId !== sessionId || passesWatchdogBy(event)) {
         return;
       }
       if (event.type === 'provider.delta') {
@@ -2095,7 +2102,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     }, { prepend: true });
 
     const unsubscribeDrain = bus.subscribe((event: StratusEvent) => {
-      if (!('sessionId' in event) || event.sessionId !== sessionId || event.type.startsWith('task.')) {
+      if (!('sessionId' in event) || event.sessionId !== sessionId || passesWatchdogBy(event)) {
         return;
       }
       if (
@@ -2636,6 +2643,15 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
 
   /** The session ids of the side runs running now: reviewer calls and memory passes. */
   const sideRuns = new Set<string>();
+
+  // Before any channel subscribes (they do at `start`), so a channel hears a
+  // call's words while that call's `tool.called` is still being delivered.
+  startActivityFeed({
+    bus,
+    toolNamed: (name) => tools.get(name),
+    turnAgentOf: (sessionId) => turnRuntimes.get(sessionId)?.source.definition.id,
+    isSideRun: (sessionId) => sideRuns.has(sessionId),
+  });
 
   /**
    * A pass's one model turn: the agent's provider and credentials, exactly

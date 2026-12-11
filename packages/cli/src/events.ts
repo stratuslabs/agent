@@ -242,6 +242,14 @@ export const eventDetail = (event: StratusEvent): Record<string, unknown> | unde
       // session and agent are the conversation and agent that started it.
       // Never what it was asked or answered.
       return { taskId: event.taskId, workerSessionId: event.workerSessionId, workerAgentId: event.workerAgentId };
+    case 'session.activity':
+      // The tool's own fixed words, never anything from the call.
+      return {
+        tool: event.toolName,
+        activity: event.activity,
+        ...(event.taskId !== undefined ? { taskId: event.taskId } : {}),
+        ...(event.workerAgentId !== undefined ? { workerAgentId: event.workerAgentId } : {}),
+      };
     default:
       return undefined;
   }

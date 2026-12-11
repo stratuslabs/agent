@@ -25,6 +25,7 @@ export const createListTool = (
   isProtected: () => Promise<ProtectedPathGuard>,
 ): Tool => ({
   name: 'fs.list',
+  activity: 'looking through files',
   description: 'List a directory inside one of this agent’s roots.',
   risk: 'safe',
   readOnly: true,

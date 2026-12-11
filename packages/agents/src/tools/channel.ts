@@ -50,6 +50,7 @@ const optionalText = (input: JsonObject, key: string): string | undefined => {
  */
 export const createChannelCreateTool = (create: ConversationCreator): Tool => ({
   name: CHANNEL_CREATE_TOOL_NAME,
+  activity: 'creating a channel',
   description: 'Create a channel through your own app, optionally private, with a topic and purpose, and invite people and other agents to it. '
     + 'invite takes the channel\'s user ids (for Slack, U…) and other agents\' ids on this host, which resolve to their apps. '
     + 'Returns the new conversation id. The channel is kept even if some invites or the topic fail: '
@@ -164,6 +165,7 @@ const requiredText = (tool: string, input: JsonObject, key: string, what: string
  */
 export const createChannelJoinTool = (join: ConversationJoiner): Tool => ({
   name: CHANNEL_JOIN_TOOL_NAME,
+  activity: 'joining a channel',
   description: 'Join an existing public channel with your own app, by its id (for Slack, C…, from the channel\'s link or a message). '
     + 'Joining a channel you are already in changes nothing and says alreadyMember. '
     + 'An app can never join a private channel on its own: a member has to invite it.',
@@ -195,6 +197,7 @@ export const createChannelJoinTool = (join: ConversationJoiner): Tool => ({
  */
 export const createChannelInviteTool = (invite: ConversationInviter): Tool => ({
   name: CHANNEL_INVITE_TOOL_NAME,
+  activity: 'inviting people to a channel',
   description: 'Invite people and other agents to an existing channel your own app is in, by the channel\'s id (for Slack, C…). '
     + 'invite takes the channel\'s user ids (for Slack, U…) and other agents\' ids on this host, which resolve to their apps. '
     + 'notInvited says who was not added and why; report those rather than retrying everyone. '
@@ -280,6 +283,7 @@ export const createChannelArchiveTool = (
   options: { refusalFor?: ConversationArchiveRefusal } = {},
 ): Tool => ({
   name: CHANNEL_ARCHIVE_TOOL_NAME,
+  activity: 'archiving a channel',
   description: 'Archive a channel your own app created (for example with channel.create), by its id (for Slack, C…). '
     + 'Channels another user or app created are refused, and so is the conversation you were asked from. '
     + 'You can\'t undo an archive: messages are kept, and a person can unarchive the channel in Slack. '

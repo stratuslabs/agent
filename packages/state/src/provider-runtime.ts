@@ -46,6 +46,7 @@ export const DEMO_TOOL_NAME = 'demo.echo';
 export const createDemoTool = () =>
   defineLocalCommandTool({
     name: DEMO_TOOL_NAME,
+    activity: 'echoing a message',
     description: 'Return a tiny transformed summary for CLI demos through a real local process.',
     // It does spawn a process, but a fixed one: `node -e` over a script this
     // tool builds, with the model's text placed as a JSON string literal and

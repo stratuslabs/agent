@@ -217,6 +217,7 @@ export const createDelegateTool = ({
 
   return {
   name: DELEGATE_TOOL_NAME,
+  activity: 'handing off the work',
   description: background
     ? 'Delegate a task to another agent by name and get their reply back. With background: true, start it as a '
       + 'background task instead (the agent may be yourself) and get a task id at once; the result arrives in this '

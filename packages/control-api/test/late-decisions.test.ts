@@ -220,3 +220,17 @@ test('a background task\'s events carry no turn id, whatever its conversation is
     ['session.updated', 'a-later-turn'],
   ]);
 });
+
+// A task's calls are told to its conversation as they start
+// (`session.activity` with a `taskId`): the task's words, not the turn
+// that conversation happens to be running.
+test('a background task\'s activity carries no turn id, and a turn\'s own activity carries its turn', async () => {
+  const { bus, frames, turn } = harness();
+  turn('a-front-turn');
+  await bus.emit({ type: 'session.activity', sessionId: 's1', agentId: 'ava', activity: 'searching the web', toolName: 'web.search', taskId: 't_01', workerAgentId: 'mia' });
+  await bus.emit({ type: 'session.activity', sessionId: 's1', agentId: 'ava', activity: 'checking notes', toolName: 'memory.recall' });
+  assert.deepEqual(frames.map((frame) => [frame.event.type, frame.turnId]), [
+    ['session.activity', undefined],
+    ['session.activity', 'a-front-turn'],
+  ]);
+});
