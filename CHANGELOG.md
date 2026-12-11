@@ -8,6 +8,67 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.2 (2026-12-10)
+
+### Before you upgrade
+
+- **A front now answers as the agent itself.** A soul's `front:` block no
+  longer picks its own model. Front turns, the ones where someone is
+  waiting (a channel message, `stratus chat`, a background task's outcome
+  notice), run on the agent's own model and provider, configured fallback
+  included. They keep what makes them quick: the quick tool set, the 8-step
+  cap, and handing longer work to a background task. `front:` on its own
+  turns the front on, and a `tools:` list inside it still replaces the
+  quick set. A `model:` or `provider:` line inside `front:` is ignored, and
+  `stratus serve` says so once when it loads your agents. If you might roll
+  back to 0.15.0 or 0.15.1, leave that `model:` line in: those versions
+  refuse a `front:` block without one.
+- **For hosts and embedders:** in `GET /agents`, `front.model` is now always
+  the agent's own model. `createFallbackWrappedProvider` from
+  `@stratusagent/state` no longer takes a fifth `options` argument, since
+  its only option, `perCall`, is gone.
+
+### New
+
+- **Agents know what time it is.** Every message a turn runs on now opens
+  with when it was sent, like `(sent Thursday 2026-12-10 10:15 UTC)`, on
+  every provider. Agents don't need to run `date` to learn the day, and they
+  can tell how old an earlier message is. The time comes from the message
+  itself, so a turn that waited on an approval or a restart still reads as
+  sent when it was sent. The system prompt is unchanged, so prompt caching
+  keeps working. Plugins can match the line with `sentAtMark` from
+  `@stratusagent/core`.
+
+### Improved
+
+- **A file-only message gets an answer.** In Slack, if you tag an agent or
+  DM it with nothing but a file it can't open, such as a binary design file,
+  it now gets a turn that names each file and why it couldn't be read, so it
+  can ask for an export or a paste instead of staying silent. Another
+  agent's file-only tag still gets no turn.
+- **Releases are smoke-tested before they publish.** Each release tag now
+  installs the packages the way a user would, starts the daemon and runs the
+  release checks on a macOS runner, and publishing to npm waits for that to
+  pass.
+
+### Fixed
+
+- **Token counts you can add up on Claude Code.** On the Claude Code
+  provider, each turn of a resumed conversation used to record the whole
+  session's running token total as its own, so the numbers grew every turn
+  and anything summing them overcounted. Each turn now records only its own
+  tokens.
+- **Security: `stratus run` and `stratus chat` mask your secrets.** Their
+  fallback-model warning and failure text printed a provider's error as-is,
+  so an error that quoted a stored credential showed it in your terminal.
+  They, and the setup test run, now mask stored credentials and provider
+  keys the way the daemon does.
+- **Security: hardening from code scanning.** A malformed HTML tag in a web
+  search snippet could make cleaning it up take seconds; that now runs in
+  linear time, as do trimming the Anthropic key and reading the control
+  API's `Authorization` header. Fetching a skill or template source passes
+  `--` to `git clone`, so a URL can never be read as a git option.
+
 ## 0.15.1 (2026-12-10)
 
 ### Before you upgrade
