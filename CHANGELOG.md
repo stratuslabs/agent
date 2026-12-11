@@ -8,6 +8,41 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.3 (2026-12-11)
+
+### Before you upgrade
+
+- **Agents answer untagged replies in their home channel's threads.** In an
+  agent's home channel, a reply in a thread that belongs to the agent no
+  longer needs to tag it. It's answered as if it named the agent, whatever
+  the soul's `listens` says, and the agent's Slack status shows right away.
+  Before, the reply followed `listens`: on `judge` the agent could stay
+  quiet, and on `thread` an answer was optional, so people talking to an
+  agent in its own channel sometimes got nothing back. Who answers is
+  decided as before (the agent you last tagged in that thread, else the
+  thread's owner), so a message still gets one answer. To keep the old
+  behavior for an agent, set `slack.agents.<id>.homeThreads: false`.
+- **`fs.read` returns 40,000 bytes per page by default**, down from 64,000,
+  the same page size `web.fetch` and `skill.read` use. A long file takes
+  more calls to read. An operator's `maxBytes` still sets the cap, so set it
+  if you want bigger pages and don't run on the Claude Code provider.
+
+### Fixed
+
+- **Agents on Claude Code can read long skills again.** `skill.read`
+  returned a long skill's whole body in one result, and the Claude Code CLI
+  bundled with the Agent SDK saves any tool result over 50,000 characters to
+  a file the agent can't open. The built-in `stratus` skill came back as an
+  unreadable path. A long skill now comes in pages of up to 40,000
+  characters, with `offset`, `nextOffset` and `totalChars` the way
+  `web.fetch` returns them, and every tool result the Claude Code provider
+  passes on stays under that limit, whole or cut with a note.
+- **Long file reads on Claude Code keep their place.** A default `fs.read`
+  page could be cut on its way to the model before its `nextOffset`, so the
+  agent had to guess where to read on. Pages are now counted the way they're
+  sent, with JSON escapes included, so a page of a log full of quotes or
+  color codes fits too, and the pages still join back into the file exactly.
+
 ## 0.15.2 (2026-12-10)
 
 ### Before you upgrade
