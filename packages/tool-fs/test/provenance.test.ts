@@ -343,16 +343,24 @@ test('two sessions writing one path at once never leave tainted bytes unlabelled
           run(tools, 'fs.write', { path: target, content: 'mine' }, sessionAt('ava', 'agent', 'clean-session')),
           run(tools, 'fs.write', { path: target, content: 'fetched' }, sessionAt('ava', 'external', 'tainted-session')),
         ];
-    // A read races them too: whatever bytes it sees, its label must be
-    // theirs — a read that captured fetched bytes and then looked up a
-    // record a clean write had just cleared would be the laundering.
+    // A read races them too. Fetched bytes must carry the label: a read
+    // that captured them and then looked up a record a clean write had just
+    // cleared would be the laundering. Clean bytes carry no label when the
+    // read ran before the tainted write, and its label when the read queued
+    // behind both writes, since records never clear. That is the
+    // over-marking the final read below accepts.
     const racing = marking();
     const raced = run(tools, 'fs.read', { path: target }, sessionAt('ava', 'user'), racing.context)
       .then((result) => String((result as JsonObject).content), () => undefined);
     await Promise.all(writes);
     const seen = await raced;
     if (seen !== undefined) {
-      assert.deepEqual(racing.marks, seen === 'fetched' ? ['external'] : [], `round ${round}: a racing read saw "${seen}" with marks ${JSON.stringify(racing.marks)}`);
+      const message = `round ${round}: a racing read saw "${seen}" with marks ${JSON.stringify(racing.marks)}`;
+      if (seen === 'fetched') {
+        assert.deepEqual(racing.marks, ['external'], message);
+      } else {
+        assert.ok(racing.marks.length === 0 || (racing.marks.length === 1 && racing.marks[0] === 'external'), message);
+      }
     }
     const bytes = await readFile(path.join(root, target), 'utf8');
     const read = marking();
