@@ -49,6 +49,7 @@ export interface TurnDispatchDeps {
     metadata: JsonObject | undefined,
     subAgent?: boolean,
     sessionMetadata?: JsonObject,
+    definition?: AgentDefinition,
   ) => AgentRuntimeContext;
   runnerFor: (config: RuntimeConfig, agentId: string, subAgent?: boolean, front?: boolean) => AgentRunner;
   withWatchdog: <T>(
@@ -211,7 +212,8 @@ export const createTurnDispatch = ({
     const runtimeFor = (turnMetadata: JsonObject | undefined): AgentRuntimeContext => {
       // The session's channel, which is the one the prompt names: a new
       // session's is the metadata it is about to be created with.
-      const base = runtimeContextFor(source, config, switchedToFallback, turnMetadata, subAgent !== undefined, existing?.metadata ?? metadata);
+      // The definition it runs as: a front's tools are not the agent's.
+      const base = runtimeContextFor(source, config, switchedToFallback, turnMetadata, subAgent !== undefined, existing?.metadata ?? metadata, agent);
       const context = firing ? { ...base, firing: true } : base;
       return front === undefined ? context : { ...context, front: true };
     };

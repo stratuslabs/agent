@@ -532,6 +532,79 @@ export const FIRING_NOTE =
   + 'Tool names, arguments, ids and facts written into that instruction can be out of date, so check them against the tools and state you have now before you act on them. '
   + 'When the instruction lets you stay quiet and nothing has changed since its last run, end without posting.';
 
+/**
+ * The longest `to` phrase a channel's outbound hint may hand the prompt
+ * (`ChannelOutboundHint.to`): a line about an address, not a manual. A
+ * longer one drops that channel's hint whole, as a reply format is.
+ */
+export const CHANNEL_OUTBOUND_TO_MAX = 200;
+
+/**
+ * How many of a channel's recipients the prompt lists. The rest are
+ * counted rather than listed, so a large allowlist cannot push the rest of
+ * the prompt down with a directory.
+ */
+export const CHANNEL_OUTBOUND_RECIPIENTS_MAX = 20;
+
+const OUTBOUND_RECIPIENT_TO_MAX = 120;
+const OUTBOUND_RECIPIENT_NAME_MAX = 80;
+
+const outboundText = (value: unknown, max: number): string | undefined => {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const line = value.replace(/\s+/g, ' ').trim();
+  return line.length > 0 && line.length <= max ? line : undefined;
+};
+
+/**
+ * What `message.send` takes on each channel the agent is on, and whom it
+ * can start a conversation with there (`AgentRuntimeContext.outbound`).
+ * An agent on a phone call was asked to text the caller and gave up: the
+ * tool called `to` a "conversation id", Slack's word, and nothing it could
+ * see said whom it could text or in what form. Checked again whoever
+ * handed it in, since a host can build the runtime by hand: a channel
+ * whose name is not a channel kind, or whose `to` is not one line, says
+ * nothing, and a recipient without an address is left out.
+ */
+const renderOutboundLine = (outbound: unknown): string | undefined => {
+  if (!Array.isArray(outbound)) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const entry of outbound as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) {
+      continue;
+    }
+    const { channel, to, recipients } = entry as Record<string, unknown>;
+    const takes = outboundText(to, CHANNEL_OUTBOUND_TO_MAX);
+    if (typeof channel !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(channel) || takes === undefined) {
+      continue;
+    }
+    const people = (Array.isArray(recipients) ? recipients as unknown[] : []).flatMap((recipient) => {
+      if (typeof recipient !== 'object' || recipient === null) {
+        return [];
+      }
+      const fields = recipient as Record<string, unknown>;
+      const address = outboundText(fields.to, OUTBOUND_RECIPIENT_TO_MAX);
+      if (address === undefined) {
+        return [];
+      }
+      const name = outboundText(fields.name, OUTBOUND_RECIPIENT_NAME_MAX);
+      return [name !== undefined ? `${name} (${address})` : address];
+    });
+    const listed = people.slice(0, CHANNEL_OUTBOUND_RECIPIENTS_MAX);
+    const more = people.length - listed.length;
+    parts.push(
+      `On ${channel}, "to" is ${takes}${/[.!?]$/.test(takes) ? '' : '.'}`
+      + (listed.length > 0
+        ? ` You can start a conversation there with ${listed.join(', ')}${more > 0 ? `, and ${more} more` : ''}.`
+        : ''),
+    );
+  }
+  return parts.length > 0 ? `Sending with message.send: ${parts.join(' ')}` : undefined;
+};
+
 export const renderRuntimeSection = (
   runtime: AgentRuntimeContext | undefined,
   agent: Pick<AgentDefinition, 'credentials'>,
@@ -560,6 +633,10 @@ export const renderRuntimeSection = (
   }
   if (runtime.firing === true) {
     lines.push(FIRING_NOTE);
+  }
+  const outbound = renderOutboundLine(runtime.outbound);
+  if (outbound !== undefined) {
+    lines.push(outbound);
   }
   const credentials = agent.credentials ?? [];
   lines.push(

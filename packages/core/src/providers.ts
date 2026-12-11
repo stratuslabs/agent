@@ -7,6 +7,7 @@
  * entry is unchanged.
  */
 import {
+  type ChannelOutboundHint,
   type JsonObject,
   type MemoryEntry,
   type MemoryInjection,
@@ -267,6 +268,15 @@ export interface AgentRuntimeContext {
    * nothing.
    */
   replyFormat?: string;
+  /**
+   * What `message.send` takes on each channel this agent is on, and whom
+   * it may start a conversation with there, as the adapters carrying it
+   * say (`ChannelAdapter.outboundHint`), in channel order. The host sets it
+   * only for an agent that holds `message.send` on this turn. Taken from
+   * the adapters, never from a turn's metadata. Absent, or empty, says
+   * nothing.
+   */
+  outbound?: Array<ChannelOutboundHint & { channel: string }>;
   /**
    * True on a turn that runs as the agent's conversation side (a soul's
    * `front:`): its own model with a few quick tools, whose job is to answer

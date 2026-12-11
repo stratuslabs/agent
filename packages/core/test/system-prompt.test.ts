@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   CHANNEL_REPLY_FORMAT_MAX,
+  CHANNEL_OUTBOUND_RECIPIENTS_MAX,
+  CHANNEL_OUTBOUND_TO_MAX,
   channelReplyFormat,
   conversationContextFrom,
   AgentRunner,
@@ -632,4 +634,57 @@ test('the runtime a run was dispatched with reaches the provider, on a run and o
   // A run given none sends none.
   await runner.run({ sessionId: 'rt-2', agent: { id: 'ava', name: 'Ava' }, userMessage: 'hi' });
   assert.equal('runtime' in (requests[2] ?? {}), false);
+});
+
+test('an agent is told what message.send takes on each channel it is on, and whom it can start a conversation with', () => {
+  // An end-of-call turn tried to text the caller over iMessage and gave
+  // up: message.send called `to` a "conversation id", which is Slack's
+  // word, so the agent went looking for one that does not exist, and
+  // nothing it could see said whom it could text or in what form.
+  const render = (outbound: unknown): string => {
+    const input = { ...request(), runtime: { workspace: '/w', outbound } as never };
+    return renderSystemPromptParts(input).find((part) => part.kind === 'runtime')?.text ?? '';
+  };
+  const text = render([
+    {
+      channel: 'imessage-photon',
+      to: 'a phone number in +1 format\n   or an Apple ID email',
+      recipients: [{ to: '+15551234567', name: 'Sam' }, { to: '+15557654321' }],
+    },
+    { channel: 'slack', to: 'a conversation id (C…, G…, or D… for a DM it already has)' },
+  ]);
+  assert.match(
+    text,
+    /Sending with message\.send: On imessage-photon, "to" is a phone number in \+1 format or an Apple ID email\. You can start a conversation there with Sam \(\+15551234567\), \+15557654321\. On slack, "to" is a conversation id \(C…, G…, or D… for a DM it already has\)\./,
+  );
+  // Before the credentials line, which closes the section.
+  assert.ok(text.indexOf('Sending with message.send') < text.indexOf('You hold no credentials'), text);
+  assert.doesNotMatch(text, /—/);
+
+  // Nothing said where no channel said anything.
+  for (const nothing of [undefined, [], 'imessage', [{}], [{ channel: 'sms' }]]) {
+    assert.doesNotMatch(render(nothing), /Sending with message\.send/, JSON.stringify(nothing));
+  }
+
+  // A hint that is not one usable line is dropped whole, like a reply
+  // format: a bad channel name, a `to` too long to be a line about an
+  // address, or one that is not text. The rest still render.
+  const mixed = render([
+    { channel: 'Not A Kind', to: 'a phone number' },
+    { channel: 'fax', to: 'x'.repeat(CHANNEL_OUTBOUND_TO_MAX + 1) },
+    { channel: 'pager', to: 42 },
+    { channel: 'sms', to: 'a phone number', recipients: [{ to: '' }, { name: 'No address' }, { to: '+1 555\n000 0001', name: '  Ana\n Ruiz ' }, 'x'] },
+  ]);
+  assert.doesNotMatch(mixed, /Not A Kind|fax|pager|No address/);
+  assert.match(mixed, /Sending with message\.send: On sms, "to" is a phone number\. You can start a conversation there with Ana Ruiz \(\+1 555 000 0001\)\./);
+
+  // A long list is cut, and says how many it left out, rather than
+  // pushing the rest of the prompt down with a directory.
+  const many = render([{
+    channel: 'sms',
+    to: 'a phone number',
+    recipients: Array.from({ length: CHANNEL_OUTBOUND_RECIPIENTS_MAX + 3 }, (_, index) => ({ to: `+1555000${String(index).padStart(4, '0')}` })),
+  }]);
+  assert.match(many, new RegExp(`\\+15550000${String(CHANNEL_OUTBOUND_RECIPIENTS_MAX - 1).padStart(3, '0')}, and 3 more\\.`));
+  assert.doesNotMatch(many, new RegExp(`\\+1555000${String(CHANNEL_OUTBOUND_RECIPIENTS_MAX).padStart(4, '0')}`));
 });

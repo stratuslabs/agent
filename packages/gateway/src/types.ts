@@ -13,6 +13,7 @@ import type {
   ApprovalOutcome,
   ApprovalPolicy,
   ApprovalScheduleDestination,
+  ChannelOutboundHint,
   CredentialScope,
   EventBus,
   ImageAttachment,
@@ -190,6 +191,8 @@ export interface GatewayChannelAdapter {
   credentialEnvForms?: boolean;
   /** See `ChannelAdapter.replyFormat`. */
   replyFormat?: string;
+  /** See `ChannelAdapter.outboundHint`. */
+  outboundHint?(agentId: string): ChannelOutboundHint | undefined;
   /** See `ChannelAdapter.say`. */
   say?(request: { sessionId: string; agentId: string; text: string }): Promise<void>;
   /**

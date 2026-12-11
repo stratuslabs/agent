@@ -83,6 +83,20 @@ test('message.send sends an agent that wants to message the person it is replyin
   assert.match(description, /message\.say/);
 });
 
+test('message.send says what its "to" is on a channel that is not Slack, and where the agent learns it', () => {
+  // An agent asked to text a caller went looking for a "conversation id"
+  // on a text channel, Slack's word, and gave up. The parameter names
+  // Slack's id as Slack's and points at the per-channel line instead.
+  const destination = (createMessageSendTool(async () => ({})).parameters as {
+    properties: { destination: { description: string; properties: { to: { description: string }; channel: { description: string } } } };
+  }).properties.destination;
+  assert.doesNotMatch(destination.description, /conversation id/);
+  assert.match(destination.properties.to.description, /^The address on that channel: for Slack, a conversation id/);
+  assert.match(destination.properties.to.description, /such as a phone number; your instructions say which, and whom you can reach there/);
+  // The schedule tools share the parameter, and keep its channel field.
+  assert.match(destination.properties.channel.description, /Channel kind/);
+});
+
 test('message.say tells the agent its words between tool calls are not shown, and covers a person who asked to hear mid-task', () => {
   // On a live Slack check, a model asked for a mid-task message wrote it as
   // text between two tool calls, which Slack holds, and never called a

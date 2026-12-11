@@ -797,6 +797,7 @@ export {
   type ChannelAdapter,
   type ChannelCredentialRequest,
   type ChannelSayRequest,
+  type ChannelOutboundHint,
   type ChannelSessionKeyParts,
   type ConversationArchiveRequest,
   type ConversationArchiveResult,
@@ -1011,6 +1012,8 @@ export {
 
 // The system prompt, in its own module (see the top of system-prompt.ts).
 export {
+  CHANNEL_OUTBOUND_RECIPIENTS_MAX,
+  CHANNEL_OUTBOUND_TO_MAX,
   CHANNEL_REPLY_FORMAT_MAX,
   channelReplyFormat,
   claudeModelBase,

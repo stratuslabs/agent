@@ -721,6 +721,21 @@ capability rather than an assumption:
   a warning when the channel starts. A channel without it gets the section
   it always had. A voice channel's rules (read aloud, keep it short, no
   links) belong here rather than in front of every message.
+- `ChannelAdapter.outboundHint(agentId)` is optional: what `message.send`
+  takes in a destination's `to` on this channel (a phrase like "a phone
+  number in +1 format or an Apple ID email") and, as `recipients`, whom
+  that agent may start a conversation with there, each `{ to, name? }` from
+  the operator's own config for the channel. The gateway asks it on every
+  turn of an agent the adapter carries and that holds `message.send`, and
+  the runtime section of the prompt lists it under the channel's name:
+  `On imessage-photon, "to" is ... You can start a conversation there with
+  Sam (+1...).` The adapter asked is the one a send would go through, so
+  it needs `resolveOutbound` too. It reads config, never the network; a
+  `to` over `CHANNEL_OUTBOUND_TO_MAX` (200) characters drops the hint, at
+  most `CHANNEL_OUTBOUND_RECIPIENTS_MAX` (20) recipients are listed, and one
+  that throws says nothing, with a warning once. Recipients go to the model
+  provider like any other prompt text, so list only what an agent may use.
+  A channel without it gets the prompt it always had.
 - `ChannelAdapter.readConversation` is optional too: it is what
   `message.read` reads through, and a channel without it cannot be read.
   An adapter that has it decides which conversations are readable at all

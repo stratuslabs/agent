@@ -628,6 +628,27 @@ export interface ChannelCredentialRequest {
   metadata: JsonObject;
 }
 
+/**
+ * What `message.send` takes on one channel, for one agent, and whom that
+ * agent may start a conversation with there (`ChannelAdapter.outboundHint`).
+ */
+export interface ChannelOutboundHint {
+  /**
+   * What goes in a destination's `to` on this channel, as a phrase that
+   * follows "`to` is": "a phone number in +1 format or an Apple ID email".
+   * The adapter's own fixed text, one line.
+   */
+  to: string;
+  /**
+   * The people this agent may start a conversation with here, as the
+   * operator's config for the channel names them: each one's `to`, ready
+   * to pass as is, and a name when the config gives one. Only what the
+   * adapter would actually deliver to; never anyone a message or an
+   * inbound sender supplied.
+   */
+  recipients?: Array<{ to: string; name?: string }>;
+}
+
 export interface ChannelAdapter {
   name: string;
   start(gateway: GatewayLike): Promise<void>;
@@ -662,6 +683,23 @@ export interface ChannelAdapter {
    * also how a destination is checked without sending anything.
    */
   resolveOutbound?(address: OutboundAddress): Promise<OutboundConnection>;
+  /**
+   * What `message.send` takes here for this agent, and whom it may start a
+   * conversation with (`ChannelOutboundHint`), so an agent on a channel
+   * whose addresses are not Slack's (a phone number, an email) knows what
+   * to send instead of guessing. The gateway asks it on every turn of an
+   * agent the adapter carries and that holds `message.send`, and the
+   * runtime section of the prompt lists it under the channel's name.
+   *
+   * Synchronous and cheap: it reads the adapter's config, never the
+   * network. Undefined, or a throw, says nothing for this agent. A hint
+   * that is not one usable line is dropped whole (see
+   * `CHANNEL_OUTBOUND_TO_MAX`), and at most
+   * `CHANNEL_OUTBOUND_RECIPIENTS_MAX` recipients are listed. Optional, like
+   * `resolveOutbound`, which it needs: an adapter without it, or without
+   * `resolveOutbound`, gets the prompt it always had.
+   */
+  outboundHint?(agentId: string): ChannelOutboundHint | undefined;
   /**
    * Shows a person in the conversation a form for a credential the agent
    * asked for. Optional, like `resolveOutbound`: a channel without it
