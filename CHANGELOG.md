@@ -8,6 +8,36 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.5 (2026-12-11)
+
+### New
+
+- **Tools say what they're doing in plain words.** A tool can set
+  `activity`, a few fixed words such as "checking notes" (at most 40
+  characters), and every tool Stratus ships now has them. As each call
+  starts, core sends a `session.activity` event with those words to the
+  conversation the call is for, including the calls of a background task
+  that conversation started. It's sent only when the words change. A
+  channel can show it in place of a tool name, the control API's event
+  stream carries it, and the daemon log records it. A tool without words
+  reads "using" and its name. A channel that doesn't use the event works
+  as before.
+
+### Improved
+
+- **Slack's status says what the agent is doing.** The status under a
+  message reads "is checking notes…" instead of "is running
+  memory.recall…". When the agent hands work to a background task and
+  replies, that thread's status keeps showing what the task is doing until
+  it ends, without posting anything. Streaming mode's tool line in the
+  message still shows the tool name.
+- **The built-in `stratus` skill is about half the size.** It now fits in
+  one `skill.read` page (about 38,000 characters, down from 68,000), so an
+  agent answering a question about Stratus reads it in one call and spends
+  less of its context. Detail that `docs/` or a tool's own description
+  already covers was cut. The skill's description and sections are
+  unchanged.
+
 ## 0.15.4 (2026-12-11)
 
 ### Before you upgrade
