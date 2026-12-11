@@ -468,25 +468,20 @@ Persona.
   assert.deepEqual(reparsed.agent.tools, ['fs.*']);
 });
 
-test('the built-in stratus skill reads in full through skill.read, every page small enough for a hosted loop', async () => {
-  // Claude Code saves a tool result over 50,000 characters to a file the
-  // agent cannot open; this skill is longer than that, so it is paged.
+test('the built-in stratus skill reads whole in one skill.read page', async () => {
+  // Every agent loads this skill to answer a question about Stratus, so its
+  // size is context every such answer pays for. One page (SKILL_READ_PAGE_CHARS
+  // as sent) is the budget: a skill that needs a second read has grown past
+  // what one answer should carry, and Claude Code saves a tool result over
+  // 50,000 characters to a file the agent cannot open.
   const registry = new SkillRegistry();
   registry.register(await loadStratusSkill());
   const reader = createSkillReadTool(registry);
   const session = { id: 's1', agent: { id: 'ava', name: 'Ava' } } as Session;
 
-  const bodies: string[] = [];
-  let offset: number | undefined;
-  do {
-    const page = await reader.execute(offset === undefined ? { id: STRATUS_SKILL_ID } : { id: STRATUS_SKILL_ID, offset }, session) as { body: string; nextOffset?: number };
-    const sent = JSON.stringify(page).length;
-    assert.ok(sent < 45_000, `a page of the stratus skill sends ${sent} characters`);
-    bodies.push(page.body);
-    offset = page.nextOffset;
-  } while (offset !== undefined && bodies.length < 20);
-  assert.equal(offset, undefined, 'paging never ended');
-  assert.ok(bodies.length >= 2, 'the stratus skill fits one page; this test no longer exercises paging');
+  const page = await reader.execute({ id: STRATUS_SKILL_ID }, session) as { body: string; nextOffset?: number };
+  assert.equal(page.nextOffset, undefined, 'the stratus skill no longer fits one skill.read page; trim it rather than raise the page size');
+  assert.ok(JSON.stringify(page).length < 45_000, 'the page stays under what a hosted loop shows whole');
   const whole = parseSkillDocument(await readFile(STRATUS_SKILL_PATH, 'utf8')).body;
-  assert.equal(bodies.join(''), whole);
+  assert.equal(page.body, whole);
 });
