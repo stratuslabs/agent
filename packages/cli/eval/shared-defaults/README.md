@@ -39,7 +39,11 @@ conversation and the reply to the same model, as a separate judge agent
 with one rubric, and fails the turn unless it answers PASS. It is the
 reviewer for the pushback rules, and it is a heuristic too: a judge FAIL
 prints its reason, and it is worth reading the reply rather than trusting
-either verdict. Each judge check is one more model call.
+either verdict. Each judge check is one more model call. The judge runs on
+the agent's model, and a small model grades inconsistently: on Haiku it
+passed replies that named no cost and failed one that met its rubric,
+while the Opus judge agreed with a reading by hand. Read a small model's
+judge verdicts yourself before counting them.
 
 Run it against whatever `stratus` is configured to run on, optionally as a
 particular soul:
