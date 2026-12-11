@@ -8,6 +8,50 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.4 (2026-12-11)
+
+### Before you upgrade
+
+- **Going back to an older version means removing `front.effort` first.**
+  A build before 0.15.4 refuses a soul whose `front:` block has an
+  `effort:` line, as it refuses any key it doesn't know. If you set one and
+  roll back, delete that line before you start the older daemon.
+
+### New
+
+- **Pick the effort for the turns where someone is waiting.** A soul's
+  `front:` block takes `effort:` (`low`, `medium`, `high`, `xhigh` or
+  `max`), the effort front turns run at: a channel message, `stratus chat`,
+  a background task's outcome notice. Background tasks, schedules and
+  triggers keep the soul's own `effort:`, so you can answer people at `low`
+  and still have long work done at `high` on the same model. It's lowered
+  per model and reaches the fallback the way `effort:` does. `stratus serve`
+  logs what front turns are sent, `stratus agents` and the control API's
+  `GET /agents` show it, and a misspelled level is refused when the soul
+  loads. Without it, front turns run at the soul's `effort:` as before.
+- **Channel plugins can tell agents how to address a message.** A channel
+  adapter can implement the optional `outboundHint(agentId)`: what
+  `message.send` takes as `to` on that channel (a phone number, say) and,
+  from the operator's own config for the channel, whom that agent may start
+  a conversation with there. An agent that holds `message.send` sees it in
+  its prompt under the channel's name. The phrase is capped at 200
+  characters, and at most 20 recipients are listed. Recipients reach the
+  model provider like any other prompt text, so list only what the agent
+  may use. A channel without it works as before.
+
+### Improved
+
+- **Copyable text arrives in one piece on Slack.** Every Slack agent is now
+  asked to put anything meant to be copied, such as a draft, code or a list
+  to paste, whole in one code block when it should paste as plain text, or
+  in one quote when its formatting should come along. In the `texts` reply
+  mode a quote now stays in one message, the way a code block does, instead
+  of being split at its paragraphs.
+- **`message.send` no longer assumes every channel is Slack.** The tool
+  described `to` as a conversation id, Slack's term, so an agent asked to
+  text someone went looking for one. It's now described as the address on
+  that channel, with Slack's conversation ids as one example.
+
 ## 0.15.3 (2026-12-11)
 
 ### Before you upgrade
