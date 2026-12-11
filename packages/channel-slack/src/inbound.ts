@@ -344,6 +344,11 @@ export const createInbound = ({
         const reason = admitted.settled || judged ? admitted.judgeReason : 'another agent\'s, from the thread read';
         log(`slack: judge: ${connection.config.agentId} ${judged ? 'took' : 'heard'} ${event.ts} in ${event.channel} (${reason})`);
       }
+      // One line per untagged home-channel reply this agent answers as if
+      // named, so an operator can see why it spoke. Never the text.
+      if (admitted.homeThread === true && !overhear) {
+        log(`slack: ${connection.config.agentId} took ${event.ts} in ${event.channel} (untagged, in a thread of its home channel)`);
+      }
       // Said to this agent, but possibly needing nothing back:
       // only for a message this agent answers, and never for a judged one,
       // whose turn already may stay quiet. One line, never the text.

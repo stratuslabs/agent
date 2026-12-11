@@ -1146,6 +1146,21 @@ const parseSlackEntry = (
     }
     entry.homeChannels = [...new Set(source.homeChannels as string[])];
   }
+  if (source.homeThreads !== undefined) {
+    // Only an agent's own home channels have threads it could answer.
+    if (!perAgent) {
+      throw new Error(
+        `Invalid ${where}.homeThreads in config ${configPath}: homeThreads is per-agent; set it under slack.agents.<agentId>.homeThreads.`,
+      );
+    }
+    // Refused rather than coerced, as linkPreviews is: "false" would read as on.
+    if (typeof source.homeThreads !== 'boolean') {
+      throw new Error(
+        `Invalid ${where}.homeThreads in config ${configPath}: expected true or false, received ${JSON.stringify(source.homeThreads)}.`,
+      );
+    }
+    entry.homeThreads = source.homeThreads;
+  }
   if (source.agentMentions !== undefined) {
     // Refused rather than coerced, as linkPreviews is: "false" would read as on.
     if (typeof source.agentMentions !== 'boolean') {
@@ -1212,8 +1227,8 @@ const parseSlackConfig = (raw: unknown, configPath: string): SlackConfig | undef
 /**
  * One agent's Slack presentation: its own entry where it has one, the
  * top-level block otherwise — per key, the precedence `resolveAgentPrincipals`
- * uses. `replies` defaults to `final`, and `linkPreviews` and
- * `busyReaction` to `true`, here, the one place, so nothing
+ * uses. `replies` defaults to `final`, and `linkPreviews`,
+ * `busyReaction` and `homeThreads` to `true`, here, the one place, so nothing
  * downstream has to know what an absent key means.
  */
 export const resolveAgentSlack = (
@@ -1226,6 +1241,7 @@ export const resolveAgentSlack = (
     linkPreviews: slack?.agents?.[agentId]?.linkPreviews ?? slack?.linkPreviews ?? true,
     busyReaction: slack?.agents?.[agentId]?.busyReaction ?? slack?.busyReaction ?? true,
     homeChannels: slack?.agents?.[agentId]?.homeChannels ?? [],
+    homeThreads: slack?.agents?.[agentId]?.homeThreads ?? true,
     // Off unless someone turned it on.
     agentMentions: slack?.agents?.[agentId]?.agentMentions ?? slack?.agentMentions ?? false,
     ...(agentMentionsFrom !== undefined ? { agentMentionsFrom } : {}),

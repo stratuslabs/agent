@@ -11638,6 +11638,160 @@ test('a reply under a home-channel message reaches its owner even when another s
   ]);
 });
 
+test('in its home channel, an untagged reply in a thread the agent holds is answered as if it were named, however the agent listens', async () => {
+  for (const listens of ['judge', 'mentions', undefined] as const) {
+    const socket = createFakeSocket();
+    const web = createFakeWeb('B-AVA', 'T1');
+    const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+    gateway.agents = () => [listens === undefined ? { id: 'ava', name: 'Ava' } : { id: 'ava', name: 'Ava', listens }];
+    const adapter = createSlackChannelAdapter({
+      agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', homeChannels: ['C1'] }],
+      editIntervalMs: 0,
+      createSocketClient: () => socket,
+      createWebClient: () => web,
+    });
+    await adapter.start(gateway);
+    // A new top-level message in her home channel is hers, and so is the
+    // untagged reply under it: said to her, not judged, not optional.
+    await socket.deliver('message', channelMessage({ text: 'what changed overnight?', ts: '740.1' }));
+    await socket.deliver('message', channelMessage({ text: 'and the deploy?', ts: '740.2', thread: '740.1' }));
+    await adapter.stop();
+
+    assert.deepEqual(
+      gateway.dispatches.map((dispatch) => [dispatch.userMessage, dispatch.addressed]),
+      [['Dylan: what changed overnight?', undefined], ['Dylan: and the deploy?', undefined]],
+      `listens: ${listens ?? 'thread'}`,
+    );
+    assert.deepEqual(gateway.replyOptional, [], `listens: ${listens ?? 'thread'}`);
+    assert.deepEqual(gateway.observes.map((observed) => observed.message), [], `listens: ${listens ?? 'thread'}`);
+  }
+});
+
+test('outside its home channel, or with homeThreads off, an untagged thread reply is left to how the agent listens', async () => {
+  for (const homeThreads of [true, false] as const) {
+    const socket = createFakeSocket();
+    const web = createFakeWeb('B-AVA', 'T1');
+    const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+    gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+    const adapter = createSlackChannelAdapter({
+      agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', homeChannels: ['C1'], homeThreads }],
+      editIntervalMs: 0,
+      createSocketClient: () => socket,
+      createWebClient: () => web,
+    });
+    await adapter.start(gateway);
+    await socket.deliver('message', channelMessage({ text: 'what changed overnight?', ts: '750.1' }));
+    await socket.deliver('message', channelMessage({ text: 'and the deploy?', ts: '750.2', thread: '750.1' }));
+    // The same in another channel, in a thread she was asked into.
+    const elsewhere = (text: string, ts: string, thread?: string) => {
+      const message = channelMessage({ text, ts, ...(thread ? { thread } : {}) });
+      return { ...message, event: { ...message.event, channel: 'C2' } };
+    };
+    await socket.deliver('message', elsewhere('<@B-AVA> what changed?', '750.3'));
+    await socket.deliver('message', elsewhere('and the deploy?', '750.4', '750.3'));
+    await adapter.stop();
+
+    assert.deepEqual(
+      gateway.dispatches.map((dispatch) => [dispatch.userMessage, dispatch.addressed]),
+      [
+        ['Dylan: what changed overnight?', undefined],
+        ['Dylan: and the deploy?', homeThreads ? undefined : false],
+        ['Dylan: what changed?', undefined],
+        ['Dylan: and the deploy?', false],
+      ],
+      `homeThreads: ${homeThreads}`,
+    );
+  }
+});
+
+test('in a home channel, a reply whose sender last tagged another agent stays that agent\'s', async () => {
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }, { id: 'bea', name: 'Bea' }];
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', homeChannels: ['C1'] },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b' },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+  });
+  await adapter.start(gateway);
+  const both = async (event: ReturnType<typeof channelMessage>) => {
+    await socketAva.deliver('message', event);
+    await socketBea.deliver('message', event);
+  };
+  await both(channelMessage({ text: 'the build is red', ts: '760.1' }));
+  const forBea = channelMessage({ text: '<@B-BEA> was it your change?', ts: '760.2', thread: '760.1' });
+  await socketAva.deliver('message', forBea);
+  await socketBea.deliver('app_mention', { ...forBea, event: { ...forBea.event, type: 'app_mention' } });
+  await both(channelMessage({ text: 'and the fix?', ts: '760.3', thread: '760.1' }));
+  await adapter.stop();
+
+  assert.deepEqual(
+    gateway.dispatches.map((dispatch) => [dispatch.agentId, dispatch.userMessage, dispatch.addressed]),
+    [
+      ['ava', 'Dylan: the build is red', undefined],
+      ['bea', 'Dylan: was it your change?', undefined],
+      ['bea', 'Dylan: and the fix?', undefined],
+    ],
+  );
+});
+
+test('an untagged reply in a home-channel thread shows the status at once and says why it was taken, where a judged one shows nothing', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const statuses = recordStatuses(web);
+  const logged: string[] = [];
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', homeChannels: ['C1'] }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    log: (line) => logged.push(line),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', channelMessage({ text: 'what changed overnight?', ts: '780.1' }));
+  await socket.deliver('message', channelMessage({ text: 'and the deploy?', ts: '780.2', thread: '780.1' }));
+  const elsewhere = (text: string, ts: string, thread?: string) => {
+    const message = channelMessage({ text, ts, ...(thread ? { thread } : {}) });
+    return { ...message, event: { ...message.event, channel: 'C2' } };
+  };
+  await socket.deliver('message', elsewhere('<@B-AVA> what changed?', '780.3'));
+  const thinkingBefore = statuses.filter((status) => status.channel_id === 'C2' && status.status !== '').length;
+  await socket.deliver('message', elsewhere('and the deploy?', '780.4', '780.3'));
+  await adapter.stop();
+
+  // Both of her home-channel turns, the top-level one and the reply under
+  // it, put Slack's loading status up in her thread before any reply.
+  const home = statuses.filter((status) => status.channel_id === 'C1' && status.status === 'is thinking…');
+  assert.ok(home.length >= 2, JSON.stringify(statuses));
+  // The judged reply elsewhere, a turn that uses no tool, shows none.
+  assert.equal(statuses.filter((status) => status.channel_id === 'C2' && status.status !== '').length, thinkingBefore, JSON.stringify(statuses));
+  assert.deepEqual(logged.filter((line) => /home channel/.test(line)), ['slack: ava took 780.2 in C1 (untagged, in a thread of its home channel)']);
+});
+
+test('after a restart, an untagged reply in a home-channel thread its agent holds is answered as if it were named', async () => {
+  const { gateway, adapter, all } = twoAgentsOverThread([
+    { ts: '770.0', user: 'U-DYLAN', text: 'the build is red' },
+    { ts: '770.1', user: 'B-AVA', bot_id: 'B-AVA-APP', text: 'looking' },
+  ], [['slack:ava:T1:C1:770.0', 770.1]], { homeAva: true, ava: 'judge' });
+  await adapter.start(gateway);
+  await all(channelMessage({ text: 'any luck?', ts: '770.2', thread: '770.0' }));
+  await adapter.stop();
+  assert.deepEqual(
+    gateway.dispatches.map((dispatch) => [dispatch.agentId, dispatch.userMessage, dispatch.addressed]),
+    [['ava', 'Dylan: any luck?', undefined]],
+  );
+  assert.deepEqual(gateway.replyOptional, []);
+});
+
 // ---- conversation reads (message.read) -------------------------------------
 
 test('accountFor reports the team each agent\'s app authenticated in, for binding conversation grants', async () => {
@@ -16915,13 +17069,13 @@ test('a log line about one agent names that agent for the daemon log', async () 
 const twoAgentsOverThread = (
   thread: Array<{ ts: string; user: string; bot_id?: string; text: string }>,
   sessions: Array<[string, number]>,
-  options: { bea?: 'judge'; homeAva?: boolean; cy?: boolean; approvers?: boolean; now?: () => number } = {},
+  options: { ava?: 'judge'; bea?: 'judge'; homeAva?: boolean; cy?: boolean; approvers?: boolean; now?: () => number } = {},
 ) => {
   const sockets = { ava: createFakeSocket(), bea: createFakeSocket(), cy: createFakeSocket() };
   const webs = { ava: createFakeWeb('B-AVA', 'T1'), bea: createFakeWeb('B-BEA', 'T1'), cy: createFakeWeb('B-CY', 'T1') };
   const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
   gateway.agents = () => [
-    { id: 'ava', name: 'Ava' },
+    options.ava === 'judge' ? { id: 'ava', name: 'Ava', listens: 'judge' as const } : { id: 'ava', name: 'Ava' },
     options.bea === 'judge' ? { id: 'bea', name: 'Bea', listens: 'judge' as const } : { id: 'bea', name: 'Bea' },
     ...(options.cy ? [{ id: 'cy', name: 'Cy' }] : []),
   ];

@@ -182,12 +182,17 @@ thread under the message.
 ```
 
 - A message there that names another agent is that agent's, not both.
-- Threads are unchanged: an untagged reply follows the soul's
-  [`listens`](#how-an-agent-listens), as in any other channel.
+- A thread there that is the agent's is its conversation too: an untagged
+  reply from someone it admits is answered as if it named the agent, with
+  the status up at once, whatever the soul's
+  [`listens`](#how-an-agent-listens) says. A reply whose sender last tagged
+  another agent in that thread is still that agent's. Set
+  `"homeThreads": false` next to `homeChannels` to leave thread replies
+  there to `listens`, as in any other channel.
 - One channel has one home agent. If two agents in the same workspace list
   it, neither gets it: the daemon warns at startup and both answer there
   only when mentioned. It is per-agent only: the top-level `slack`
-  block refuses `homeChannels`.
+  block refuses `homeChannels` and `homeThreads`.
 - Mentions of people are not mentions of agents, so `@Kai can you look?`
   posted top-level in the channel still goes to the home agent.
 - Only the people listed in `principals.slackUsers` start a turn (the

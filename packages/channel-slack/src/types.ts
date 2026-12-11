@@ -80,12 +80,22 @@ export interface SlackAgentConfig {
    * Channel ids where a new top-level message from an admitted sender is
    * this agent's to answer without a mention: the channel people come to
    * when they want this agent. A message there that names another agent
-   * is that agent's. Threads follow the soul's `listens` as anywhere else.
+   * is that agent's. An untagged reply in a thread there that is this
+   * agent's (see `homeThreads`) is answered too.
    * One channel has one home agent: when two in the same workspace list
    * it, neither owns it, both answer there only when mentioned, and the
    * adapter warns at startup.
    */
   homeChannels?: string[];
+  /**
+   * In a home channel, whether an untagged reply from an admitted sender
+   * in a thread this agent holds is answered as if it named the agent,
+   * whatever the soul's `listens` says: status at once, a reply owed.
+   * Absent or `true` does; `false` leaves those replies to `listens`, as
+   * in any other channel. A reply whose sender last tagged another agent
+   * in that thread is that agent's either way.
+   */
+  homeThreads?: boolean;
   /**
    * Whether this agent answers a mention from another agent's Slack bot.
    * Absent, the default, it ignores every bot, as it always

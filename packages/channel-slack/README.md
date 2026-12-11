@@ -41,7 +41,8 @@ they are the whole model:
    an agent's **home channel** (`slack.agents.<id>.homeChannels` in the
    [config](../../docs/guides/slack.md#a-home-channel)): there every new
    top-level message from someone it admits is addressed to it, unless the
-   message names another agent.
+   message names another agent, and so is an untagged reply in a thread
+   there that is the agent's (`homeThreads: false` turns that part off).
 4. **In a thread with several agents, an untagged reply goes to the agent
    the thread belongs to.** That is the first agent to hold it: the one its
    first message named, or the one that posted it. Naming another agent

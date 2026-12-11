@@ -651,6 +651,7 @@ const serveHeldHome = async (
           ...(presentation.linkPreviews ? {} : { linkPreviews: false }),
           ...(presentation.busyReaction ? {} : { busyReaction: false }),
           ...(homeChannels.length > 0 ? { homeChannels } : {}),
+          ...(homeChannels.length > 0 && !presentation.homeThreads ? { homeThreads: false } : {}),
           ...(presentation.agentMentions
             ? {
               agentMentions: {

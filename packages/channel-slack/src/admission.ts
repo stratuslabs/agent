@@ -103,6 +103,12 @@ interface Admission {
    * failure still says so. A direct mention or a DM never carries it.
    */
   replyOptional?: boolean;
+  /**
+   * An untagged reply in a thread of this agent's home channel, answered
+   * as if it named the agent (`homeThreads`). Only for the log line; once
+   * placed, it is an ordinary addressed turn.
+   */
+  homeThread?: boolean;
 }
 
 /** What createAdmitter closes over: values createSlackChannelAdapter owns. */
@@ -815,6 +821,34 @@ export const createAdmitter = ({
       // colleague: it goes into this agent's session, unanswered, so the
       // next thing it is asked is asked of someone who followed along.
       return { ...admission, overhear: true };
+    }
+
+    // An untagged reply in a thread of this agent's home channel is said
+    // to it, as the message that started the thread was, whatever the
+    // soul's `listens` says about threads elsewhere: answered, with the
+    // status up at once, not judged and not reply-optional. Only while the
+    // reply is its own by the rule every agent shares (the agent this
+    // person last tagged there, else the thread's owner): one another
+    // agent was asked into is that agent's, below, as anywhere. Never a
+    // stop, which the holder rules below place. `homeThreads: false`
+    // leaves these replies to `listens`.
+    const homeThread = threadKey !== undefined
+      && event.thread_ts !== undefined
+      && connection.config.homeThreads !== false
+      && homeOwners.get(`${team}:${event.channel}`) === connection.config.agentId
+      && !((connection.config.approvers ?? []).includes(sender) && isStopRequest(text, connection.botUserId));
+    if (homeThread) {
+      const target = replyTargetAt(threadKey, sender, event.ts);
+      if (target === connection.config.agentId) {
+        rememberAddressee(threadKey, connection.config.agentId, event.ts);
+        return { ...admission, homeThread: true };
+      }
+      if (target === undefined) {
+        // Nothing seen here says whose thread this is: the sessions and
+        // the thread read decide, as for any agent, and if it is this
+        // agent's it is answered.
+        return { ...admission, settled: false, homeThread: true };
+      }
     }
 
     // An untagged reply. How this agent listens decides what it is: an
