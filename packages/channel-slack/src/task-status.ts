@@ -35,6 +35,12 @@ export interface TaskStatusDeps {
   turnShowing: (sessionId: string) => boolean;
   /** Where the renderer at the head of this conversation shows its status, when one is there. */
   headTarget: (sessionId: string) => StatusTarget | undefined;
+  /**
+   * Have the running turn set its status again: one of this conversation's
+   * task statuses was already with Slack when the turn took over, and may
+   * have landed after the turn's own.
+   */
+  reassert?: (sessionId: string) => void;
   /** How often a shown status is set again. Slack drops one after two minutes with no message. */
   refreshMs?: number;
 }
@@ -42,13 +48,13 @@ export interface TaskStatusDeps {
 type TaskActivity = Extract<StratusEvent, { type: 'session.activity' }>;
 
 interface Entry {
-  /** The conversation's tasks still running. */
-  tasks: Set<string>;
-  target?: StatusTarget;
-  /** The newest words from any of them. */
-  words?: string;
-  /** Where the words are showing, while they are. */
+  sessionId: string;
+  /** The conversation's tasks still running, with the newest words each sent and when. */
+  tasks: Map<string, { words?: string; seq: number }>;
+  target?: StatusTarget | undefined;
+  /** Where words are showing, and which, while they are. */
   shown?: StatusTarget | undefined;
+  shownWords?: string | undefined;
   timer?: NodeJS.Timeout | undefined;
 }
 
@@ -79,21 +85,37 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
   const pending = new Set<Promise<void>>();
   /** Calls in the order they were made, so the last one Slack applies is the last one sent. */
   let chain: Promise<void> = Promise.resolve();
+  /** Orders words across a conversation's tasks: the newest a running task sent is the one shown. */
+  let seq = 0;
   let stopped = false;
 
-  const send = (target: StatusTarget, status: string): void => {
+  const send = (sessionId: string, target: StatusTarget, status: string): void => {
     const setStatus = target.web.assistant?.threads.setStatus;
     if (!setStatus) {
       return;
     }
     const loading = loadingMessage(status);
     const call = chain
-      .then(() => setStatus.call(target.web.assistant?.threads, {
-        channel_id: target.channel,
-        thread_ts: target.thread,
-        status,
-        ...(loading ? { loading_messages: [loading] } : {}),
-      }))
+      .then(async () => {
+        // A turn that took the status over since this was queued shows its
+        // own under that key now, and this would overwrite it. Another key
+        // (a DM's earlier message) is still this one's to clear.
+        const head = deps.headTarget(sessionId);
+        if (deps.turnShowing(sessionId) && head !== undefined && sameKey(head, target)) {
+          return;
+        }
+        await setStatus.call(target.web.assistant?.threads, {
+          channel_id: target.channel,
+          thread_ts: target.thread,
+          status,
+          ...(loading ? { loading_messages: [loading] } : {}),
+        });
+        // With Slack while a turn took over: it may have landed after the
+        // turn's own status, which the turn then puts back.
+        if (deps.turnShowing(sessionId)) {
+          deps.reassert?.(sessionId);
+        }
+      })
       .then(() => undefined, (error: unknown) => {
         // Said once per app, as a turn's own refused status is: the
         // conversation still gets the task's outcome, just without this.
@@ -121,73 +143,99 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
   const hide = (entry: Entry, clear: boolean): void => {
     stopTimer(entry);
     if (clear && entry.shown) {
-      send(entry.shown, '');
+      send(entry.sessionId, entry.shown, '');
     }
     entry.shown = undefined;
+    entry.shownWords = undefined;
   };
 
-  const show = (sessionId: string, entry: Entry): void => {
-    if (stopped || entry.words === undefined || entry.target === undefined || deps.turnShowing(sessionId)) {
+  /** The newest words a task still running sent. */
+  const wordsOf = (entry: Entry): string | undefined => {
+    let newest: { words?: string; seq: number } | undefined;
+    for (const task of entry.tasks.values()) {
+      if (task.words !== undefined && (newest === undefined || task.seq > newest.seq)) {
+        newest = task;
+      }
+    }
+    return newest?.words;
+  };
+
+  const show = (entry: Entry): void => {
+    const words = wordsOf(entry);
+    if (stopped || words === undefined || entry.target === undefined || deps.turnShowing(entry.sessionId)) {
       return;
     }
     const target = entry.target;
     if (entry.shown && !sameKey(entry.shown, target)) {
-      send(entry.shown, '');
+      send(entry.sessionId, entry.shown, '');
+    } else if (entry.shown && entry.shownWords === words) {
+      return;
     }
     entry.shown = target;
-    send(target, activityStatus(entry.words));
+    entry.shownWords = words;
+    send(entry.sessionId, target, activityStatus(words));
     if (!entry.timer) {
       entry.timer = setInterval(() => {
-        if (deps.turnShowing(sessionId)) {
+        if (deps.turnShowing(entry.sessionId)) {
           // A turn began without a word here: it owns the status now.
           hide(entry, false);
           return;
         }
-        if (entry.shown && entry.words !== undefined) {
-          send(entry.shown, activityStatus(entry.words));
+        if (entry.shown && entry.shownWords !== undefined) {
+          send(entry.sessionId, entry.shown, activityStatus(entry.shownWords));
         }
       }, refreshMs);
       entry.timer.unref?.();
     }
   };
 
-  const entryFor = (sessionId: string, taskId: string): Entry | undefined => {
+  const taskOf = (sessionId: string, taskId: string): { entry: Entry; task: { words?: string; seq: number } } | undefined => {
     if (stopped) {
       return undefined;
     }
     let entry = entries.get(sessionId);
     if (!entry) {
-      entry = { tasks: new Set() };
-      const target = deps.headTarget(sessionId);
-      if (target) {
-        entry.target = target;
-      }
+      entry = { sessionId, tasks: new Map(), target: deps.headTarget(sessionId) };
       entries.set(sessionId, entry);
     }
-    entry.tasks.add(taskId);
-    return entry;
+    let task = entry.tasks.get(taskId);
+    if (!task) {
+      task = { seq: 0 };
+      entry.tasks.set(taskId, task);
+    }
+    return { entry, task };
   };
 
   return {
     started(sessionId, taskId) {
-      entryFor(sessionId, taskId);
+      taskOf(sessionId, taskId);
     },
 
     activity(event) {
       if (event.taskId === undefined) {
         return;
       }
-      const entry = entryFor(event.sessionId, event.taskId);
-      if (!entry || entry.words === event.activity && entry.shown) {
+      const found = taskOf(event.sessionId, event.taskId);
+      if (!found) {
         return;
       }
-      entry.words = event.activity;
-      show(event.sessionId, entry);
+      seq += 1;
+      found.task.words = event.activity;
+      found.task.seq = seq;
+      show(found.entry);
     },
 
     ended(sessionId, taskId) {
       const entry = entries.get(sessionId);
-      if (!entry || !entry.tasks.delete(taskId) || entry.tasks.size > 0) {
+      if (!entry || !entry.tasks.delete(taskId)) {
+        return;
+      }
+      if (entry.tasks.size > 0) {
+        // The words showing may have been the ended task's: a task still
+        // running gets its own back.
+        if (entry.shown) {
+          show(entry);
+        }
         return;
       }
       hide(entry, true);
@@ -217,14 +265,14 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
       if (target) {
         entry.target = target;
       }
-      show(sessionId, entry);
+      show(entry);
     },
 
     appPosted(web, channel, thread) {
       for (const entry of entries.values()) {
         const shown = entry.shown;
-        if (shown && shown.web === web && shown.channel === channel && shown.thread === thread && entry.words !== undefined) {
-          send(shown, activityStatus(entry.words));
+        if (shown && shown.web === web && shown.channel === channel && shown.thread === thread && entry.shownWords !== undefined) {
+          send(entry.sessionId, shown, activityStatus(entry.shownWords));
         }
       }
     },

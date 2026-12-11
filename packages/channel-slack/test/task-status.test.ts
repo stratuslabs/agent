@@ -97,13 +97,16 @@ test('a turn starting on the conversation takes the status over without clearing
 test('in a DM the next message moves the key: the old one is cleared, and the words come back under the new one', async () => {
   const { web, sent } = fakeWeb();
   let running = false;
-  const status = createTaskStatus({ warn: () => {}, turnShowing: () => running, headTarget: () => target(web, '300.1', 'D1') });
+  // The renderer at the head: the first message's, then the next one's.
+  let head = target(web, '300.1', 'D1');
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => running, headTarget: () => head });
   status.started('s1', 't1');
   status.activity(activity('s1', 't1', 'searching the web'));
   await settle();
 
   running = true;
-  status.turnBegan('s1', target(web, '301.1', 'D1'));
+  head = target(web, '301.1', 'D1');
+  status.turnBegan('s1', head);
   await settle();
   running = false;
   status.turnPosted('s1', target(web, '301.1', 'D1'));
@@ -195,4 +198,67 @@ test('an adapter stopping takes down a status it is showing', async () => {
   status.activity(activity('s1', 't1', 'reading a page', 'web.fetch'));
   await settle();
   assert.equal(sent.length, 2);
+});
+
+test('when the task whose words are showing ends, a task still running gets its own words back', async () => {
+  const { web, sent } = fakeWeb();
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => false, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  status.started('s1', 't2');
+  status.activity(activity('s1', 't1', 'searching the web'));
+  status.activity(activity('s1', 't2', 'running a command', 'shell.run'));
+  status.ended('s1', 't2');
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is searching the web…', 'is running a command…', 'is searching the web…']);
+  // Its refresh says the same.
+  status.appPosted(web, 'C1', '100.1');
+  status.ended('s1', 't1');
+  await status.stop();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is searching the web…', 'is running a command…', 'is searching the web…', 'is searching the web…', '']);
+});
+
+test('a turn taking the status over drops task words still queued, and has its own put back after one that was in flight', async () => {
+  const sent: Sent[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let first = true;
+  const web = {
+    assistant: {
+      threads: {
+        async setStatus(args: Sent) {
+          sent.push(args);
+          if (first) {
+            first = false;
+            // Slack is slow to answer the first one.
+            await gate;
+          }
+          return {};
+        },
+      },
+    },
+  } as unknown as SlackWebLike;
+  let running = false;
+  const reasserted: string[] = [];
+  const status = createTaskStatus({
+    warn: () => {},
+    turnShowing: () => running,
+    headTarget: () => target(web),
+    reassert: (sessionId) => reasserted.push(sessionId),
+  });
+  status.started('s1', 't1');
+  status.activity(activity('s1', 't1', 'searching the web'));
+  status.activity(activity('s1', 't1', 'reading a page', 'web.fetch'));
+  await settle();
+  // The first is with Slack; the second waits behind it. A turn begins.
+  running = true;
+  status.turnBegan('s1', target(web));
+  release();
+  await settle();
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is searching the web…']);
+  // The one in flight may have landed after the turn's own status: the turn puts its back.
+  assert.deepEqual(reasserted, ['s1']);
+  await status.stop();
 });

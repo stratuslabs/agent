@@ -436,6 +436,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     warn,
     turnShowing: (sessionId) => (renderers.get(sessionId) ?? []).some((renderer) => renderer.turnStarted && !renderer.hasPosted),
     headTarget: (sessionId) => renderers.get(sessionId)?.[0]?.statusTarget(),
+    reassert: (sessionId) => renderers.get(sessionId)?.[0]?.refreshLoading(),
   });
   let taskStatus = newTaskStatus();
   /** Renderers whose posting already hands the status back, so a turn reported running twice hands it back once. */
