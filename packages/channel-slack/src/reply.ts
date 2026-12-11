@@ -29,6 +29,7 @@ import { neutralizeMentions, sanitizePostBlocks } from './posts.ts';
 import { slackErrorCode } from './slack-errors.ts';
 import { textingParts } from './texts.ts';
 import { openNamedFile, readNamedFile } from './uploads.ts';
+import type { StatusTarget } from './task-status.ts';
 import type {
   SlackReplyMode,
   SlackUploadedFile,
@@ -42,7 +43,13 @@ const PLACEHOLDER_TEXT = '…';
 
 /** What the loading status says while a turn works, and while it runs a tool. */
 const THINKING_STATUS = 'is thinking…';
+/** A tool's step when no plain words for it reached this adapter: a gateway without the activity feed. */
 const toolStatus = (toolName: string): string => `is running ${toolName}…`;
+/**
+ * A step in the words its tool gave for it (`session.activity`):
+ * "is checking notes…". Slack puts the app's name in front.
+ */
+export const activityStatus = (activity: string): string => `is ${activity}…`;
 /**
  * The same step as a line of its own, for Slack's `loading_messages`
  * ("is running shell.run…" -> "Running shell.run…"). Slack's agent sessions
@@ -50,7 +57,7 @@ const toolStatus = (toolName: string): string => `is running ${toolName}…`;
  * and rotate these instead. None for the clear: Slack wants one to ten,
  * and the empty status alone takes the indicator down.
  */
-const loadingMessage = (status: string): string | undefined => {
+export const loadingMessage = (status: string): string | undefined => {
   const step = status.replace(/^is /, '');
   return step === '' ? undefined : step.charAt(0).toUpperCase() + step.slice(1);
 };
@@ -60,7 +67,7 @@ const loadingMessage = (status: string): string | undefined => {
  * one after two minutes with no message, and a long turn — a tool, an
  * approval wait — is exactly the one whose status must not vanish.
  */
-const STATUS_REFRESH_MS = 60_000;
+export const STATUS_REFRESH_MS = 60_000;
 
 /** What a turn that produced no text puts in its message, wherever it is posted from. */
 export const NO_REPLY_TEXT = '(no reply)';
@@ -580,14 +587,34 @@ export class ReplyRenderer {
    */
   private readonly after: Promise<unknown>;
   private settle!: () => void;
+  /** Whether `posted` has resolved: this turn no longer owns its conversation's status. */
+  hasPosted = false;
   /** Resolves once this turn has put in the thread everything it will. */
   readonly posted: Promise<void> = new Promise<void>((resolve) => {
-    this.settle = resolve;
+    this.settle = () => {
+      this.hasPosted = true;
+      resolve();
+    };
   });
   private statusText: string | undefined;
   private statusTimer: NodeJS.Timeout | undefined;
   /** The tool the turn is running, for the status line; the streamed `toolLine` is the other mode's. */
   private runningTool: string | undefined;
+  /**
+   * Each tool's plain words, as `session.activity` gave them. Fixed on the
+   * tool, so whoever's call carried them, they hold for this turn's too.
+   */
+  private readonly activityByTool = new Map<string, string>();
+  /**
+   * The words last sent to this conversation. The feed sends words only
+   * when they change, right before the call they are for, so a call no
+   * words came for is doing what the last words said.
+   */
+  private lastActivity: string | undefined;
+  /** By call id: the words a running call of this turn's is shown with. */
+  private readonly callWords = new Map<string, string>();
+  /** The words of the newest call still running, when it has any. */
+  private runningWords: string | undefined;
   /**
    * Calls started and not yet settled, by call id, oldest first. Core runs
    * a response's read-only calls together, so one can settle while another
@@ -749,6 +776,14 @@ export class ReplyRenderer {
     return web === this.web;
   }
 
+  /** Where this turn's status shows, for the conversation's background tasks once it has posted. */
+  statusTarget(): StatusTarget | undefined {
+    if (!this.web.assistant?.threads.setStatus || this.statusThread === undefined) {
+      return undefined;
+    }
+    return { web: this.web, channel: this.channel, thread: this.statusThread, warned: this.statusWarned };
+  }
+
   /**
    * A `message.say` line: posted now, after whatever the turn
    * has already posted, and resolved once it landed. Refused, with a
@@ -832,8 +867,10 @@ export class ReplyRenderer {
     this.interim = '';
     this.streamedAfterTool = '';
     this.activeTools.clear();
+    this.callWords.clear();
     this.toolLine = undefined;
     this.runningTool = undefined;
+    this.lastActivity = undefined;
     this.turnBreakPending = false;
     this.generation += 1;
     // Queued until now, this turn publishes its status as it starts; one
@@ -863,6 +900,24 @@ export class ReplyRenderer {
     if (event.type === 'session.tainted') {
       if (ofThisTurn && this.turnStarted) {
         this.taintedTo = this.taintedTo === undefined ? event.trust : leastTrusted(this.taintedTo, event.trust);
+      }
+      return;
+    }
+    if (event.type === 'session.activity') {
+      // A background task's words included: the conversation's words are
+      // one stream, and which words a call of this turn's did not get
+      // again depends on all of them. Only this turn's own words name a
+      // call of its, one already running when they arrived included.
+      this.activityByTool.set(event.toolName, event.activity);
+      this.lastActivity = event.activity;
+      if (event.taskId === undefined) {
+        for (const [id, toolName] of this.activeTools) {
+          if (toolName === event.toolName && !this.callWords.has(id)) {
+            this.callWords.set(id, event.activity);
+          }
+        }
+        this.showActiveTool();
+        this.scheduleEdit();
       }
       return;
     }
@@ -912,6 +967,10 @@ export class ReplyRenderer {
       // the text after it — without it they fuse in the live message.
       this.turnBreakPending = true;
       this.activeTools.set(event.call.id, event.call.toolName);
+      const words = this.activityByTool.get(event.call.toolName) ?? this.lastActivity;
+      if (words !== undefined) {
+        this.callWords.set(event.call.id, words);
+      }
       this.showActiveTool();
       this.flushInterim(ofThisTurn);
       if (ofThisTurn && this.turnStarted) {
@@ -933,6 +992,7 @@ export class ReplyRenderer {
       // message would keep claiming a refused tool is running, and the
       // model's follow-up would fuse with the text before the attempt.
       this.activeTools.delete(event.call.id);
+      this.callWords.delete(event.call.id);
       this.showActiveTool();
       this.turnBreakPending = true;
       // Words written before a call that was refused were still said
@@ -943,6 +1003,7 @@ export class ReplyRenderer {
     }
     if (event.type === 'tool.completed') {
       this.activeTools.delete(event.result.callId);
+      this.callWords.delete(event.result.callId);
       this.showActiveTool();
       // Settled here too for a call rejected before it ran, which never
       // reached `tool.called`; after one that did, this is empty.
@@ -1212,9 +1273,15 @@ export class ReplyRenderer {
 
   /** Point both status lines at the newest call still running, or clear them. */
   private showActiveTool(): void {
-    const running = [...this.activeTools.values()].at(-1);
+    const [id, running] = [...this.activeTools.entries()].at(-1) ?? [];
     this.runningTool = running;
+    this.runningWords = id === undefined ? undefined : this.callWords.get(id);
     this.toolLine = running === undefined ? undefined : `⚙ ${running}…`;
+  }
+
+  /** The status for a running tool: its plain words when the activity feed gave them, its name otherwise. */
+  private stepStatus(toolName: string): string {
+    return this.runningWords !== undefined ? activityStatus(this.runningWords) : toolStatus(toolName);
   }
 
   private currentText(): string {
@@ -1226,7 +1293,7 @@ export class ReplyRenderer {
     if (!this.streaming) {
       // Nothing to edit: what the turn is doing goes into the status line,
       // and only once the turn is this renderer's own (see `beginTurn`).
-      const status = this.runningTool !== undefined ? toolStatus(this.runningTool) : THINKING_STATUS;
+      const status = this.runningTool !== undefined ? this.stepStatus(this.runningTool) : THINKING_STATUS;
       if (this.loading && this.statusTimer && this.turnStarted && !this.finalized && status !== this.statusText) {
         this.setStatus(status);
       }
