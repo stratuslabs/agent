@@ -298,10 +298,14 @@ as one message in every reply mode. In `stream` mode the
 words already show as they are written, so the tool refuses there.
 
 While it works, Slack shows its own loading status under the
-agent's name: "is thinking…", or "is running shell.run…" while a tool runs.
-The same step also goes out as Slack's loading message ("Running
-shell.run…"), for Slack's newer agent sessions, which replace the status
-line with their own text ("Finding answers…"). A turn nobody asked for (an agent that
+agent's name: "is thinking…", or what the tool it is running is doing, in
+the tool's own words ("is checking notes…", "is searching the web…"). The
+same step also goes out as Slack's loading message ("Checking notes…"),
+for Slack's newer agent sessions, which replace the status line with their
+own text ("Finding answers…"). When the agent hands work to a background
+task and replies, the status stays on in that thread with what the task is
+doing, and comes down when the task ends. Nothing is posted per step: the
+task's outcome comes back as a reply as usual. A turn nobody asked for (an agent that
 [judges](#how-an-agent-listens)) shows the status only once it calls its
 first tool, since it may decide to say nothing; one that then stays
 silent clears it. Slack takes the status down whenever the agent's app posts

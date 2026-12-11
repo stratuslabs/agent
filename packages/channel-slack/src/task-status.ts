@@ -48,8 +48,8 @@ interface Entry {
   /** The newest words from any of them. */
   words?: string;
   /** Where the words are showing, while they are. */
-  shown?: StatusTarget;
-  timer?: NodeJS.Timeout;
+  shown?: StatusTarget | undefined;
+  timer?: NodeJS.Timeout | undefined;
 }
 
 export interface TaskStatus {

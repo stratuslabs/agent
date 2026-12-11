@@ -66,7 +66,7 @@ test('while a turn on the conversation is running, the task\'s words wait, and s
   status.started('s1', 't1');
   status.activity(activity('s1', 't1', 'searching the web'));
   await settle();
-  assert.deepEqual(sent, []);
+  assert.equal(sent.length, 0);
 
   running = false;
   status.turnPosted('s1', target(web));
