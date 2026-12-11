@@ -60,14 +60,16 @@ const MCP_SERVER_NAME = 'stratus';
 
 /**
  * The most text, in UTF-16 code units, one bridged tool result hands the
- * Claude Code loop. The CLI swaps a text result over 100,000 characters
- * for a file under ~/.claude/projects, outside every agent root, so the
- * model gets a path it cannot open. Below that it cuts anything it counts
- * over MAX_MCP_OUTPUT_TOKENS (25,000 by default). The bridge bounds results
- * itself, under the first, and lifts the second to match (see `env` below),
- * so a result is either whole or cut here with a note saying so.
+ * Claude Code loop. The CLI saves a text result over 50,000 characters
+ * to a file under ~/.claude/projects, outside every agent root, so the
+ * model gets a path it cannot open (that limit was 100,000 in earlier
+ * CLIs; the one the 0.3.337 SDK bundles uses 50,000). Below that it cuts
+ * anything it counts over MAX_MCP_OUTPUT_TOKENS (25,000 by default). The
+ * bridge bounds results itself, with room under the first for the note a
+ * cut adds, and lifts the second to match (see `env` below), so a result
+ * is either whole or cut here with a note saying so.
  */
-export const BRIDGED_RESULT_MAX_CHARS = 90_000;
+export const BRIDGED_RESULT_MAX_CHARS = 48_000;
 
 /**
  * Cuts a rendered result to the bound, from the end so a leading

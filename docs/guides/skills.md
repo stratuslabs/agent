@@ -152,7 +152,10 @@ relevant. That is what lets a fleet carry thirty procedures without every
 turn paying for all thirty. `skill.read` is part of the skills mechanism —
 never list it under `tools:`; it appears (and works) for every agent,
 because every agent has the built-in skill below, and reads only that and
-the skills its soul allows.
+the skills its soul allows. A body over about 40,000 characters comes in
+parts: each returns `nextOffset`, and the agent passes it back as `offset`
+to read on, so a long skill still reaches a model host that will not show
+one large tool result whole.
 
 **Write the description for routing.** It is the only thing the model sees
 before deciding to load the body, so it says *when to reach for this*, not

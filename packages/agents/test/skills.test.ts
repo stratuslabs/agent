@@ -1,15 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+import { createSkillReadTool, SkillRegistry, STRATUS_SKILL_ID, type Session } from '@stratusagent/core';
 
 import {
   createLazySkill,
   formatSoul,
   isLoadableSkillId,
   isValidSkillId,
+  loadStratusSkill,
   parseSkillDocument,
   parseSoul,
   SKILL_DESCRIPTION_MAX_LENGTH,
   SKILL_ID_MAX_LENGTH,
+  STRATUS_SKILL_PATH,
   validateSkillDocument,
 } from '../src/index.ts';
 
@@ -461,4 +466,27 @@ Persona.
   const reparsed = parseSoul(formatSoul(soul));
   assert.deepEqual(reparsed.agent.skills, ['code-review']);
   assert.deepEqual(reparsed.agent.tools, ['fs.*']);
+});
+
+test('the built-in stratus skill reads in full through skill.read, every page small enough for a hosted loop', async () => {
+  // Claude Code saves a tool result over 50,000 characters to a file the
+  // agent cannot open; this skill is longer than that, so it is paged.
+  const registry = new SkillRegistry();
+  registry.register(await loadStratusSkill());
+  const reader = createSkillReadTool(registry);
+  const session = { id: 's1', agent: { id: 'ava', name: 'Ava' } } as Session;
+
+  const bodies: string[] = [];
+  let offset: number | undefined;
+  do {
+    const page = await reader.execute(offset === undefined ? { id: STRATUS_SKILL_ID } : { id: STRATUS_SKILL_ID, offset }, session) as { body: string; nextOffset?: number };
+    const sent = JSON.stringify(page).length;
+    assert.ok(sent < 45_000, `a page of the stratus skill sends ${sent} characters`);
+    bodies.push(page.body);
+    offset = page.nextOffset;
+  } while (offset !== undefined && bodies.length < 20);
+  assert.equal(offset, undefined, 'paging never ended');
+  assert.ok(bodies.length >= 2, 'the stratus skill fits one page; this test no longer exercises paging');
+  const whole = parseSkillDocument(await readFile(STRATUS_SKILL_PATH, 'utf8')).body;
+  assert.equal(bodies.join(''), whole);
 });

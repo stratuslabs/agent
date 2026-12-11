@@ -1002,6 +1002,7 @@ export {
   type Skill,
   SKILL_READ_TOOL_NAME,
   type SkillDescriptor,
+  SKILL_READ_PAGE_CHARS,
   type SkillReadToolOptions,
   SkillRegistry,
   STRATUS_SKILL_ID,
