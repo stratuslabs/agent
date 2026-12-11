@@ -587,14 +587,9 @@ export class ReplyRenderer {
    */
   private readonly after: Promise<unknown>;
   private settle!: () => void;
-  /** Whether `posted` has resolved: this turn no longer owns its conversation's status. */
-  hasPosted = false;
   /** Resolves once this turn has put in the thread everything it will. */
   readonly posted: Promise<void> = new Promise<void>((resolve) => {
-    this.settle = () => {
-      this.hasPosted = true;
-      resolve();
-    };
+    this.settle = resolve;
   });
   private statusText: string | undefined;
   private statusTimer: NodeJS.Timeout | undefined;
@@ -917,7 +912,10 @@ export class ReplyRenderer {
           }
         }
         this.showActiveTool();
-        this.scheduleEdit();
+        // The status line only: a streamed message shows the tool's name.
+        if (!this.streaming) {
+          this.scheduleEdit();
+        }
       }
       return;
     }

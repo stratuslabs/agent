@@ -262,3 +262,14 @@ test('a turn taking the status over drops task words still queued, and has its o
   assert.deepEqual(reasserted, ['s1']);
   await status.stop();
 });
+
+test('a turn having posted sets the words again even when they have not changed, since its reply took them down', async () => {
+  const { web, sent } = fakeWeb();
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => false, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  status.activity(activity('s1', 't1', 'searching the web'));
+  status.turnPosted('s1', target(web));
+  status.ended('s1', 't1');
+  await status.stop();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is searching the web…', 'is searching the web…', '']);
+});

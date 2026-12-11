@@ -790,6 +790,56 @@ test('a new turn in a conversation with a task running shows its own status, and
   await adapter.stop();
 });
 
+test('task words that arrive while the reply is still posting wait for it to land, then show', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  statusesInTimeline(web);
+  let session = '';
+  const task = { agentId: 'ava', taskId: 't1', workerSessionId: 'worker-1', workerAgentId: 'ava' };
+  let release!: () => void;
+  web.postGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered = false;
+  // Slack is slow to take the reply. The task's first call comes in while
+  // it is with Slack, after the turn itself has ended.
+  web.onPostEnter = () => {
+    if (entered) {
+      return;
+    }
+    entered = true;
+    void (async () => {
+      await gateway.bus.emit({ type: 'session.activity', sessionId: session, agentId: 'ava', activity: 'searching the web', toolName: 'web.search', taskId: 't1' });
+      await ticks();
+      web.timeline.push('reply landed');
+      release();
+    })();
+  };
+  const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+    session = sessionId;
+    await gateway.bus.emit({ type: 'task.started', sessionId, ...task });
+    return sessionWithReply(sessionId, 'On it.');
+  });
+
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+  await ticks(10);
+
+  const reply = web.timeline.indexOf('On it.');
+  assert.ok(reply >= 0, JSON.stringify(web.timeline));
+  // Nothing of the task's while the reply was posting (its post would take
+  // it down); once the reply has landed, the words show.
+  assert.deepEqual(web.timeline.slice(reply + 1), ['reply landed', 'status:is searching the web…@100.1']);
+  await gateway.bus.emit({ type: 'task.completed', sessionId: session, ...task });
+  await adapter.stop();
+});
+
 test('a final reply waiting on a slow upload is not overtaken by the turn queued behind it', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

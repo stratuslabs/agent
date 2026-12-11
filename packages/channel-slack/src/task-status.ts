@@ -35,6 +35,8 @@ export interface TaskStatusDeps {
   turnShowing: (sessionId: string) => boolean;
   /** Where the renderer at the head of this conversation shows its status, when one is there. */
   headTarget: (sessionId: string) => StatusTarget | undefined;
+  /** Where the turn that owns the status shows it, while one does. The head's, when not given. */
+  ownerTarget?: (sessionId: string) => StatusTarget | undefined;
   /**
    * Have the running turn set its status again: one of this conversation's
    * task statuses was already with Slack when the turn took over, and may
@@ -100,9 +102,11 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
         // A turn that took the status over since this was queued shows its
         // own under that key now, and this would overwrite it. Another key
         // (a DM's earlier message) is still this one's to clear.
-        const head = deps.headTarget(sessionId);
-        if (deps.turnShowing(sessionId) && head !== undefined && sameKey(head, target)) {
-          return;
+        if (deps.turnShowing(sessionId)) {
+          const owner = deps.ownerTarget?.(sessionId) ?? deps.headTarget(sessionId);
+          if (owner !== undefined && sameKey(owner, target)) {
+            return;
+          }
         }
         await setStatus.call(target.web.assistant?.threads, {
           channel_id: target.channel,
@@ -160,7 +164,8 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
     return newest?.words;
   };
 
-  const show = (entry: Entry): void => {
+  /** `again`: Slack took it down (the turn's reply), so the same words are sent anyway. */
+  const show = (entry: Entry, again = false): void => {
     const words = wordsOf(entry);
     if (stopped || words === undefined || entry.target === undefined || deps.turnShowing(entry.sessionId)) {
       return;
@@ -168,7 +173,7 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
     const target = entry.target;
     if (entry.shown && !sameKey(entry.shown, target)) {
       send(entry.sessionId, entry.shown, '');
-    } else if (entry.shown && entry.shownWords === words) {
+    } else if (entry.shown && entry.shownWords === words && !again) {
       return;
     }
     entry.shown = target;
@@ -265,7 +270,7 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
       if (target) {
         entry.target = target;
       }
-      show(entry);
+      show(entry, true);
     },
 
     appPosted(web, channel, thread) {
