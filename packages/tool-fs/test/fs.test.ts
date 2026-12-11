@@ -14,6 +14,7 @@ import {
   type ModelProvider,
   type Session,
   type Tool,
+  renderToolResultContent,
 } from '@stratusagent/core';
 
 import { createFsPlugin } from '../src/index.ts';
@@ -187,14 +188,16 @@ test('a long file is truncated with the marker, and a binary one is not returned
 test('a call may narrow the read and match caps, never raise them', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-cap-'));
   await writeFile(path.join(root, 'long.txt'), 'needle\n'.repeat(1_000));
+  // Nothing in it to escape, so a page's weight is its length.
+  await writeFile(path.join(root, 'flat.txt'), 'n'.repeat(1_000));
 
   const tools = await registryFor({ roots: [root], maxBytes: 100, maxMatches: 5 });
   const session = sessionFor('ava');
 
-  const lifted = await run(tools, 'fs.read', { path: 'long.txt', maxBytes: 1_000_000 }, session) as JsonObject;
+  const lifted = await run(tools, 'fs.read', { path: 'flat.txt', maxBytes: 1_000_000 }, session) as JsonObject;
   assert.equal(String(lifted.content).length, 100, 'a bigger maxBytes does not lift the cap');
   assert.equal(lifted.truncated, true);
-  const narrowed = await run(tools, 'fs.read', { path: 'long.txt', maxBytes: 10 }, session) as JsonObject;
+  const narrowed = await run(tools, 'fs.read', { path: 'flat.txt', maxBytes: 10 }, session) as JsonObject;
   assert.equal(String(narrowed.content).length, 10, 'a smaller one narrows it');
 
   const matches = await run(tools, 'fs.search', { query: 'needle', maxMatches: 500 }, session) as JsonObject;
@@ -636,4 +639,116 @@ test('a read cap narrower than one character still pages through it whole', asyn
     offset = page.nextOffset as number;
   }
   assert.equal(seen, body);
+});
+
+/**
+ * The most one tool result may be, in UTF-16 units, for the Claude Code
+ * provider to hand it to the model whole: its bridge cuts anything longer,
+ * because the CLI it drives saves a longer result to a file the agent
+ * cannot open. The bound is provider-claude-code's, which this package
+ * does not depend on, so the number is repeated here.
+ */
+const BRIDGE_BOUND = 48_000;
+
+/** A page's content as the model receives it: inside a JSON string. */
+const sentLength = (content: unknown): number => JSON.stringify(String(content)).length - 2;
+
+/** A result as a provider hands it to the model, the untrusted envelope included. */
+const rendered = (output: JsonObject): number => renderToolResultContent({ ok: true, output, trust: 'external' }).length;
+
+test('a default fs.read of a long file is one page that reaches the model whole, with nextOffset', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-default-page-'));
+  // Source code: tabs, quotes, backslashes and line breaks, each sent as a
+  // two-character escape.
+  const line = '\tconst label = "fs.read" + \'\\n\'; // a "quoted" path: C:\\\\tmp\n';
+  const body = line.repeat(Math.ceil(200_000 / line.length));
+  await writeFile(path.join(root, 'source.ts'), body);
+
+  const tools = await registryFor({ roots: [root] });
+  const page = await run(tools, 'fs.read', { path: 'source.ts' }, sessionFor('ava')) as JsonObject;
+
+  assert.equal(page.truncated, true);
+  assert.equal(typeof page.nextOffset, 'number');
+  assert.ok(rendered(page) <= BRIDGE_BOUND, `a default page renders to ${rendered(page)} characters`);
+});
+
+test('a default fs.read pages through escape-heavy text, every page under the bound, and the pages join back', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-escapes-'));
+  // A colored log of JSON lines: an ESC is sent as the six characters
+  // \u001b, a quote or a backslash as two.
+  const line = '\u001b[31m{"level":"error","msg":"\\"quoted\\" \\\\ path"}\u001b[0m\r\n';
+  const body = line.repeat(Math.ceil(150_000 / line.length));
+  await writeFile(path.join(root, 'colored.log'), body);
+
+  const tools = await registryFor({ roots: [root] });
+  const session = sessionFor('ava');
+
+  let offset = 0;
+  let pages = 0;
+  let seen = '';
+  for (;;) {
+    const page = await run(tools, 'fs.read', { path: 'colored.log', ...(offset > 0 ? { offset } : {}) }, session) as JsonObject;
+    assert.ok(rendered(page) <= BRIDGE_BOUND, `page ${pages + 1} renders to ${rendered(page)} characters`);
+    seen += String(page.content);
+    pages += 1;
+    if (page.nextOffset === undefined) break;
+    assert.ok((page.nextOffset as number) > offset, 'every page moves forward');
+    offset = page.nextOffset as number;
+  }
+  assert.equal(seen, body, 'the pages joined are the whole file, nothing lost or repeated');
+  assert.ok(pages > 1);
+});
+
+test('fs.read weighs a character as it is sent, and a cap below one escape still moves forward', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-weight-'));
+  await writeFile(path.join(root, 'quotes.txt'), '"'.repeat(1_000));
+  await writeFile(path.join(root, 'plain.txt'), 'a'.repeat(1_000));
+
+  const tools = await registryFor({ roots: [root], maxBytes: 100 });
+  const session = sessionFor('ava');
+
+  const quotes = await run(tools, 'fs.read', { path: 'quotes.txt' }, session) as JsonObject;
+  assert.equal(String(quotes.content).length, 50, 'a quote is sent as two characters, so it weighs two');
+  assert.equal(sentLength(quotes.content), 100);
+  assert.equal(quotes.bytes, 50);
+  assert.equal(quotes.nextOffset, 50);
+
+  const plain = await run(tools, 'fs.read', { path: 'plain.txt' }, session) as JsonObject;
+  assert.equal(String(plain.content).length, 100, 'text with nothing to escape pages as it did');
+
+  await writeFile(path.join(root, 'escape.txt'), '\u001b'.repeat(1_000));
+  const control = await run(tools, 'fs.read', { path: 'escape.txt' }, session) as JsonObject;
+  assert.equal(String(control.content).length, 16, 'an ESC is sent as the six characters \\u001b, so it weighs six');
+  assert.equal(sentLength(control.content), 96);
+
+  const one = await run(tools, 'fs.read', { path: 'quotes.txt', maxBytes: 1 }, session) as JsonObject;
+  assert.equal(one.content, '"', 'a cap below one escaped character still returns that character');
+  assert.equal(one.nextOffset, 1);
+
+  // A cut that lands inside a character outside ASCII ends before it, so
+  // no page splits it and the pages still join back into the file.
+  const mixed = '"é'.repeat(300);
+  await writeFile(path.join(root, 'mixed.txt'), mixed);
+  let offset = 0;
+  let seen = '';
+  for (let calls = 0; calls < 1_000; calls += 1) {
+    const page = await run(tools, 'fs.read', { path: 'mixed.txt', maxBytes: 3, ...(offset > 0 ? { offset } : {}) }, session) as JsonObject;
+    assert.doesNotMatch(String(page.content), /�/);
+    seen += String(page.content);
+    if (page.nextOffset === undefined) break;
+    assert.ok((page.nextOffset as number) > offset, 'every page moves forward');
+    offset = page.nextOffset as number;
+  }
+  assert.equal(seen, mixed);
+});
+
+test("an operator's maxBytes above the default still sets the page", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-operator-cap-'));
+  await writeFile(path.join(root, 'long.txt'), 'a'.repeat(200_000));
+
+  const tools = await registryFor({ roots: [root], maxBytes: 100_000 });
+  const page = await run(tools, 'fs.read', { path: 'long.txt' }, sessionFor('ava')) as JsonObject;
+
+  assert.equal(String(page.content).length, 100_000);
+  assert.equal(page.nextOffset, 100_000);
 });

@@ -16,7 +16,15 @@ import type { ResolvedPath } from './paths.ts';
 
 /** Defaults chosen so a tool result is something a model can actually read. */
 export const O_NOFOLLOW_FLAG = constants.O_NOFOLLOW ?? 0;
-const DEFAULT_MAX_BYTES = 64_000;
+/**
+ * A page's default weight, counted as the page is sent (see `sentLength`
+ * in read.ts). Sized so a default page reaches the model whole on every
+ * provider: the Claude Code provider passes on at most 48,000 characters
+ * of one tool result, since the CLI it drives saves a longer one to a
+ * file the agent cannot open, and this leaves room for the fields around
+ * the content. `web.fetch` and `skill.read` page at the same size.
+ */
+const DEFAULT_MAX_BYTES = 40_000;
 const DEFAULT_MAX_MATCHES = 100;
 export const DEFAULT_MAX_SEARCH_FILE_BYTES = 1_000_000;
 const DEFAULT_MAX_ENTRIES = 500;
