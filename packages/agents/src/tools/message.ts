@@ -71,7 +71,18 @@ export const createMessageSendTool = (
     properties: {
       destination: {
         ...DESTINATION_PARAMETER,
-        description: 'Where to post: the channel kind plus the channel-native conversation id.',
+        description: 'Where to post: the channel kind plus the address on that channel.',
+        properties: {
+          ...DESTINATION_PARAMETER.properties,
+          // Not Slack's word for every channel: an agent told "conversation
+          // id" went looking for one on a text channel, which takes a phone
+          // number, and gave up.
+          to: {
+            type: 'string',
+            description: 'The address on that channel: for Slack, a conversation id (C…, G…, or the D… id of a DM it already has). '
+              + 'Another channel takes its own kind of address, such as a phone number; your instructions say which, and whom you can reach there, for each channel that tells Stratus.',
+          },
+        },
       },
       text: { type: 'string', description: 'The message text.' },
       thread: {

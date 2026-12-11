@@ -4,6 +4,8 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import type { ChannelOutboundHint } from '@stratusagent/core';
+
 import { createGateway } from '../src/index.ts';
 
 interface CapturedRequest {
@@ -200,6 +202,90 @@ test('a channel turn is told how replies look there, by the adapter that carries
     // The one it ignores is said once, at start, so its author can tell.
     assert.equal(warnings.filter((line) => /loud/.test(line) && /replyFormat/.test(line)).length, 1, warnings.join('\n'));
     assert.equal(warnings.some((line) => /fixture|elsewhere|quiet/.test(line) && /replyFormat/.test(line)), false, warnings.join('\n'));
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('an agent that holds message.send is told what it takes on each channel carrying it, and whom it can reach there', async () => {
+  // An end-of-call turn tried to text the caller and gave up: nothing the
+  // agent could see said what `to` is on a text channel, or whom it could
+  // text. The adapters that carry the agent say it, and only those that
+  // can actually send.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-gw-outbound-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'kai.md'), '---\nname: Kai\nprovider: openai\nmodel: model-a\ntools: [message.send]\n---\n\nYou are Kai.\n');
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\nprovider: openai\nmodel: model-a\ntools: []\n---\n\nYou are Ava.\n');
+  // Lee holds message.send, but his front does not: a front turn is told
+  // only what the front can do.
+  await writeFile(path.join(agentsDir, 'lee.md'), '---\nname: Lee\nprovider: openai\nmodel: model-a\ntools: [message.send, memory.recall]\nfront:\n  tools: [memory.recall]\n---\n\nYou are Lee.\n');
+
+  const captured: CapturedRequest[] = [];
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    captured.push(JSON.parse(String(init?.body)) as CapturedRequest);
+    return openAiText('ok');
+  }) as typeof fetch;
+  const asked: string[] = [];
+  const adapter = (
+    name: string,
+    hint: ((agentId: string) => ChannelOutboundHint | undefined) | undefined,
+    sends = true,
+  ) => ({
+    name,
+    async start() {},
+    async stop() {},
+    ...(hint !== undefined ? { outboundHint: (agentId: string) => { asked.push(`${name}:${agentId}`); return hint(agentId); } } : {}),
+    ...(sends ? { resolveOutbound: async () => ({ post: async () => ({}) }) } : {}),
+  });
+  const warnings: string[] = [];
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  const gateway = createGateway({
+    env,
+    idleTimeoutMs: 0,
+    log: () => {},
+    warn: (line) => warnings.push(line),
+    channels: [
+      adapter('sms', (agentId) => ({ to: `a phone number for ${agentId}`, recipients: [{ to: '+15551234567', name: 'Sam' }] })),
+      adapter('email', () => ({ to: 'an email address' })),
+      adapter('elsewhere', () => ({ to: 'only for Blair' })),
+      adapter('readonly', () => ({ to: 'cannot send' }), false),
+      adapter('broken', () => { throw new Error('config unreadable'); }),
+      adapter('silent', () => undefined),
+      adapter('quiet', undefined),
+    ],
+    hostChannelClaims: [{ kind: 'elsewhere', agents: ['blair'] }],
+  });
+  await gateway.start();
+  try {
+    const turn = async (agentId: string, sessionId: string, metadata?: Record<string, string>): Promise<string> => {
+      captured.length = 0;
+      await gateway.dispatch({ sessionId, agentId, userMessage: 'hi', ...(metadata !== undefined ? { metadata } : {}) });
+      return systemTextOf(captured[0]);
+    };
+
+    // In channel order, whatever channel the turn itself came through.
+    const expected = 'Sending with message.send: On email, "to" is an email address. '
+      + 'On sms, "to" is a phone number for kai. You can start a conversation there with Sam (+15551234567).';
+    for (const [sessionId, metadata] of [['kai-terminal', undefined], ['kai-sms', { channel: 'sms' }]] as const) {
+      const text = await turn('kai', sessionId, metadata);
+      assert.ok(text.includes(expected), text);
+      assert.doesNotMatch(text, /only for Blair|cannot send|broken|silent|quiet/);
+    }
+
+    // An agent without message.send is told nothing, and no adapter is asked.
+    asked.length = 0;
+    assert.doesNotMatch(await turn('ava', 'ava-terminal'), /Sending with message\.send/);
+    assert.deepEqual(asked, []);
+    const front = await turn('lee', 'lee-terminal');
+    assert.match(front, /This turn is your conversation side/);
+    assert.doesNotMatch(front, /Sending with message\.send/);
+    assert.deepEqual(asked, []);
+
+    // The adapter that threw is said once, so its author can tell, and the
+    // turns went on without it.
+    assert.equal(warnings.filter((line) => /broken/.test(line) && /outboundHint/.test(line)).length, 1, warnings.join('\n'));
+    assert.equal(warnings.some((line) => /sms|email|elsewhere|readonly|silent|quiet/.test(line) && /outboundHint/.test(line)), false, warnings.join('\n'));
   } finally {
     await gateway.stop();
   }

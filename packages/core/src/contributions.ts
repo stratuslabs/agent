@@ -152,6 +152,8 @@ export interface ChannelAdapterLike {
   }>;
   /** See `ChannelAdapter.archiveConversation`. */
   archiveConversation?(request: { agentId: string; conversation: string }): Promise<{ conversation: string; alreadyArchived: boolean }>;
+  /** See `ChannelAdapter.outboundHint`. */
+  outboundHint?(agentId: string): { to: string; recipients?: Array<{ to: string; name?: string }> } | undefined;
   /** See `ChannelAdapter.accountFor`. */
   accountFor?(agentId: string): string | undefined;
   /** See `ChannelAdapter.conversationKindFor`. */

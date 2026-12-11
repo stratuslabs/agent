@@ -1221,9 +1221,15 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     // the one the prompt says the conversation is in. Recovery passes the
     // session as `metadata` and leaves this out.
     sessionMetadata?: JsonObject,
+    // The definition the turn runs as, when the caller has it: a front's
+    // tools are not the agent's. Recovery leaves it out.
+    definition: AgentDefinition = source.definition,
   ): AgentRuntimeContext => {
     const conversation = conversationContextFrom(metadata);
     const replyFormat = replyFormatFor(source.definition.id, (sessionMetadata ?? metadata)?.channel);
+    // A sub-agent's turn is told nothing about sending: it is a helper
+    // inside its parent's turn, not a sender.
+    const outbound = subAgent ? [] : outboundHintsFor(source.definition.id, definition);
     return {
       ...(source.soulPath !== undefined && !subAgent ? { soulPath: source.soulPath, soulReloads: true } : {}),
       workspace: agentWorkspaces.forAgent(source.definition.id),
@@ -1231,6 +1237,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       model: describeServingModel(config, onFallback),
       ...(conversation !== undefined ? { conversation } : {}),
       ...(replyFormat !== undefined ? { replyFormat } : {}),
+      ...(outbound.length > 0 ? { outbound } : {}),
     };
   };
 
@@ -1246,6 +1253,42 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     }
     const { adapter } = channelCarrying(kind, agentId, (candidate) => candidate.replyFormat !== undefined);
     return channelReplyFormat(adapter?.replyFormat);
+  };
+
+  /**
+   * What `message.send` takes on each channel carrying this agent, and whom
+   * it can reach there (`ChannelAdapter.outboundHint`), for a turn whose
+   * definition holds `message.send`. The adapter asked is the one a send
+   * would go through (`outboundFor`'s), so the prompt never describes a
+   * channel the agent cannot send on. Asked on every turn, since the
+   * adapter reads its own config, so a changed allowlist is said on the
+   * next turn. One that throws says nothing, and is warned about once.
+   */
+  const outboundHintFailures = new WeakSet<GatewayChannelAdapter>();
+  const outboundHintsFor = (agentId: string, definition: AgentDefinition): NonNullable<AgentRuntimeContext['outbound']> => {
+    if (!toolListAllows(MESSAGE_SEND_TOOL_NAME, definition.tools, tools.get(MESSAGE_SEND_TOOL_NAME), unlistedTools())) {
+      return [];
+    }
+    const hints: NonNullable<AgentRuntimeContext['outbound']> = [];
+    for (const kind of [...new Set(startedChannels.map((candidate) => candidate.name))].sort()) {
+      const { adapter } = channelCarrying(kind, agentId, (candidate) => candidate.resolveOutbound !== undefined);
+      if (!adapter?.outboundHint) {
+        continue;
+      }
+      try {
+        const hint: unknown = adapter.outboundHint(agentId);
+        if (typeof hint === 'object' && hint !== null) {
+          const { to, recipients } = hint as { to?: unknown; recipients?: unknown };
+          hints.push({ channel: kind, to: to as string, ...(recipients !== undefined ? { recipients: recipients as Array<{ to: string; name?: string }> } : {}) });
+        }
+      } catch (error) {
+        if (!outboundHintFailures.has(adapter)) {
+          outboundHintFailures.add(adapter);
+          warn(`channel ${adapter.name}: its outboundHint failed (${error instanceof Error ? error.message : String(error)}); its agents' prompts say nothing about sending there`);
+        }
+      }
+    }
+    return hints;
   };
 
   // ---- runner pool --------------------------------------------------------
