@@ -1477,11 +1477,16 @@ const renderTables = (text: string): string => {
  * (`ChannelAdapter.replyFormat`), which reaches the system prompt of every
  * Slack turn. Every claim in it is something `toSlackMrkdwn` below does, and
  * the tests hold it to that: an agent told links render, writing them as
- * Markdown, needs them to arrive as links.
+ * Markdown, needs them to arrive as links. The same goes for copyable text:
+ * a code block or a quote stays one message even in `texts` mode
+ * (`textingParts`), so a draft put in one can be copied whole.
  */
 export const SLACK_REPLY_FORMAT = 'Slack shows links, bold, italics, lists, quotes, and code. '
   + 'Write ordinary Markdown, with links as [label](url), and it is converted for Slack; '
-  + 'headings show as bold lines and tables as a plain-text grid.';
+  + 'headings show as bold lines and tables as a plain-text grid. '
+  + 'Put anything meant to be copied, such as a draft, code, or a list to paste, whole in '
+  + 'one code block if it should paste as plain text, or in one quote if its formatting should come along, '
+  + 'so it can be copied in one go.';
 
 /**
  * The links in a token stream and the emphasis pairs around them — the one

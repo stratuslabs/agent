@@ -36,8 +36,11 @@ const HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/;
 /** A block indented under the one above it: a list item's continuation, or indented code. */
 const INDENTED = /^(?: {2,}|\t)/;
+/** A block quote's line: its `>` marker, after at most three spaces. */
+const QUOTE_LINE = /^ {0,3}>/;
 
 const isList = (block: string): boolean => block.split('\n').some((line) => LIST_ITEM.test(line));
+const hasQuote = (block: string): boolean => block.split('\n').some((line) => QUOTE_LINE.test(line));
 
 /** The rules that read only the block just before. */
 const continuesAfter = (previous: string, block: string): boolean =>
@@ -47,7 +50,11 @@ const continuesAfter = (previous: string, block: string): boolean =>
   // introduces nothing.
   || (/:[ \t]*$/.test(previous) && !/:[\w+-]+:[ \t]*$/.test(previous))
   // An indented block hangs off the one above it.
-  || INDENTED.test(block);
+  || INDENTED.test(block)
+  // A quote goes on past a blank line between its paragraphs: what is
+  // quoted, a draft above all, is there to be copied, and split across
+  // messages it can't be copied in one go.
+  || (QUOTE_LINE.test(block) && hasQuote(previous));
 
 /**
  * Whether `block` belongs in the same message as `group`, the blocks

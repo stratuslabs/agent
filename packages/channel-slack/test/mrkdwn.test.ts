@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { channelReplyFormat } from '@stratusagent/core';
 
 import { SLACK_REPLY_FORMAT, toSlackMrkdwn } from '../src/mrkdwn.ts';
+import { textingParts } from '../src/texts.ts';
 
 /**
  * Reads code runs out of a reply without asking the module under test.
@@ -883,4 +884,22 @@ test('what the adapter tells agents about Slack replies is what the conversion d
   assert.equal(toSlackMrkdwn('## Status'), '*Status*');
   assert.match(SLACK_REPLY_FORMAT, /tables as a plain-text grid/);
   assert.match(toSlackMrkdwn('| Card | State |\n| --- | --- |\n| one | done |'), /^```\n[^|]*Card[^|]*State/);
+});
+
+test('what the adapter tells agents about copyable text is what the conversion and texts mode do', () => {
+  assert.match(SLACK_REPLY_FORMAT, /anything meant to be copied/i);
+  // A code block reaches Slack as written, markup and all, so it pastes as
+  // the plain text it is.
+  assert.match(SLACK_REPLY_FORMAT, /one code block if it should paste as plain text/);
+  const code = '```\n**not bold** and [a link](https://example.com)\n\nsecond paragraph\n```';
+  assert.equal(toSlackMrkdwn(code), code);
+  // A quote keeps its formatting.
+  assert.match(SLACK_REPLY_FORMAT, /one quote if its formatting should come along/);
+  assert.equal(toSlackMrkdwn('> **Hi** [Sam](https://example.com)'), '> *Hi* <https://example.com|Sam>');
+  // Each stays one message even when replies are posted a paragraph at a
+  // time, so it can be copied in one go.
+  assert.match(SLACK_REPLY_FORMAT, /copied in one go/);
+  assert.deepEqual(textingParts(code), [code]);
+  const draft = '> Hi Sam,\n\n> Thanks for the call.\n\n> Best,\n> Blair';
+  assert.deepEqual(textingParts(draft), [draft]);
 });
