@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { StratusEvent } from '@stratusagent/core';
+import { carriesKey, type StratusEvent } from '@stratusagent/core';
 import { withCredentialsFileLock, withSoulFileLock } from '@stratusagent/state';
 import { createGateway, type GatewayChannelAdapter } from '../src/index.ts';
 
@@ -90,6 +90,8 @@ const startRequesting = async (options: {
   configSoul?: boolean;
   /** Stamp the home the way 0.14.2 left it: set up before the safe-tools default. */
   olderHome?: boolean;
+  /** The model's answer to its call after the first, which asks for the key. */
+  later?: (call: number) => Response | Promise<Response>;
 } = {}) => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-gw-credreq-'));
   const agentsDir = path.join(home, '.stratus', 'agents');
@@ -111,9 +113,10 @@ const startRequesting = async (options: {
   let calls = 0;
   const fetchImpl = (async () => {
     calls += 1;
-    return calls === 1
-      ? openAiToolCall('credential_request', options.request ?? { name: 'github.token', reason: 'To open pull requests.' })
-      : openAiText('asked');
+    if (calls === 1) {
+      return openAiToolCall('credential_request', options.request ?? { name: 'github.token', reason: 'To open pull requests.' });
+    }
+    return options.later !== undefined ? options.later(calls) : openAiText('asked');
   }) as typeof fetch;
   const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test', ...options.processEnv }, fetch: fetchImpl };
   const form = createFormChannel();
@@ -123,7 +126,7 @@ const startRequesting = async (options: {
     events.push(event);
   });
   await gateway.start();
-  return { home, soulFile, gateway, events, delivered: form.delivered };
+  return { home, soulFile, gateway, events, delivered: form.delivered, modelCalls: () => calls };
 };
 
 const requestedIn = (events: StratusEvent[]) =>
@@ -1017,6 +1020,147 @@ test('asking for a key already held, in a variable, is refused with the one comm
     assert.equal(requestedIn(events), undefined);
     assert.match(toolError(session), /You already hold github\.token.*`stratus credential env github\.token GH_TOKEN --agent kai`.*Nothing is pending\./);
   } finally {
+    await gateway.stop();
+  }
+});
+
+/** Polls `check` until it holds, failing with `what` after a few seconds. */
+const waitFor = async (what: string, check: () => Promise<boolean>): Promise<void> => {
+  const deadline = Date.now() + 5_000;
+  while (!(await check())) {
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${what}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+/** The messages in `sessionId` a credential answer's turn started. */
+const pickedUp = async (gateway: { store: { get(id: string): Promise<{ messages: Parameters<typeof carriesKey>[0][] } | undefined> } }, sessionId: string, requestId: string) =>
+  ((await gateway.store.get(sessionId))?.messages ?? []).filter((message) => carriesKey(message, `credential:${requestId}`));
+
+const turnEnded = (events: StratusEvent[], sessionId: string): number =>
+  events.filter((event) => event.type === 'session.completed' && event.sessionId === sessionId).length;
+
+test('once an approver answers the form, the conversation that asked picks back up on its own, once, without the value', async () => {
+  const { gateway, events, modelCalls } = await startRequesting({ later: (call) => openAiText(call === 2 ? 'asked' : 'picked up') });
+  try {
+    await gateway.dispatch({ sessionId: 'kai-p1', agentId: 'kai', userMessage: 'open a PR', metadata: SLACK });
+    const requestId = requestedIn(events)?.requestId ?? '';
+    assert.equal(turnEnded(events, 'kai-p1'), 1);
+
+    const result = await gateway.provideCredential({ requestId, value: 'ghp-secret-value', actor: 'U-DYLAN' });
+    assert.equal(result.ok, true);
+    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p1') === 2);
+
+    const notices = await pickedUp(gateway, 'kai-p1', requestId);
+    assert.equal(notices.length, 1, 'one turn for the answer');
+    assert.match(String(notices[0]?.content), /An approver added the credential github\.token\. It is ready/);
+    const session = await gateway.store.get('kai-p1');
+    assert.equal(session?.messages.at(-1)?.content, 'picked up', 'the agent answered the notice in the same conversation');
+    assert.equal(modelCalls(), 3);
+    assert.doesNotMatch(JSON.stringify([session, events]), /ghp-secret-value/);
+
+    // A second answer to the same form is retired and starts nothing.
+    assert.equal((await gateway.provideCredential({ requestId, value: 'ghp-other', actor: 'U-DYLAN' })).ok, false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await pickedUp(gateway, 'kai-p1', requestId)).length, 1);
+    assert.equal(modelCalls(), 3);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('a replaced key picks the conversation back up too, and says the new value is the one in use', async () => {
+  const { home, gateway, events } = await startRequesting({ soul: KAI_HOLDS, request: { name: 'github.token', replace: true } });
+  try {
+    await storeNamed(home, { agents: { kai: { 'github.token': 'ghp-old' } } });
+    await gateway.dispatch({ sessionId: 'kai-p2', agentId: 'kai', userMessage: 'rotate', metadata: SLACK });
+    const requestId = requestedIn(events)?.requestId ?? '';
+    assert.equal((await gateway.provideCredential({ requestId, value: 'ghp-new', actor: 'U-DYLAN' })).ok, true);
+    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p2') === 2);
+    const notices = await pickedUp(gateway, 'kai-p2', requestId);
+    assert.equal(notices.length, 1);
+    assert.match(String(notices[0]?.content), /replaced the credential github\.token with a new value/);
+    assert.doesNotMatch(JSON.stringify([await gateway.store.get('kai-p2'), events]), /ghp-old|ghp-new/);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('an answer the form refuses starts no turn, and the one that lands later does', async () => {
+  const { gateway, events, modelCalls } = await startRequesting();
+  try {
+    await gateway.dispatch({ sessionId: 'kai-p3', agentId: 'kai', userMessage: 'open a PR', metadata: SLACK });
+    const requestId = requestedIn(events)?.requestId ?? '';
+    assert.equal((await gateway.provideCredential({ requestId, value: '', actor: 'U-DYLAN' })).ok, false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await pickedUp(gateway, 'kai-p3', requestId)).length, 0);
+    assert.equal(modelCalls(), 2);
+
+    assert.equal((await gateway.provideCredential({ requestId, value: 'ghp-real', actor: 'U-DYLAN' })).ok, true);
+    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p3') === 2);
+    assert.equal((await pickedUp(gateway, 'kai-p3', requestId)).length, 1);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('an answer while the asking turn still runs is stored at once, and its turn waits for that one to end', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { gateway, events, modelCalls } = await startRequesting({
+    later: async (call) => {
+      if (call === 2) {
+        await held;
+        return openAiText('asked');
+      }
+      return openAiText('picked up');
+    },
+  });
+  try {
+    const first = gateway.dispatch({ sessionId: 'kai-p4', agentId: 'kai', userMessage: 'open a PR', metadata: SLACK });
+    await waitFor('the request', async () => requestedIn(events) !== undefined && modelCalls() === 2);
+    const requestId = requestedIn(events)?.requestId ?? '';
+
+    // Stored without waiting on either turn.
+    const result = await gateway.provideCredential({ requestId, value: 'ghp-secret-value', actor: 'U-DYLAN' });
+    assert.equal(result.ok, true);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(modelCalls(), 2, 'no second turn while the first still runs');
+
+    release();
+    await first;
+    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p4') === 2);
+    const contents = ((await gateway.store.get('kai-p4'))?.messages ?? [])
+      .filter((message) => message.role === 'assistant' && typeof message.content === 'string' && message.content !== '')
+      .map((message) => message.content);
+    assert.deepEqual(contents, ['asked', 'picked up'], 'the first turn ends before the answer\'s turn starts');
+  } finally {
+    release();
+    await gateway.stop();
+  }
+});
+
+test('a key stored whose grant failed picks the conversation up to say it cannot be used yet', async () => {
+  const { home, gateway, events } = await startRequesting();
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  try {
+    await gateway.dispatch({ sessionId: 'kai-p5', agentId: 'kai', userMessage: 'go', metadata: SLACK });
+    const requestId = requestedIn(events)?.requestId ?? '';
+    // The soul's folder can't be written, so the key is stored and the grant fails.
+    await chmod(agentsDir, 0o555);
+    const result = await gateway.provideCredential({ requestId, value: 'ghp-secret-value', actor: 'U-DYLAN' });
+    await chmod(agentsDir, 0o755);
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? '' : result.message, /was stored, but could not be added/);
+    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p5') === 2);
+    const notices = await pickedUp(gateway, 'kai-p5', requestId);
+    assert.equal(notices.length, 1);
+    assert.match(String(notices[0]?.content), /stored the credential github\.token, but it could not be added to your soul's credentials list .*so you cannot use it yet/);
+    assert.doesNotMatch(JSON.stringify([await gateway.store.get('kai-p5'), events]), /ghp-secret-value/);
+  } finally {
+    await chmod(agentsDir, 0o755).catch(() => {});
     await gateway.stop();
   }
 });

@@ -618,6 +618,12 @@ submission; anyone else in the thread is told they cannot. What the form does:
   A key stored whose soul could not then be written is recorded like any
   other (`credential.provided`, with the error), and the message says the
   agent cannot use it until the name is added to its soul by hand.
+- **The agent carries on by itself.** Once the key is stored, the agent
+  gets a turn in the conversation that asked, queued behind any turn still
+  running there, that names the key (never its value), so nobody has to
+  tell it the form was submitted. It runs once per request, and a refused
+  answer starts nothing. A key stored but not granted gets that turn too,
+  telling the agent it can't use the key yet.
 - **The value never enters the conversation.** It goes from the form to
   `~/.stratus/credentials.json` and nowhere else: not the thread, the
   transcript, the model, the event stream, or the daemon log. What the log
