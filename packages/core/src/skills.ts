@@ -250,6 +250,69 @@ export class SkillRegistry {
 export const SKILL_READ_TOOL_NAME = 'skill.read';
 
 /**
+ * The most of a skill's body one skill.read returns, counted as it is
+ * sent: its characters as a JSON string escapes them, so a quote or a
+ * line break weighs two. A model host can refuse to show a long tool result whole
+ * (Claude Code saves one over 50,000 characters to a file in its own
+ * directory, outside every root an agent can read), so a longer body is
+ * handed over in pages, the same size web.fetch uses.
+ */
+export const SKILL_READ_PAGE_CHARS = 40_000;
+
+/** What one character costs inside a JSON string, in UTF-16 units. */
+const sentWeight = (point: number): number => {
+  if (point === 0x22 || point === 0x5c || point === 0x0a || point === 0x0d || point === 0x09 || point === 0x08 || point === 0x0c) {
+    return 2;
+  }
+  if (point < 0x20 || (point >= 0xd800 && point <= 0xdfff)) {
+    return 6;
+  }
+  return point > 0xffff ? 2 : 1;
+};
+
+/**
+ * One page of a body: from `requested` (clamped into the body, and moved
+ * back to the start of a character it lands inside) to at most
+ * `SKILL_READ_PAGE_CHARS` as sent. A page that has to stop early ends
+ * after its last line break when that keeps at least half a page, so an
+ * instruction is not split across two reads; the pages always join back
+ * into the body exactly.
+ */
+const skillPageOf = (body: string, requested: unknown): { text: string; offset: number; nextOffset?: number } => {
+  let offset = typeof requested === 'number' && Number.isFinite(requested) && requested > 0
+    ? Math.min(Math.floor(requested), body.length)
+    : 0;
+  if (offset > 0 && offset < body.length) {
+    const first = body.charCodeAt(offset);
+    const before = body.charCodeAt(offset - 1);
+    if (first >= 0xdc00 && first <= 0xdfff && before >= 0xd800 && before <= 0xdbff) {
+      offset -= 1;
+    }
+  }
+  let end = offset;
+  let sent = 0;
+  let lineEnd = -1;
+  let sentAtLineEnd = 0;
+  while (end < body.length) {
+    const point = body.codePointAt(end)!;
+    const weight = sentWeight(point);
+    if (sent + weight > SKILL_READ_PAGE_CHARS && end > offset) {
+      if (lineEnd > offset && sentAtLineEnd * 2 >= SKILL_READ_PAGE_CHARS) {
+        end = lineEnd;
+      }
+      break;
+    }
+    end += point > 0xffff ? 2 : 1;
+    sent += weight;
+    if (point === 0x0a) {
+      lineEnd = end;
+      sentAtLineEnd = sent;
+    }
+  }
+  return { text: body.slice(offset, end), offset, ...(end < body.length ? { nextOffset: end } : {}) };
+};
+
+/**
  * The built-in skill's id: how Stratus works, enabled for every agent.
  * Reserved, so an operator directory or a plugin cannot put a different
  * procedure under the name every agent is pointed at.
@@ -286,13 +349,14 @@ export const createSkillReadTool = (
 ): Tool => ({
   name: SKILL_READ_TOOL_NAME,
   description:
-    'Load the full instructions of one of your skills by id. Call this before relying on a skill — the one-line list in your instructions is only a pointer, not the procedure.',
+    'Load the full instructions of one of your skills by id. Call this before relying on a skill — the one-line list in your instructions is only a pointer, not the procedure. A long skill comes in parts: read on with the nextOffset a part returns.',
   risk: 'safe',
   readOnly: true,
   parameters: {
     type: 'object',
     properties: {
       id: { type: 'string', description: 'The skill id, exactly as it appears in your skills list.' },
+      offset: { type: 'number', description: 'Start this many characters into the skill. A long skill returns nextOffset; pass it here to read on.' },
     },
     required: ['id'],
   },
@@ -317,6 +381,19 @@ export const createSkillReadTool = (
     if (!skill) {
       throw new Error(`Skill not found: ${id}`);
     }
-    return { id: skill.id, name: skill.name, body: await skills.read(id) };
+    const body = await skills.read(id);
+    const page = skillPageOf(body, input.offset);
+    // A body that fits, read from the start, answers as it always has.
+    if (page.offset === 0 && page.nextOffset === undefined) {
+      return { id: skill.id, name: skill.name, body };
+    }
+    return {
+      id: skill.id,
+      name: skill.name,
+      body: page.text,
+      offset: page.offset,
+      ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
+      totalChars: body.length,
+    };
   },
 });

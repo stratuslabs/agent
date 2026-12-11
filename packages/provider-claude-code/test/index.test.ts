@@ -792,9 +792,10 @@ test('a bridged external result reaches the loop marked untrusted, and every oth
 });
 
 test('an oversized bridged result is cut with a note instead of reaching the SDK whole', async () => {
-  // The Claude Code CLI swaps a text result over 100k characters for a file
-  // under ~/.claude, outside every agent root, so the model could not read
-  // it. The bridge bounds the text first and says how much was cut.
+  // The Claude Code CLI saves a text result over 50,000 characters to a
+  // file under ~/.claude, outside every agent root, so the model could not
+  // read it. The bridge bounds the text first and says how much was cut,
+  // and the cut text with its note stays under that limit.
   const big = 'A1b2'.repeat(60_000);
   const [bridged] = bridgeKernelTools([{ name: 'probe.read' }], createSession(), async (_session, call) => ({
     callId: call.id,
@@ -806,7 +807,7 @@ test('an oversized bridged result is cut with a note instead of reaching the SDK
   const content = (await bridged!.handler({}, {})).content;
   const texts = content.flatMap((block) => (block.type === 'text' ? [block.text] : []));
   const total = texts.reduce((sum, text) => sum + text.length, 0);
-  assert.ok(total < 100_000, `bridged text is ${total} characters`);
+  assert.ok(total <= 50_000, `bridged text is ${total} characters`);
   const [first] = texts;
   assert.ok(first!.startsWith(JSON.stringify({ untrusted: true, untrustedNote: UNTRUSTED_TOOL_RESULT_NOTE }).slice(0, -1)));
   const full = JSON.stringify({ untrusted: true, untrustedNote: UNTRUSTED_TOOL_RESULT_NOTE, output: { data: big } });

@@ -5,6 +5,7 @@ import {
   AgentRunner,
   DuplicateSkillIdError,
   InMemorySessionStore,
+  SKILL_READ_PAGE_CHARS,
   SKILL_READ_TOOL_NAME,
   STRATUS_SKILL_ID,
   SkillRegistry,
@@ -199,6 +200,97 @@ test('a qualified grant covers a read by the bare alias — permission is about 
 
   const viaAlias = await reader.execute({ id: 'pr-review' }, session) as { id: string };
   assert.equal(viaAlias.id, 'stratus-plugin-github:pr-review');
+});
+
+type SkillPage = { id: string; name: string; body: string; offset?: number; nextOffset?: number; totalChars?: number };
+
+/** What a page's body costs once it is sent: its characters as a JSON string escapes them, without the quotes. */
+const sentChars = (page: SkillPage): number => JSON.stringify(page.body).length - 2;
+
+const readAllPages = async (reader: Tool, id: string, session: Session): Promise<SkillPage[]> => {
+  const pages: SkillPage[] = [];
+  let offset: number | undefined;
+  do {
+    const page = await reader.execute(offset === undefined ? { id } : { id, offset }, session) as SkillPage;
+    pages.push(page);
+    offset = page.nextOffset;
+    assert.ok(pages.length < 50, 'paging never ends');
+  } while (offset !== undefined);
+  return pages;
+};
+
+test('a long skill body comes in pages that join back into it, each under the page size as sent', async () => {
+  // A hosted loop can refuse to show a long tool result (Claude Code saves
+  // one over 50,000 characters to a file the agent cannot open), so a body
+  // longer than one page is handed over in parts the agent reads in turn.
+  const lines = Array.from({ length: 2_500 }, (_, index) => `Step ${index}: run "stratus doctor" and read C:\\logs\\${index}.txt\tthen go on.`);
+  const body = `# Long\n\n${lines.join('\n')}\n`;
+  assert.ok(JSON.stringify(body).length > SKILL_READ_PAGE_CHARS * 2, 'fixture is long enough for three pages');
+  const registry = new SkillRegistry();
+  registry.register(skill('long', { load: async () => body }));
+  const reader = createSkillReadTool(registry);
+  const session = { id: 's1', agent: { id: 'ava', name: 'Ava', skills: ['long'] } } as Session;
+
+  const pages = await readAllPages(reader, 'long', session);
+  assert.ok(pages.length >= 3, `${pages.length} pages`);
+  assert.equal(pages.map((page) => page.body).join(''), body);
+  for (const page of pages) {
+    assert.ok(sentChars(page) <= SKILL_READ_PAGE_CHARS, `a page sends ${sentChars(page)} characters`);
+    assert.equal(page.totalChars, body.length);
+    assert.equal(page.id, 'long');
+  }
+  // Every page but the last ends at a line, so no instruction is split.
+  for (const page of pages.slice(0, -1)) {
+    assert.ok(page.body.endsWith('\n'), 'a page ends mid-line');
+  }
+  assert.equal(pages[0]!.offset, 0);
+  assert.equal(pages.at(-1)!.nextOffset, undefined);
+});
+
+test('a skill that fits one page reads as before, with no paging fields', async () => {
+  const registry = new SkillRegistry();
+  registry.register(skill('short'));
+  const reader = createSkillReadTool(registry);
+  const session = { id: 's1', agent: { id: 'ava', name: 'Ava', skills: ['short'] } } as Session;
+  assert.deepEqual(await reader.execute({ id: 'short' }, session), {
+    id: 'short',
+    name: 'short',
+    body: '# short\n\nThe full procedure for short.',
+  });
+});
+
+test('a page never splits a surrogate pair, and an offset inside one starts at the whole character', async () => {
+  const body = '\u{1F600}'.repeat(SKILL_READ_PAGE_CHARS);
+  const registry = new SkillRegistry();
+  registry.register(skill('emoji', { load: async () => body }));
+  const reader = createSkillReadTool(registry);
+  const session = { id: 's1', agent: { id: 'ava', name: 'Ava', skills: ['emoji'] } } as Session;
+
+  const pages = await readAllPages(reader, 'emoji', session);
+  assert.equal(pages.map((page) => page.body).join(''), body);
+  for (const page of pages) {
+    assert.ok(!/^[\uDC00-\uDFFF]/.test(page.body) && !/[\uD800-\uDBFF]$/.test(page.body), 'a page holds half a pair');
+    assert.ok(sentChars(page) <= SKILL_READ_PAGE_CHARS);
+  }
+  const odd = await reader.execute({ id: 'emoji', offset: 3 }, session) as SkillPage;
+  assert.equal(odd.offset, 2);
+  assert.ok(odd.body.startsWith('\u{1F600}'));
+});
+
+test('an offset past the end returns an empty last page, and a bad offset reads from the start', async () => {
+  const body = 'x\n'.repeat(SKILL_READ_PAGE_CHARS);
+  const registry = new SkillRegistry();
+  registry.register(skill('wide', { load: async () => body }));
+  const reader = createSkillReadTool(registry);
+  const session = { id: 's1', agent: { id: 'ava', name: 'Ava', skills: ['wide'] } } as Session;
+
+  const past = await reader.execute({ id: 'wide', offset: body.length + 10 }, session) as SkillPage;
+  assert.deepEqual({ body: past.body, offset: past.offset, nextOffset: past.nextOffset }, { body: '', offset: body.length, nextOffset: undefined });
+  for (const offset of [-5, Number.NaN, '100']) {
+    const first = await reader.execute({ id: 'wide', offset } as never, session) as SkillPage;
+    assert.equal(first.offset, 0);
+    assert.ok(first.nextOffset !== undefined);
+  }
 });
 
 // The two-gate acceptance tests. Two tests, not one, because there are two
