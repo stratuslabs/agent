@@ -145,7 +145,8 @@ the value is stored **add-only** (a name already stored, or supplied by the
 daemon's environment, is refused), the name is granted in the requesting
 agent's soul and in no other agent's, and the value goes to
 `~/.stratus/credentials.json` and nowhere else, never into the conversation,
-the model, the event stream, or the daemon log.
+the model, the event stream, or the daemon log. The agent then gets a turn in
+the conversation that asked, naming the key, so it carries on by itself.
 
 - **The link is the credential.** No sign-in is asked for: whoever opens it
   can answer that one request, once. It sits in the conversation the agent

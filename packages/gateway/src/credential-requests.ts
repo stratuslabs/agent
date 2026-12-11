@@ -75,6 +75,13 @@ export interface CredentialRequestsDeps {
   sources: Map<string, AgentSource>;
   unlistedTools: () => UnlistedTools;
   tools: ToolRegistry;
+  /**
+   * Run `text` as a turn in `sessionId`, on its chain behind any turn
+   * running there, answered from the transcript when `idempotencyKey` is
+   * already in it: the path a background task's outcome takes back to the
+   * conversation that started it.
+   */
+  dispatchNotice: (notice: { sessionId: string; agentId: string; text: string; idempotencyKey: string }) => Promise<unknown>;
 }
 
 export const createCredentialRequests = ({
@@ -87,6 +94,7 @@ export const createCredentialRequests = ({
   sources,
   unlistedTools,
   tools,
+  dispatchNotice,
 }: CredentialRequestsDeps) => {
   /**
    * Credential requests waiting on a person, by request id.
@@ -330,6 +338,29 @@ export const createCredentialRequests = ({
    */
   const answering = new Set<string>();
 
+  /**
+   * Picks the conversation that asked back up once its key is in, so the
+   * person who answered the form doesn't have to say so: a turn in the
+   * asking session, queued behind any turn still running there. It names
+   * the key and never carries its value. Keyed by the request, so a repeat
+   * is answered from the transcript rather than run twice. Not awaited:
+   * whoever answered hears the key is stored without waiting on the turn.
+   */
+  const resumeRequester = (
+    requestId: string,
+    request: NonNullable<ReturnType<typeof credentialRequests.get>>,
+    text: string,
+  ): void => {
+    dispatchNotice({
+      sessionId: request.sessionId,
+      agentId: request.agentId,
+      text,
+      idempotencyKey: `credential:${requestId}`,
+    }).catch((error: unknown) => {
+      warn(`credentials: ${request.name} was stored, but ${request.agentId}'s conversation ${request.sessionId} could not be picked back up (${error instanceof Error ? error.message : String(error)}).`);
+    });
+  };
+
   const provideCredential = async (input: ProvideCredentialInput): Promise<ProvideCredentialResult> => {
     const request = credentialRequests.get(input.requestId);
     if (!request) {
@@ -469,6 +500,11 @@ export const createCredentialRequests = ({
         ...(request.env !== undefined ? { env: request.env } : {}),
         ...(input.actor !== undefined ? { actor: input.actor } : {}),
       });
+      resumeRequester(
+        input.requestId,
+        request,
+        `[An approver replaced the credential ${request.name} with a new value. The tools that need it use the new value from now on. Carry on with what you were waiting on.]`,
+      );
       // The soul already lists it: a replace is only asked for a key held.
       return { ok: true, name: request.name, scope: request.scope, agentId: request.agentId, granted: false };
     }
@@ -527,6 +563,15 @@ export const createCredentialRequests = ({
       ...(input.actor !== undefined ? { actor: input.actor } : {}),
       ...(grantError !== undefined ? { grantError } : {}),
     });
+    resumeRequester(
+      input.requestId,
+      request,
+      grantError === undefined
+        ? `[An approver added the credential ${request.name}${request.env !== undefined ? `, which your shell reads as ${request.env}` : ''}. `
+          + 'It is ready: the tools that need it use it for you. Carry on with what you were waiting on.]'
+        : `[An approver stored the credential ${request.name}, but it could not be added to your soul's credentials list (${grantError}), `
+          + 'so you cannot use it yet. Tell the person your operator has to add it to your soul by hand.]',
+    );
     if (grantError !== undefined) {
       return {
         ok: false,

@@ -105,7 +105,8 @@ export const createCredentialRequestTool = (requestCredential: CredentialRequest
     const after = (replace
       ? 'You will not see the value; once an approver enters it, it replaces the stored one and your tools use it from your next reply.'
       : 'You will not see the value; once they add it, the tools that need it can use it from your next reply.')
-      + (env !== undefined ? ` Your shell commands will read it as $${env} from then on.` : '');
+      + (env !== undefined ? ` Your shell commands will read it as $${env} from then on.` : '')
+      + ' Once it is in, you are told so here in a new turn, so nobody has to tell you.';
     if (asked.via === 'form') {
       return { requested: true, requestId: asked.requestId, name, scope, via: 'form', ...(replace ? { replace } : {}), ...(env !== undefined ? { env } : {}), note: `Your operator was asked in this conversation. ${after}` };
     }

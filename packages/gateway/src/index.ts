@@ -1581,6 +1581,23 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     sources,
     unlistedTools,
     tools,
+    // The notice path background tasks take below, with the runtime's own
+    // label: the text is the gateway's sentence naming the key. Late-bound.
+    dispatchNotice: (notice) => {
+      if (stopping) {
+        return Promise.reject(refusal());
+      }
+      return onSessionChain(notice.sessionId, async () => (
+        await settleRepeat(notice.sessionId, notice.idempotencyKey, notice.agentId, undefined, undefined)
+        ?? dispatchInternal({
+          sessionId: notice.sessionId,
+          agentId: notice.agentId,
+          userMessage: notice.text,
+          idempotencyKey: notice.idempotencyKey,
+          metadata: { [SENDER_TRUST_METADATA_KEY]: 'agent' },
+        }, [], undefined, undefined, true)
+      ));
+    },
   });
 
 
