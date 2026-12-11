@@ -260,7 +260,8 @@ config's credentialsEnv still wins for a variable it maps`,
     name: 'credentials',
     text: `List stored credential names, which agents have their
 own, and what each agent's shell reads — names only,
-never values (also: credential list)`,
+never values (also: credential list). --format json prints
+the same as one JSON document`,
   },
   {
     name: 'credential remove',
@@ -537,7 +538,7 @@ const OPTIONS: readonly OptionHelp[] = [
   },
   {
     name: '--format',
-    for: ['run', 'doctor', 'plugins', 'skills', 'health', 'events', 'sessions', 'tasks', 'schedules', 'grants', 'logs', 'agents', 'memory list', 'memory search', 'memory forget', 'memory audit', 'memory pin', 'memory import', 'memory reassert', 'memory passes', 'memory undo-pass'],
+    for: ['run', 'doctor', 'plugins', 'skills', 'health', 'events', 'sessions', 'tasks', 'schedules', 'grants', 'logs', 'agents', 'credentials', 'credential list', 'memory list', 'memory search', 'memory forget', 'memory audit', 'memory pin', 'memory import', 'memory reassert', 'memory passes', 'memory undo-pass'],
     text: `Output format: text or json (default: text)`,
   },
   {

@@ -67,6 +67,19 @@ export const runCredential = async (
     const shared = Object.keys(named.shared).sort();
     const agents = Object.entries(named.agents).sort(([a], [b]) => a.localeCompare(b));
     const bindings = Object.entries(await loadCredentialEnvBindings(env)).sort(([a], [b]) => a.localeCompare(b));
+    // Built from the same names the text listing prints, so the two cannot
+    // disagree about what is stored. Values never enter this object.
+    if (command.format === 'json') {
+      writeLine(streams.stdout, JSON.stringify({
+        shared,
+        agents: Object.fromEntries(agents.map(([agentId, entries]) => [agentId, Object.keys(entries).sort()])),
+        shellEnv: Object.fromEntries(bindings.map(([agentId, variables]) => [
+          agentId,
+          Object.fromEntries(Object.entries(variables).sort(([a], [b]) => a.localeCompare(b))),
+        ])),
+      }, null, 2));
+      return 0;
+    }
     if (shared.length === 0 && agents.length === 0 && bindings.length === 0) {
       writeLine(streams.stdout, `No named credentials stored in ${credentialsPath(env)}.`);
       writeLine(streams.stdout, 'A search backend wants `stratus credential set search.apiKey`.');

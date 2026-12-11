@@ -86,7 +86,7 @@ A named credential reaches you only when it is **stored**, your soul's `credenti
   (without `--agent` for a shared key; `< key.pem` for a key file) and adds `<name>` to `credentials:` in your soul.
 - **Replacing** a key you hold (expiring, revoked) is `credential.request` with `replace: true`, always a form for an approver; a shared key needs `scope: "shared"`, because it changes the key for every agent granted it. Otherwise a form or a link only adds a name nobody has stored, and `stratus credential remove` at the machine is the only way to remove one.
 
-`stratus credentials` lists the names stored, shared and per agent, and what each agent's shell reads, never the values. A stored key takes effect on the next turn with no restart; one from an environment variable is fixed when the daemon starts, and the background service reads no shell profile. When a stored key "isn't found", check in order: is the name in your `credentials:`? Does a tool you have use it (its plugin's README says)? Is it stored under that exact name?
+`stratus credentials` lists the names stored, shared and per agent, and what each agent's shell reads, never the values; `--format json` prints the same as one document for a script. A stored key takes effect on the next turn with no restart; one from an environment variable is fixed when the daemon starts, and the background service reads no shell profile. When a stored key "isn't found", check in order: is the name in your `credentials:`? Does a tool you have use it (its plugin's README says)? Is it stored under that exact name?
 
 ## Tools, plugins, and approvals
 
