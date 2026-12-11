@@ -369,3 +369,104 @@ test('a background task a front turn starts runs on the main model, and its outc
   assert.ok(systemOf(notice).includes(FRONT_NOTE));
   assert.equal(toolsOf(notice).includes('memory_forget'), false);
 });
+
+/** A minimal Anthropic SSE stream, for the provider that sends an effort. */
+const anthropicSse = (events: Array<{ type: string } & Record<string, unknown>>): Response =>
+  new Response(
+    events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
+    { status: 200, headers: { 'content-type': 'text/event-stream' } },
+  );
+
+const anthropicStart = {
+  type: 'message_start',
+  message: {
+    id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [],
+    stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+  },
+};
+
+const anthropicText = (said: string): Response => anthropicSse([
+  anthropicStart,
+  { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: said } },
+  { type: 'content_block_stop', index: 0 },
+  { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
+  { type: 'message_stop' },
+]);
+
+const anthropicToolCall = (wireName: string, args: object): Response => anthropicSse([
+  anthropicStart,
+  { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: wireName, input: {} } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(args) } },
+  { type: 'content_block_stop', index: 0 },
+  { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 2 } },
+  { type: 'message_stop' },
+]);
+
+interface AnthropicRequest {
+  model: string;
+  output_config?: { effort?: string };
+  system?: string | Array<{ type: string; text?: string }>;
+  messages: Array<{ role: string; content: string | Array<{ type: string; text?: string }> }>;
+}
+
+/** The newest user message's text, without its sent-at line, and whether it carries a tool result. */
+const anthropicLastUser = (request: AnthropicRequest): { said: string; toolResult: boolean } => {
+  const last = [...request.messages].reverse().find((message) => message.role === 'user');
+  const blocks = typeof last?.content === 'string' ? [{ type: 'text', text: last.content }] : last?.content ?? [];
+  return {
+    said: blocks.filter((block) => block.type === 'text').map((block) => block.text ?? '').join('\n').replace(/^\(sent [^)\n]*\)\n/, ''),
+    toolResult: blocks.some((block) => block.type === 'tool_result'),
+  };
+};
+
+const anthropicSystemOf = (request: AnthropicRequest): string =>
+  typeof request.system === 'string' ? request.system : (request.system ?? []).map((block) => block.text ?? '').join('\n');
+
+test('front: effort: runs front turns at that effort on the agent\'s own model, and its background work at the agent\'s effort', async () => {
+  const home = await homeWith([
+    '---', 'name: Ava', 'id: ava', 'provider: anthropic', 'model: claude-opus-5-5', 'effort: high', 'tools: ["*"]',
+    'front:', '  effort: low', '---', '', 'You are Ava.', '',
+  ].join('\n'));
+  const captured: AnthropicRequest[] = [];
+  const noticed = deferred();
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as AnthropicRequest;
+    captured.push(body);
+    const { said, toolResult } = anthropicLastUser(body);
+    if (said.startsWith('[Background task')) {
+      noticed.resolve();
+      return anthropicText('Here is the updated plan.');
+    }
+    if (said === 'PLAN-JOB') {
+      return anthropicText('updated the plan');
+    }
+    return toolResult
+      ? anthropicText('On it, I started that.')
+      : anthropicToolCall('agent_delegate', { agent: 'ava', prompt: 'PLAN-JOB', background: true });
+  }) as typeof fetch;
+  const env = { homeDir: home, cwd: home, processEnv: { ANTHROPIC_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  const gateway = createGateway({ env, idleTimeoutMs: 0, log: () => {}, warn: () => {}, tasks: { enabled: true } });
+  await gateway.start();
+  try {
+    await gateway.dispatch({ sessionId: 'slack:ava:D04', agentId: 'ava', userMessage: 'update my plan', metadata: { channel: 'slack' } });
+    await within(noticed, 'the outcome notice');
+  } finally {
+    await gateway.stop();
+  }
+
+  const front = captured.find((request) => anthropicLastUser(request).said === 'update my plan');
+  assert.ok(front, 'the front turn ran');
+  assert.equal(front.model, 'claude-opus-5-5');
+  assert.equal(front.output_config?.effort, 'low');
+  assert.ok(anthropicSystemOf(front).includes(FRONT_NOTE));
+
+  const worker = captured.find((request) => anthropicLastUser(request).said === 'PLAN-JOB');
+  assert.ok(worker, 'the worker ran');
+  assert.equal(worker.model, 'claude-opus-5-5');
+  assert.equal(worker.output_config?.effort, 'high');
+
+  const notice = captured.find((request) => anthropicLastUser(request).said.startsWith('[Background task'));
+  assert.ok(notice, 'the outcome notice ran');
+  assert.equal(notice.output_config?.effort, 'low');
+});

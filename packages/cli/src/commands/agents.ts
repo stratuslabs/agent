@@ -94,7 +94,7 @@ export const runAgents = async (
     }
     writeLine(streams.stdout, `    runs on   ${agent.provider ? describeRunsOn(agent.runsOn) : `follows your setup — currently ${describeRunsOn(agent.runsOn)}`}`);
     if (agent.front) {
-      writeLine(streams.stdout, '    front     yes, for conversation turns, on the same model');
+      writeLine(streams.stdout, `    front     yes, for conversation turns, on the same model${agent.front.effort ? `, at effort ${agent.front.effort}` : ''}`);
     }
     writeLine(streams.stdout, `    memory    ${agent.memories === 0 ? 'nothing yet' : `${agent.memories} remembered fact${agent.memories === 1 ? '' : 's'}`}`);
     if (agent.persona) {

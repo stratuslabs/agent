@@ -360,6 +360,7 @@ export {
   createRuntimeProvider,
   runsOnHarness,
   describeRuntimeEffort,
+  runtimeAtEffort,
   providerPackagesUsedBy,
   PROVIDER_PACKAGE_NAMES,
   type ProviderPackage,

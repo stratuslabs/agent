@@ -79,6 +79,13 @@ export interface SoulFront {
    * agent's own `tools:` does not allow stays out of the front's reach.
    */
   tools?: string[];
+  /**
+   * The effort a front turn runs at, in place of the soul's own `effort:`,
+   * so a person waiting gets a quicker first answer from the same model.
+   * Every other turn (background work, schedules, triggers) keeps the
+   * agent's effort. Absent, a front turn runs at the agent's effort too.
+   */
+  effort?: EffortLevel;
 }
 
 /**
@@ -134,8 +141,8 @@ const SOUL_SCALAR_KEYS = ['name', 'id', 'provider', 'model', 'listens', 'languag
 
 const SOUL_LIST_KEYS = ['tools', 'skills', 'credentials', 'delegates'] as const;
 
-/** Read only to be ignored: see `ParsedSoul.ignoredFront`. */
-const FRONT_SCALAR_KEYS = ['model', 'provider'] as const;
+/** `model` and `provider` are read only to be ignored: see `ParsedSoul.ignoredFront`. */
+const FRONT_SCALAR_KEYS = ['model', 'provider', 'effort'] as const;
 
 const FRONT_LIST_KEYS = ['tools'] as const;
 
@@ -192,12 +199,22 @@ const parseFront = (lines: string[]): { front: SoulFront; ignored: ParsedSoul['i
     scalarKeys: FRONT_SCALAR_KEYS,
     listKeys: FRONT_LIST_KEYS,
   });
+  // Strict like the soul's own effort: a misspelled level would leave the
+  // front at the agent's effort, the one thing the key exists to change.
+  if (scalars.effort !== undefined && !isEffortLevel(scalars.effort)) {
+    throw new Error(
+      `Soul frontmatter front: effort: ${JSON.stringify(scalars.effort)} is not an effort level; use one of ${EFFORT_LEVELS.join(', ')}.`,
+    );
+  }
   const ignored = {
     ...(scalars.model !== undefined ? { model: scalars.model } : {}),
     ...(scalars.provider !== undefined ? { provider: scalars.provider } : {}),
   };
   return {
-    front: lists.tools !== undefined ? { tools: lists.tools } : {},
+    front: {
+      ...(isEffortLevel(scalars.effort) ? { effort: scalars.effort } : {}),
+      ...(lists.tools !== undefined ? { tools: lists.tools } : {}),
+    },
     ignored: Object.keys(ignored).length > 0 ? ignored : undefined,
   };
 };
@@ -314,6 +331,9 @@ export const formatSoul = (soul: ParsedSoul): string => {
     }
     if (soul.ignoredFront?.provider !== undefined) {
       lines.push(`  provider: ${writeScalar(soul.ignoredFront.provider)}`);
+    }
+    if (soul.front.effort) {
+      lines.push(`  effort: ${soul.front.effort}`);
     }
     if (soul.front.tools !== undefined) {
       // Kept when empty, like the soul's own tools: an empty list is the

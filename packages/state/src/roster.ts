@@ -216,8 +216,8 @@ export interface AgentSummary {
   /** What a run as this agent resolves to right now. */
   runsOn: { provider: string; model?: string };
   /**
-   * The soul's `front:` block: the tools, when it names them, its
-   * conversation turns run with, and `model`, the one they run on, which is
+   * The soul's `front:` block: the tools and effort, when it names them,
+   * its conversation turns run with, and `model`, the one they run on, which is
    * always the agent's own (`runsOn.model`, absent when that is). An older
    * block's own model is ignored, so it is never what this says. Absent
    * when the soul has no block. Set by editing the soul.
