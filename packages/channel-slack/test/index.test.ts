@@ -840,6 +840,47 @@ test('task words that arrive while the reply is still posting wait for it to lan
   await adapter.stop();
 });
 
+test('a reply nobody here rendered (a finished task\'s report) takes the status down, and a task still running puts its words back', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.knownConversations.set('C1', { is_member: true });
+  statusesInTimeline(web);
+  let session = '';
+  const one = { agentId: 'ava', taskId: 't1', workerSessionId: 'worker-1', workerAgentId: 'ava' };
+  const two = { agentId: 'ava', taskId: 't2', workerSessionId: 'worker-2', workerAgentId: 'ava' };
+  const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+    session = sessionId;
+    await gateway.bus.emit({ type: 'task.started', sessionId, ...one });
+    await gateway.bus.emit({ type: 'task.started', sessionId, ...two });
+    return sessionWithReply(sessionId, 'Both started.');
+  });
+
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> check both'));
+  await ticks();
+  await gateway.bus.emit({ type: 'session.activity', sessionId: session, agentId: 'ava', activity: 'searching the web', toolName: 'web.search', taskId: 't1' });
+  await gateway.bus.emit({ type: 'task.completed', sessionId: session, ...two });
+  // Task two's outcome is answered by a turn no renderer here started,
+  // and its reply is posted from the session's routing.
+  gateway.sessionRouting = async (sessionId) => (sessionId === session
+    ? { agentId: 'ava', metadata: { channel: 'slack', team: 'T1', slackChannel: 'C1', slackThread: '100.1', sessionTrust: 'user' }, reply: 'Task two is done.' }
+    : undefined);
+  await gateway.bus.emit({ type: 'session.completed', sessionId: session });
+  await ticks(10);
+
+  const report = web.timeline.indexOf('Task two is done.');
+  assert.ok(report >= 0, JSON.stringify(web.timeline));
+  assert.deepEqual(web.timeline.slice(report + 1), ['status:is searching the web…@100.1']);
+  await gateway.bus.emit({ type: 'task.completed', sessionId: session, ...one });
+  await adapter.stop();
+});
+
 test('a final reply waiting on a slow upload is not overtaken by the turn queued behind it', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

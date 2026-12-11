@@ -2652,6 +2652,8 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           track(report.then(() => {}).finally(() => {
             claim?.release();
             head?.refreshLoading();
+            // Its post took down a running task's status too.
+            taskStatus.turnPosted(event.sessionId, undefined);
           }));
           return;
         }
@@ -2664,6 +2666,8 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           track(report.then(() => {}).finally(() => {
             claim?.release();
             head?.refreshLoading();
+            // Its post took down a running task's status too.
+            taskStatus.turnPosted(event.sessionId, undefined);
           }));
           return;
         }
