@@ -45,10 +45,12 @@ stratus skill add ./my-skills                # a local directory
 stratus skills                               # what is installed, and who enables it (--format json for the same listing as data)
 ```
 
-`skill add` takes a GitHub `owner/repo`, any git URL, or a local path; it
-finds skills at the repo root, one level down, and in the `skills/`,
-`.claude/skills/`, and `.agents/skills/` directories the ecosystem uses,
-then copies each **whole directory** into `~/.stratus/skills/`. An id
+`skill add` takes a GitHub `owner/repo`, any git URL, or a local path. A
+source that starts with `.` or `/` (`./my-skills`, `../shared`,
+`.agents/skills`) is always a local path, so a mistyped one is refused as
+missing rather than looked up on GitHub. It finds skills at the repo root,
+one level down, and in the `skills/`, `.claude/skills/`, and
+`.agents/skills/` directories the ecosystem uses, then copies each **whole directory** into `~/.stratus/skills/`. An id
 already installed is refused per skill (`--force` replaces it).
 
 **Nothing installs that does not conform.** Every skill is validated

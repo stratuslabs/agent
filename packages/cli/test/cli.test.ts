@@ -99,6 +99,7 @@ import type { Session, Tool } from '@stratusagent/core';
 import { BUNDLED_PLUGIN_INDEX } from '../src/plugin-index.ts';
 import { memoryCommandWritesState } from '../src/parse.ts';
 import { reloadRunningDaemonChannels } from '../src/daemon.ts';
+import { resolveSource } from '../src/source.ts';
 import { addDefaultAgent, agentHome, STRATUS_SOUL } from './default-agent.ts';
 
 const packageDir = path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)));
@@ -942,6 +943,55 @@ test('runCli skill add never prints a credential-bearing source URL', async () =
   const everything = output.stdout + output.stderr;
   assert.ok(!everything.includes('sekrit-token'), 'the credential reached the output');
   assert.match(output.stdout, /Fetching https:\/\/\*\*\*@127\.0\.0\.1:1\/repo\.git/);
+});
+
+test('skill add and template add refuse a missing local path instead of fetching it from GitHub', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-localsrc-'));
+  const cwd = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stratus-localsrc-cwd-')));
+  await mkdir(path.join(cwd, 'sub'));
+  await writeFile(path.join(cwd, 'SKILL.md'), '---\nname: x\ndescription: Use when testing.\n---\n\n# X\n');
+  // Each of these can only be a path on this machine: no GitHub owner
+  // starts with a dot, and no owner or repo is named `.` or `..`.
+  const cases: Array<{ source: string; resolved: string; says: string }> = [
+    { source: './missing', resolved: path.join(cwd, 'missing'), says: 'no directory at' },
+    { source: '../missing', resolved: path.join(path.dirname(cwd), 'missing'), says: 'no directory at' },
+    { source: '.agents/skills', resolved: path.join(cwd, '.agents', 'skills'), says: 'no directory at' },
+    { source: 'sub/../missing', resolved: path.join(cwd, 'missing'), says: 'no directory at' },
+    { source: path.join(cwd, 'absent'), resolved: path.join(cwd, 'absent'), says: 'no directory at' },
+    { source: './SKILL.md', resolved: path.join(cwd, 'SKILL.md'), says: 'is not a directory' },
+  ];
+  for (const what of ['skill', 'template'] as const) {
+    for (const { source, resolved, says } of cases) {
+      const { streams, output } = createStreams();
+      const code = await runCli({
+        argv: [what, 'add', source, ...(what === 'template' ? ['--yes'] : [])],
+        streams,
+        env: { cwd, homeDir: home, processEnv: {} },
+      });
+      const label = `${what} add ${source}`;
+      assert.equal(code, 1, `${label}: ${output.stderr}`);
+      assert.doesNotMatch(output.stdout, /Fetching/, label);
+      assert.doesNotMatch(output.stderr, /github\.com|git clone/, label);
+      assert.ok(output.stderr.includes(`${what} source`), `${label}: ${output.stderr}`);
+      assert.ok(output.stderr.includes(says), `${label}: ${output.stderr}`);
+      assert.ok(output.stderr.includes(resolved), `${label}: ${output.stderr}`);
+    }
+  }
+});
+
+test('resolveSource still reads owner/repo as GitHub and an existing folder as local', async () => {
+  const cwd = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stratus-resolvesrc-')));
+  await mkdir(path.join(cwd, '.agents', 'skills'), { recursive: true });
+  const env = { cwd, processEnv: {} };
+  assert.deepEqual(await resolveSource('owner/repo', env, 'skill'), { kind: 'git', url: 'https://github.com/owner/repo' });
+  // A repo name may start with a dot (`owner/.github`); only the owner may not.
+  assert.deepEqual(await resolveSource('owner/.github', env, 'skill'), { kind: 'git', url: 'https://github.com/owner/.github' });
+  assert.deepEqual(await resolveSource('my_org/skills.repo', env, 'skill'), { kind: 'git', url: 'https://github.com/my_org/skills.repo' });
+  assert.deepEqual(await resolveSource('.agents/skills', env, 'skill'), { kind: 'local', directory: path.join(cwd, '.agents', 'skills') });
+  assert.deepEqual(await resolveSource('.', env, 'template'), { kind: 'local', directory: cwd });
+  // A URL is a URL even with a dot segment in it.
+  assert.deepEqual(await resolveSource('https://example.com/a/../b.git', env, 'skill'), { kind: 'git', url: 'https://example.com/a/../b.git' });
+  await assert.rejects(resolveSource('missing', env, 'skill'), /Pass a GitHub owner\/repo, a git URL, or a local path/);
 });
 
 test('runCli skill add --agent reaches the configured soul outside the agents directory', async () => {

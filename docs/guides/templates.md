@@ -13,6 +13,9 @@ stratus template add stratuslabs/template-x   # a GitHub repo
 stratus template add https://example.com/t.git
 ```
 
+A source that starts with `.` or `/` is always a local folder; if nothing is
+there, the command says so instead of looking for it on GitHub.
+
 It prints everything it would add and asks before touching anything:
 
 ```
