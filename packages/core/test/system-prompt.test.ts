@@ -98,7 +98,7 @@ test('the reply section keeps replies phone-sized without cutting what was asked
 
   assert.match(replies, /like a text message, usually one to four short sentences/);
   assert.match(replies, /Avoid em dashes/);
-  assert.match(replies, /Skip the tells of machine-written text/);
+  assert.match(replies, /Skip the other tells of machine-written text/);
   // A model imitates the prose it is prompted with, so the rule against em
   // dashes cannot be written in them.
   assert.doesNotMatch(replies, /—/);
@@ -121,6 +121,10 @@ test('the reply section keeps replies phone-sized without cutting what was asked
   // soul's "be brief" may be read as "leave the blocker out".
   assert.ok(parts.findIndex((part) => part.kind === 'replies') < parts.findIndex((part) => part.kind === 'persona'));
   assert.match(replies, /Where your own instructions below, or the person you are talking to, ask for a different length, format, or language, that wins\./);
+  // Every agent pays for this section on every call, so it does not grow:
+  // 8,352 characters is its size when the cost audit began, and a new rule
+  // makes room by cutting a repeat. Raise it only with a reason.
+  assert.ok(replies.length <= 8352, `reply section is ${replies.length} characters`);
 });
 
 test('a task that needs tools opens with one line of what the agent is about to do', () => {
@@ -212,7 +216,7 @@ test('links, mentions, tone, and wording follow the shared reply rules', () => {
   const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
 
   assert.match(replies, /When you mention something that has a URL, link it if this channel can show links, with a short label rather than the bare address\./);
-  assert.match(replies, /Do not @-mention the person you are replying to; mention someone only to bring them in\./);
+  assert.match(replies, /Do not @-mention the person you are replying to, which notifies them for nothing; mention someone only to bring them in\./);
   assert.match(replies, /Leave tool names, message ids, and internal shorthand, yours or another agent's, out of a reply unless the reader needs them, and give times in the person's time zone when you know it, not raw UTC\./);
   assert.match(replies, /Read past typos without pointing them out, and when you decline or disagree, give the reason in a sentence without lecturing\./);
   // The opening line is a status, not a guess, and not the answer.
@@ -628,12 +632,73 @@ test('the runtime a run was dispatched with reaches the provider, on a run and o
 
   await runner.run({ sessionId: 'rt-1', agent: { id: 'ava', name: 'Ava' }, userMessage: 'hi', runtime: { soulPath: '/souls/one.md' } });
   await runner.resume({ sessionId: 'rt-1', userMessage: 'again', runtime: { soulPath: '/souls/two.md' } });
-  assert.deepEqual(requests[0]?.runtime, { soulPath: '/souls/one.md' });
-  assert.deepEqual(requests[1]?.runtime, { soulPath: '/souls/two.md' });
+  // With the runner's own step limit beside what the host said.
+  assert.deepEqual(requests[0]?.runtime, { soulPath: '/souls/one.md', steps: { limit: 40 } });
+  assert.deepEqual(requests[1]?.runtime, { soulPath: '/souls/two.md', steps: { limit: 40 } });
 
   // A run given none sends none.
   await runner.run({ sessionId: 'rt-2', agent: { id: 'ava', name: 'Ava' }, userMessage: 'hi' });
   assert.equal('runtime' in (requests[2] ?? {}), false);
+});
+
+test('the step limit a turn is told is the one its runner enforces', async () => {
+  // The runner owns the limit, so it says it: a host that guessed, or a
+  // caller that wrote its own, could tell the model a budget it does not
+  // have. Renewal is said only where auto-continue can grant it.
+  const requests: ProviderRequest[] = [];
+  const provider: ModelProvider = {
+    name: 'capturing',
+    async generate(providerRequest) {
+      requests.push(providerRequest);
+      return { parts: [{ type: 'text', text: 'ok' }] };
+    },
+  };
+  const renewing = new AgentRunner({ provider, store: new InMemorySessionStore(), maxTurns: 6, autoContinue: 2 });
+  await renewing.initialize();
+  await renewing.run({
+    sessionId: 'steps-1',
+    agent: { id: 'ava', name: 'Ava' },
+    userMessage: 'hi',
+    runtime: { workspace: '/w', steps: { limit: 999, renews: false } },
+  });
+  assert.deepEqual(requests[0]?.runtime, { workspace: '/w', steps: { limit: 6, renews: true } });
+
+  const fixed = new AgentRunner({ provider, store: new InMemorySessionStore(), maxTurns: 3 });
+  await fixed.initialize();
+  await fixed.run({ sessionId: 'steps-2', agent: { id: 'ava', name: 'Ava' }, userMessage: 'hi', runtime: { workspace: '/w' } });
+  assert.deepEqual(requests[1]?.runtime, { workspace: '/w', steps: { limit: 3 } });
+
+  // A budget of nothing never renews, so nothing says it does.
+  const none = new AgentRunner({ provider, store: new InMemorySessionStore(), maxTurns: 0, autoContinue: true });
+  await none.initialize();
+  await none.run({ sessionId: 'steps-3', agent: { id: 'ava', name: 'Ava' }, userMessage: 'hi', runtime: { workspace: '/w' } }).catch(() => undefined);
+  for (const request of requests.slice(2)) {
+    assert.equal(request.runtime?.steps?.renews, undefined);
+  }
+});
+
+test('the runtime section states the step limit, and what happens when it runs out', () => {
+  // A model that does not know its budget finds it by hitting it, mid-task.
+  const render = (steps: unknown): string => renderSystemPromptParts({ ...request(), runtime: { workspace: '/w', steps } as never })
+    .find((part) => part.kind === 'runtime')?.text ?? '';
+
+  const fixed = render({ limit: 40 });
+  assert.match(fixed, /Each message you get may take up to 40 steps, a step being one response from you with any tool calls in it\./);
+  assert.match(fixed, /After the last one, you get one more response, without tools, to say what you did and what is left\./);
+  assert.doesNotMatch(fixed, /usually get/);
+  assert.doesNotMatch(fixed, /—/);
+
+  const renews = render({ limit: 8, renews: true });
+  assert.match(renews, /may take up to 8 steps/);
+  assert.match(renews, /If you run out while still working, you usually get 8 more; when you do not, because someone has written to you since or the renewals are used up, you get one more response, without tools, to say what you did and what is left\./);
+  assert.doesNotMatch(renews, /—/);
+
+  assert.match(render({ limit: 1 }), /may take up to one step, a step being/);
+
+  // Only a real limit is stated; anything else says nothing.
+  for (const steps of [undefined, null, {}, { limit: 0 }, { limit: -3 }, { limit: 2.5 }, { limit: '40' }, { limit: Number.POSITIVE_INFINITY }]) {
+    assert.doesNotMatch(render(steps), /step/, JSON.stringify(steps));
+  }
 });
 
 test('an agent is told what message.send takes on each channel it is on, and whom it can start a conversation with', () => {

@@ -1852,7 +1852,7 @@ export class AgentRunner {
               ...(wrappingUp && tools.length > 0 ? { toolChoice: 'none' as const } : {}),
               ...(injected.length > 0 || memory.topics.length > 0 ? { memory } : {}),
               ...(enabledSkills.length > 0 ? { skills: enabledSkills } : {}),
-              ...(runtime !== undefined ? { runtime } : {}),
+              ...(runtime !== undefined ? { runtime: this.withSteps(runtime) } : {}),
               ...(this.streaming ? { onDelta } : {}),
               ...(this.options.autoContinue !== undefined
                 ? {
@@ -2149,6 +2149,18 @@ export class AgentRunner {
     omitImagesOutsideReplayBudget(session.messages, this.imageReplayBudget);
     await this.taint(session, senderTrustOf(steered.metadata), 'sender');
     await this.store.save(session);
+  }
+
+  /**
+   * `runtime` with the step limit this runner enforces, replacing any a
+   * host set (`AgentRuntimeContext.steps`). Renewal is claimed only where
+   * `mayContinue` could grant one: auto-continue on, a budget to renew,
+   * and a cap that allows at least one.
+   */
+  private withSteps(runtime: AgentRuntimeContext): AgentRuntimeContext {
+    const autoContinue = this.options.autoContinue;
+    const renews = this.maxTurns >= 1 && (autoContinue === true || (typeof autoContinue === 'number' && autoContinue > 0));
+    return { ...runtime, steps: { limit: this.maxTurns, ...(renews ? { renews: true } : {}) } };
   }
 
   /** Whether a message out of budget gets another; see `AgentRunnerOptions.autoContinue`. */

@@ -334,6 +334,9 @@ A turn calls the provider, runs the tools it asked for, and calls the
 provider again with the results. `maxTurns` in the config file is the
 ceiling on that loop, and the default is **40** — the budget for one
 Slack message, one scheduled firing, or one control-API dispatch.
+The agent is told its ceiling, and whether auto-continue can renew it, in
+the part of its prompt that says how it runs, so it can pace long work
+instead of finding the limit by reaching it.
 
 A task that uses all of them is not failed. The agent is told it is out of
 steps, gets one last call with no tools it may use, and answers with what it

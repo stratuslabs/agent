@@ -978,6 +978,7 @@ export {
 export {
   type AgentModelContext,
   type AgentRuntimeContext,
+  type AgentStepLimit,
   CONVERSATION_METADATA_KEY,
   type ConversationContext,
   conversationContextFrom,
