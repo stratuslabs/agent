@@ -313,8 +313,13 @@ const drainBeforeStop = async (
       `Draining: ${status.inflight ?? 0} turn(s) in flight get up to ${Math.round(window / 1000)}s to finish, then stratusd stops…`,
     );
     const sleep = env.serviceSleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
-    const checks = Math.ceil((2 * window + DRAIN_EXIT_MARGIN_MS) / DRAIN_CHECK_INTERVAL_MS);
-    for (let check = 0; check < checks; check += 1) {
+    const bound = 2 * window + DRAIN_EXIT_MARGIN_MS;
+    // Bounded twice: by the clock, so a manager that is slow to answer the
+    // status read does not stretch the wait past the bound, and by the
+    // number of checks, which is the same bound when each read is quick.
+    const deadline = Date.now() + bound;
+    const checks = Math.ceil(bound / DRAIN_CHECK_INTERVAL_MS);
+    for (let check = 0; check < checks && Date.now() < deadline; check += 1) {
       // Not running is the only answer that ends the wait: a manager that
       // could not say is asked again, and the usual stop is the fallback.
       if ((await readServiceStatus(serviceEnv))?.running === false) {
@@ -323,7 +328,7 @@ const drainBeforeStop = async (
       }
       await sleep(DRAIN_CHECK_INTERVAL_MS);
     }
-    return usual(`stratusd was still running ${Math.round((2 * window + DRAIN_EXIT_MARGIN_MS) / 1000)}s after it was asked to drain.`);
+    return usual(`stratusd was still running ${Math.round(bound / 1000)}s after it was asked to drain.`);
   } catch (error) {
     return usual(`Could not ask stratusd at ${base} to drain: ${error instanceof Error ? error.message : String(error)}`);
   }
