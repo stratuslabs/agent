@@ -71,13 +71,21 @@ test('a line that only starts with a pipe is not a table, so a name in it is sti
   assert.equal(address('| @blair can you look?'), '| <@U-BLAIR> can you look?');
 });
 
+// CPU time this process has used, in ms. The timing guards below measure
+// with it, not the clock: wall time also counts the time other processes hold
+// the CPU, so a loaded machine failed them with no regression.
+const cpuNow = (): number => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+};
+
 // Each of these made one of the protected-range patterns backtrack from every
 // start position: seconds on a reply of a few tens of thousands of characters.
 test('crafted brackets, link openers and dotted words are read in linear time', () => {
   for (const filler of ['['.repeat(60_000), '[]('.repeat(20_000), 'a.'.repeat(30_000)]) {
-    const started = performance.now();
+    const started = cpuNow();
     assert.equal(address(`${filler} @blair`), `${filler} <@U-BLAIR>`);
-    const elapsed = performance.now() - started;
+    const elapsed = cpuNow() - started;
     assert.ok(elapsed < 1_000, `${JSON.stringify(filler.slice(0, 6))}… took ${Math.round(elapsed)} ms`);
   }
 });

@@ -15858,6 +15858,14 @@ test('isStopRequest: the word stop, alone or with this agent named, in any case'
   }
 });
 
+// CPU time this process has used, in ms. The timing guards below measure
+// with it, not the clock: wall time also counts the time other processes hold
+// the CPU, so a loaded machine failed them with no regression.
+const cpuNow = (): number => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+};
+
 // Anyone who can post where the agent reads can send 40,000
 // characters of crafted markup, and every agent on the daemon waits while
 // one message is read. Each of these took 1-5 s when the patterns were
@@ -15865,9 +15873,9 @@ test('isStopRequest: the word stop, alone or with this agent named, in any case'
 test('isStopRequest reads a 40,000-character crafted message in linear time', () => {
   const crafted = ['<@'.repeat(20_000), '<@=|'.repeat(10_000), `stop${'.'.repeat(39_995)}a`];
   for (const text of crafted) {
-    const started = performance.now();
+    const started = cpuNow();
     assert.equal(isStopRequest(text, 'B-AVA'), false);
-    const elapsed = performance.now() - started;
+    const elapsed = cpuNow() - started;
     assert.ok(elapsed < 200, `${JSON.stringify(text.slice(0, 8))}… took ${Math.round(elapsed)} ms`);
   }
 });
