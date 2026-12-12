@@ -563,6 +563,43 @@ test('fs.read reads a text file that happens to start with GIF8 as text', async 
   assert.equal(read.image, undefined);
 });
 
+test('fs.read says a video is a video, and that it cannot show one', async () => {
+  // A screen recording saved to the workspace read back as a generic binary
+  // file, and an agent asked about it could not tell what it was holding.
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-video-'));
+  const iso = (brand: string): Buffer => Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from(`ftyp${brand}`, 'latin1'), Buffer.from([0, 0, 2, 0]), Buffer.from(`${brand}isom`, 'latin1'), Buffer.alloc(64, 7)]);
+  const ebml = (docType: string): Buffer => Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0x82, 0x84]), Buffer.from(docType, 'latin1'), Buffer.alloc(64, 7)]);
+  // Named so the name says nothing: the format is read from the bytes.
+  await writeFile(path.join(root, 'a.bin'), iso('isom'));
+  await writeFile(path.join(root, 'b.bin'), iso('qt  '));
+  await writeFile(path.join(root, 'c.bin'), ebml('webm'));
+  await writeFile(path.join(root, 'd.bin'), ebml('matroska'));
+  // ISO media that is a photo or sound, not a video.
+  await writeFile(path.join(root, 'photo.bin'), iso('heic'));
+  await writeFile(path.join(root, 'song.bin'), iso('M4A '));
+  // Text that names the box is still text.
+  await writeFile(path.join(root, 'notes.md'), 'see ftypisom in the spec');
+  const tools = await registryFor({ roots: [root] });
+  const tool = tools.get('fs.read') as Tool;
+  const read = (name: string) => tool.execute({ path: name }, sessionFor('ava'), { attachImage: () => assert.fail('not an image') }) as Promise<JsonObject>;
+  const reason = 'fs.read shows only text and images, so it cannot show a video. Use a tool that reads video if you have one.';
+
+  for (const [name, format] of [['a.bin', 'mp4'], ['b.bin', 'quicktime'], ['c.bin', 'webm'], ['d.bin', 'matroska']] as const) {
+    const result = await read(name);
+    assert.equal(result.binary, true, name);
+    assert.equal(result.content, undefined, name);
+    assert.deepEqual(result.video, { format, shown: false, reason }, name);
+  }
+  for (const name of ['photo.bin', 'song.bin']) {
+    const result = await read(name);
+    assert.equal(result.binary, true, name);
+    assert.equal(result.video, undefined, name);
+  }
+  const notes = await read('notes.md');
+  assert.equal(notes.content, 'see ftypisom in the spec');
+  assert.equal(notes.video, undefined);
+});
+
 test('fs.read pages through a file longer than the cap with offset and nextOffset', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-page-'));
   const body = Array.from({ length: 300 }, (_, i) => `line ${String(i).padStart(3, '0')}\n`).join('');

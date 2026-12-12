@@ -41,11 +41,14 @@ import {
   attachmentNote,
   createAttachmentSaver,
   type ImagePreview,
+  isVideoFile,
   previewNote,
   readImageAttachments,
   readTextAttachments,
+  saveVideoAttachments,
   type SavedAttachment,
   savedAttachmentBlocks,
+  savedVideoBlocks,
   textAttachmentBlocks,
   type UnreadReasons,
 } from './attachments.ts';
@@ -396,20 +399,37 @@ export const createInbound = ({
       // ones carried from above it must not crowd them out.
       const ownFiles = new Set(event.files ?? []);
       const ownFirst = [...notImages.filter((file) => ownFiles.has(file)), ...notImages.filter((file) => !ownFiles.has(file))];
-      const { texts, saved, unread } = overhear
+      const save = options.attachmentStore
+        ? createAttachmentSaver(options.attachmentStore, connection.config.agentId, admitted.fromAgent !== undefined ? 'unknown' : senderTrustFor(connection.config, userId), options.now ?? Date.now)
+        : undefined;
+      // A video is saved whole rather than read, after the text files, so
+      // one large recording cannot spend the deadline the text files share.
+      const { texts, saved, unread: notText } = overhear
         ? { texts: [], saved: [] as SavedAttachment[], unread: notImages }
         : await readTextAttachments(
-          ownFirst,
+          ownFirst.filter((file) => !isVideoFile(file)),
           connection.config.botToken,
           fetchFile,
           fileDownloadTimeoutMs,
           deadline,
           warn,
           reasons,
-          options.attachmentStore
-            ? createAttachmentSaver(options.attachmentStore, connection.config.agentId, admitted.fromAgent !== undefined ? 'unknown' : senderTrustFor(connection.config, userId), options.now ?? Date.now)
-            : undefined,
+          save,
         );
+      const { saved: videos, unread: notVideos } = overhear
+        ? { saved: [] as SavedAttachment[], unread: [] as SlackInboundFile[] }
+        : await saveVideoAttachments(
+          ownFirst.filter(isVideoFile),
+          connection.config.botToken,
+          fetchFile,
+          fileDownloadTimeoutMs,
+          deadline,
+          warn,
+          reasons,
+          save,
+        );
+      // Named in the order the message listed them, whichever reader left them.
+      const unread = overhear ? notText : ownFirst.filter((file) => notText.includes(file) || notVideos.includes(file));
       // An image or a document with nothing said is still a question
       // ("what's this?").
       // A person's tag with nothing else, and no file, is one too: it is
@@ -421,7 +441,7 @@ export const createInbound = ({
       // agent's empty or file-only tag: nothing asked, and answering it
       // would only start agents tagging each other. An untagged follow-up
       // with only files stays turnless too.
-      const nothingRead = cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0;
+      const nothingRead = cleaned.length === 0 && images.length === 0 && texts.length === 0 && saved.length === 0 && videos.length === 0;
       const personsTag = !overhear &&
         admitted.fromAgent === undefined &&
         mentions(event.text ?? '', connection.botUserId);
@@ -452,7 +472,7 @@ export const createInbound = ({
       // unambiguous. A bare image in a channel still says who sent it.
       const said = bareTag ? BARE_TAG_TEXT : fileOnly ? FILE_ONLY_TEXT : cleaned;
       const spoken = isDm ? said : (said.length > 0 ? `${author}: ${said}` : `${author}:`);
-      const userMessage = `${spoken}${textAttachmentBlocks(texts)}${savedAttachmentBlocks(saved)}${previewNote(previews)}${attachmentNote(unread, reasons)}`;
+      const userMessage = `${spoken}${textAttachmentBlocks(texts)}${savedAttachmentBlocks(saved)}${savedVideoBlocks(videos)}${previewNote(previews)}${attachmentNote(unread, reasons)}`;
       // Who sent this, judged against the operator's list — per message,
       // never remembered from the first one in the thread. A DM proves
       // nothing about who is typing, so a DM from an unlisted member is

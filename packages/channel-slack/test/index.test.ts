@@ -9279,6 +9279,222 @@ test('with a store, a text file over the save cap, a page, or a failed save is s
   assert.equal(warnings.filter((line) => /spec\.md/.test(line) && /could not save/.test(line)).length, 1);
 });
 
+/** An MP4's first box (ISO base media, brand isom), then filler: 4,128 bytes. */
+const MP4_BYTES = Buffer.concat([
+  Buffer.from([0, 0, 0, 0x20]),
+  Buffer.from('ftypisom', 'latin1'),
+  Buffer.from([0, 0, 2, 0]),
+  Buffer.from('isomiso2avc1mp41', 'latin1'),
+  Buffer.alloc(4_096, 7),
+]);
+/** A QuickTime movie, as a Mac screen recording is: 2,068 bytes. */
+const MOV_BYTES = Buffer.concat([
+  Buffer.from([0, 0, 0, 0x14]),
+  Buffer.from('ftypqt  ', 'latin1'),
+  Buffer.from([0, 0, 2, 0]),
+  Buffer.from('qt  ', 'latin1'),
+  Buffer.alloc(2_048, 9),
+]);
+const videoNote = (name: string, size: string, at: string): string =>
+  `\n[Attached: ${name}, a ${size} video, saved at ${at}. Your file tools show only text and images, so they cannot play it: use a tool that reads video if you have one, and otherwise say you have not watched it rather than guessing at what is in it.]`;
+
+test('a video sent to the agent is saved to its workspace, labelled, and its path given', async () => {
+  // A screen recording sent to an agent reached it as a name only, "not a
+  // kind of file that can be read here". Nothing here can play it, but
+  // saved where the agent's tools reach, a tool that reads video can.
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'watching'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'slack-video-'));
+  const { store, records } = attachmentStoreAt(root);
+  const fetched: Array<[string, number]> = [];
+  const bodies: Record<string, Buffer> = {
+    'https://files.slack.com/F1/download': MP4_BYTES,
+    'https://files.slack.com/F2/download': MOV_BYTES,
+  };
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    attachmentStore: store,
+    fetchFile: async (url, _token, _signal, maxBytes) => {
+      fetched.push([url, maxBytes]);
+      return { status: 200, contentType: 'application/octet-stream', body: bodies[url] ?? Buffer.alloc(0) };
+    },
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', dmWithFiles('evt-video', '990.0', 'what goes wrong here?', [
+    { id: 'F1', name: 'glitch.mp4', mimetype: 'video/mp4', size: MP4_BYTES.length, url_private_download: 'https://files.slack.com/F1/download' },
+    // No useful type: the name says it is a video, and its bytes agree.
+    { id: 'F2', name: 'Screen Recording.mov', mimetype: 'application/octet-stream', url_private_download: 'https://files.slack.com/F2/download' },
+  ]));
+  await adapter.stop();
+
+  const dir = path.join(await realpath(root), 'ava', 'attachments', 'slack');
+  const names = await readdir(dir);
+  assert.equal(names.length, 2);
+  const mp4 = path.join(dir, names.find((name) => /^[0-9a-z]+-F1-glitch\.mp4$/.test(name))!);
+  const mov = path.join(dir, names.find((name) => /^[0-9a-z]+-F2-Screen_Recording\.mov$/.test(name))!);
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
+    `what goes wrong here?${videoNote('glitch.mp4', '5 KB', mp4)}${videoNote('Screen Recording.mov', '3 KB', mov)}`,
+  ]);
+  assert.deepEqual(await readFile(mp4), MP4_BYTES);
+  assert.deepEqual(await readFile(mov), MOV_BYTES);
+  assert.equal((await stat(mp4)).mode & 0o777, 0o600);
+  // Labelled at the sender's trust before the bytes landed, like a saved text file.
+  assert.deepEqual(records, [
+    { agentId: 'ava', path: mp4, trust: 'unknown', existed: false },
+    { agentId: 'ava', path: mov, trust: 'unknown', existed: false },
+  ]);
+  // Downloaded under the video cap, not the text one.
+  assert.deepEqual(fetched, [
+    ['https://files.slack.com/F1/download', 100 * 1024 * 1024],
+    ['https://files.slack.com/F2/download', 100 * 1024 * 1024],
+  ]);
+});
+
+test('a video past the room left, over the cap, refused by Slack, or not a video is a name with its reason', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'noted'));
+  const warnings: string[] = [];
+  const fetched: string[] = [];
+  const root = await mkdtemp(path.join(os.tmpdir(), 'slack-video-limits-'));
+  const { store, records } = attachmentStoreAt(root);
+  const bodies: Record<string, { contentType: string; body: Buffer }> = {
+    'https://files.slack.com/F1/download': { contentType: 'video/mp4', body: MP4_BYTES },
+    'https://files.slack.com/F3/download': { contentType: 'text/html', body: Buffer.from('<!DOCTYPE html><title>Sign in</title>') },
+    'https://files.slack.com/F4/download': { contentType: 'video/quicktime', body: Buffer.from('not a movie at all') },
+  };
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    warn: (line) => warnings.push(line),
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    // Less room than the first video takes.
+    attachmentStore: { ...store, maxBytes: 3 * 1024 },
+    fetchFile: async (url) => {
+      fetched.push(url);
+      return { status: 200, ...(bodies[url] ?? { contentType: 'video/mp4', body: Buffer.alloc(0) }) };
+    },
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', dmWithFiles('evt-video-limits', '991.0', 'four clips', [
+    { id: 'F1', name: 'glitch.mp4', mimetype: 'video/mp4', size: MP4_BYTES.length, url_private_download: 'https://files.slack.com/F1/download' },
+    { id: 'F2', name: 'huge.mp4', mimetype: 'video/mp4', size: 101 * 1024 * 1024, url_private_download: 'https://files.slack.com/F2/download' },
+    { id: 'F3', name: 'page.mp4', mimetype: 'video/mp4', url_private_download: 'https://files.slack.com/F3/download' },
+    { id: 'F4', name: 'fake.mov', mimetype: 'video/quicktime', url_private_download: 'https://files.slack.com/F4/download' },
+  ]));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
+    'four clips\n[Attached, name only: glitch.mp4, huge.mp4 (too large to read here); page.mp4 (could not be downloaded); fake.mov (not readable as text or as an image). You have only the names, so say so rather than guessing at what is in them.]',
+  ]);
+  // The one over the cap is never downloaded, and nothing was saved or labelled.
+  assert.deepEqual(fetched, ['https://files.slack.com/F1/download', 'https://files.slack.com/F3/download', 'https://files.slack.com/F4/download']);
+  assert.deepEqual(records, []);
+  assert.equal(warnings.filter((line) => /could not save glitch\.mp4/.test(line) && /would pass their 3072-byte bound/.test(line)).length, 1);
+  assert.equal(warnings.filter((line) => /huge\.mp4/.test(line) && /a video may be saved at/.test(line)).length, 1);
+  assert.equal(warnings.filter((line) => /page\.mp4/.test(line) && /files:read/.test(line)).length, 1);
+  assert.equal(warnings.filter((line) => /fake\.mov/.test(line) && /not a video/.test(line)).length, 1);
+});
+
+test('without a store, a video stays a name and is not downloaded', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'noted'));
+  const fetched: string[] = [];
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    fetchFile: async (url) => {
+      fetched.push(url);
+      return { status: 200, contentType: 'video/webm', body: MP4_BYTES };
+    },
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', dmWithFiles('evt-video-nostore', '992.0', 'two clips', [
+    { id: 'F1', name: 'glitch.mp4', mimetype: 'video/mp4', size: MP4_BYTES.length, url_private_download: 'https://files.slack.com/F1/download' },
+    // Unlabelled: it was downloaded as maybe-text before, only to be refused for its NUL bytes.
+    { id: 'F2', name: 'clip.webm', url_private_download: 'https://files.slack.com/F2/download' },
+  ]));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), [
+    'two clips\n[Attached, name only: glitch.mp4, clip.webm (not a kind of file that can be read here). You have only the names, so say so rather than guessing at what is in them.]',
+  ]);
+  assert.deepEqual(fetched, []);
+});
+
+test('a video in a message the agent only overhears is not opened or saved; the one it answers saves it', async () => {
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  webAva.knownConversations.set('C1', { is_member: true });
+  webBea.knownConversations.set('C1', { is_member: true });
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  // Both in the thread; Ava spoke last, so the untagged follow-up is hers.
+  gateway.sessionRouting = routingOver(new Map([
+    ['slack:ava:T1:C1:900.0', '2026-01-01T00:00:01.000Z'],
+    ['slack:bea:T1:C1:900.0', '2026-01-01T00:00:00.000Z'],
+  ]));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'slack-video-overheard-'));
+  const { store, records } = attachmentStoreAt(root);
+  const fetched: string[] = [];
+
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a' },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b' },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+    attachmentStore: store,
+    fetchFile: async (url, botToken) => {
+      fetched.push(`${botToken} ${url}`);
+      return { status: 200, contentType: 'video/mp4', body: MP4_BYTES };
+    },
+  });
+  await adapter.start(gateway);
+  const base = channelMessage({ text: 'this one', ts: '900.1', thread: '900.0' });
+  const withVideo = {
+    ...base,
+    event: {
+      ...base.event,
+      subtype: 'file_share',
+      files: [{ id: 'F1', name: 'glitch.mp4', mimetype: 'video/mp4', size: MP4_BYTES.length, url_private_download: 'https://files.slack.com/F1/download' }],
+    },
+  };
+  await Promise.all([socketAva.deliver('message', withVideo), socketBea.deliver('message', withVideo)]);
+  await adapter.stop();
+
+  const avaDir = path.join(await realpath(root), 'ava', 'attachments', 'slack');
+  const [name] = await readdir(avaDir);
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [dispatch.agentId, dispatch.userMessage]), [
+    ['ava', `Dylan: this one${videoNote('glitch.mp4', '5 KB', path.join(avaDir, name!))}`],
+  ]);
+  assert.deepEqual(
+    gateway.observes.filter((observed) => observed.agentId === 'bea').map((observed) => observed.message),
+    [
+      'Dylan: this one\n[Attached, name only: glitch.mp4 (not opened, since this message was not addressed to you). You have only the names, so say so rather than guessing at what is in them.]',
+      'Ava: ok',
+    ],
+  );
+  // Downloaded once, with the answering agent's token; nothing in Bea's workspace.
+  assert.deepEqual(fetched, ['xoxb-a https://files.slack.com/F1/download']);
+  assert.deepEqual(records.map((record) => record.agentId), ['ava']);
+  assert.equal(await stat(path.join(root, 'bea', 'attachments')).then(() => true, () => false), false);
+});
+
 test('an image dropped in with nothing said is still a question', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

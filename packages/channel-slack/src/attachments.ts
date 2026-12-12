@@ -661,6 +661,46 @@ const textKindOf = (file: SlackInboundFile): 'text' | 'maybe' | undefined => {
 };
 
 /**
+ * One attachment downloaded within the message's deadline and a byte cap,
+ * or why it was not, already warned about. HTML is never a file read here
+ * (see `textKindOf`; no video is HTML either), so an HTML body is Slack's
+ * sign-in page: what a token without files:read gets, with a 200.
+ */
+const fetchAttachment = async (
+  file: SlackInboundFile,
+  url: string,
+  botToken: string,
+  fetchFile: SlackFileFetcher,
+  timeoutMs: number,
+  deadline: AbortSignal,
+  limit: number,
+  warn: (line: string) => void,
+): Promise<SlackFileDownload | UnreadReason> => {
+  if (deadline.aborted) {
+    warn(`slack: ${fileLabel(file)} was not downloaded: this message's downloads had already taken longer than ${timeoutMs}ms. The turn is told it cannot be read.`);
+    return 'timed-out';
+  }
+  let download: SlackFileDownload;
+  try {
+    download = await fetchFile(url, botToken, deadline, limit);
+  } catch (error) {
+    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const reason = timedOut
+      ? `this message's downloads took longer than ${timeoutMs}ms`
+      : (error instanceof Error ? error.message : String(error));
+    warn(`slack: could not download ${fileLabel(file)}: ${reason}. The turn is told it cannot be read.`);
+    return timedOut ? 'timed-out' : 'failed';
+  }
+  const contentType = download.contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
+  const head = download.body.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
+  if (download.status !== 200 || contentType === 'text/html' || head.startsWith('<!doctype html') || head.startsWith('<html')) {
+    warn(`slack: ${fileLabel(file)} came back as ${contentType || 'no content type'} (HTTP ${download.status}) rather than the file. This is what a bot token without the files:read scope gets — add the scope under OAuth & Permissions and reinstall the app.`);
+    return 'failed';
+  }
+  return download;
+};
+
+/**
  * The text files among a message's attachments, read so the turn gets
  * their contents rather than their names. A Markdown plan attached in a
  * DM reached the agent as a filename, and it told the person it had no
@@ -713,29 +753,9 @@ export const readTextAttachments = async (
       skip(file, 'too-large');
       continue;
     }
-    if (deadline.aborted) {
-      warn(`slack: ${fileLabel(file)} was not downloaded: this message's downloads had already taken longer than ${timeoutMs}ms. The turn is told it cannot be read.`);
-      skip(file, 'timed-out');
-      continue;
-    }
-    let download: SlackFileDownload;
-    try {
-      download = await fetchFile(url, botToken, deadline, limit);
-    } catch (error) {
-      const reason = error instanceof Error && error.name === 'TimeoutError'
-        ? `this message's downloads took longer than ${timeoutMs}ms`
-        : (error instanceof Error ? error.message : String(error));
-      warn(`slack: could not download ${fileLabel(file)}: ${reason}. The turn is told it cannot be read.`);
-      skip(file, error instanceof Error && error.name === 'TimeoutError' ? 'timed-out' : 'failed');
-      continue;
-    }
-    // HTML is never a file read here (see textKindOf), so an HTML
-    // body is Slack's sign-in page: what a token without files:read gets.
-    const contentType = download.contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
-    const head = download.body.subarray(0, 64).toString('utf8').trimStart().toLowerCase();
-    if (download.status !== 200 || contentType === 'text/html' || head.startsWith('<!doctype html') || head.startsWith('<html')) {
-      warn(`slack: ${fileLabel(file)} came back as ${contentType || 'no content type'} (HTTP ${download.status}) rather than the file. This is what a bot token without the files:read scope gets — add the scope under OAuth & Permissions and reinstall the app.`);
-      skip(file, 'failed');
+    const download = await fetchAttachment(file, url, botToken, fetchFile, timeoutMs, deadline, limit, warn);
+    if (typeof download === 'string') {
+      skip(file, download);
       continue;
     }
     if (download.truncated === true || download.body.length > limit) {
@@ -788,3 +808,123 @@ export const savedAttachmentBlocks = (saved: readonly SavedAttachment[]): string
 /** Read text attachments, set into the message after what was said. */
 export const textAttachmentBlocks = (texts: ReadonlyArray<{ name: string; text: string }>): string =>
   texts.map(({ name, text }) => `\n[Attached: ${name}. Its contents follow.]\n${text.replace(/\s+$/, '')}\n[End of ${name}]`).join('');
+
+/**
+ * The most one video may weigh to be saved. A screen recording runs from a
+ * few MB to a few tens; the download is held in memory until it is
+ * written, so this bounds the daemon, and the store's bound the disk.
+ */
+const VIDEO_ATTACHMENT_SAVE_MAX_BYTES = 100 * MIB;
+const VIDEO_EXTENSIONS = /\.(mp4|m4v|mov|webm|mkv)$/i;
+
+/**
+ * Whether Slack's metadata says a file is a video: its type, or, for a
+ * file whose type says nothing, its name. Its bytes have the last word
+ * (`videoFormatOf`) once it is downloaded.
+ */
+export const isVideoFile = (file: SlackInboundFile): boolean => {
+  const mimetype = file.mimetype?.toLowerCase();
+  if (mimetype?.startsWith('video/') === true) {
+    return true;
+  }
+  const name = file.name ?? file.title;
+  const unlabelled = mimetype === undefined || mimetype === '' || mimetype === 'application/octet-stream';
+  return unlabelled && name !== undefined && VIDEO_EXTENSIONS.test(name);
+};
+
+/**
+ * ISO media brands that are a still image or sound rather than a video:
+ * HEIF and AVIF photos and M4A audio share the MP4 container.
+ */
+const NOT_VIDEO_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevm', 'hevs', 'hevx', 'mif1', 'msf1', 'avif', 'avis', 'M4A ', 'M4B ', 'M4P ', 'F4A ', 'F4B ']);
+
+/**
+ * The container a video's own first bytes declare (the same check
+ * `tool-fs` makes): an ISO media `ftyp` box, QuickTime's brand or any
+ * other video one, or an EBML header, WebM when its doctype says so.
+ */
+const videoFormatOf = (bytes: Buffer): 'mp4' | 'quicktime' | 'webm' | 'matroska' | undefined => {
+  const ascii = (at: number, length: number): string => bytes.subarray(at, at + length).toString('latin1');
+  if (bytes.length >= 12 && bytes[0] === 0 && bytes[1] === 0 && ascii(4, 4) === 'ftyp') {
+    const brand = ascii(8, 4);
+    return NOT_VIDEO_BRANDS.has(brand) ? undefined : brand === 'qt  ' ? 'quicktime' : 'mp4';
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return ascii(0, 64).includes('webm') ? 'webm' : 'matroska';
+  }
+  return undefined;
+};
+
+/**
+ * The videos among a message's attachments, saved whole to the agent's
+ * workspace with the saver text files use, so a tool that reads video can
+ * open them: nothing here plays one. A screen recording sent to an agent
+ * reached it as a name only. Without a saver, past the caps, or when its
+ * bytes are not a video, a video is a name with its reason, as before.
+ */
+export const saveVideoAttachments = async (
+  files: readonly SlackInboundFile[],
+  botToken: string,
+  fetchFile: SlackFileFetcher,
+  timeoutMs: number,
+  deadline: AbortSignal,
+  warn: (line: string) => void,
+  reasons: UnreadReasons,
+  save?: AttachmentSaver,
+): Promise<{ saved: SavedAttachment[]; unread: SlackInboundFile[] }> => {
+  const saved: SavedAttachment[] = [];
+  const unread: SlackInboundFile[] = [];
+  const skip = (file: SlackInboundFile, reason: UnreadReason): void => {
+    unread.push(file);
+    reasons.set(file, reason);
+  };
+  for (const file of files) {
+    const url = file.url_private_download ?? file.url_private;
+    if (save === undefined) {
+      skip(file, 'unsupported');
+      continue;
+    }
+    if (url === undefined) {
+      skip(file, 'failed');
+      continue;
+    }
+    if (file.size !== undefined && file.size > VIDEO_ATTACHMENT_SAVE_MAX_BYTES) {
+      warn(`slack: ${fileLabel(file)} is ${file.size} bytes, over the ${VIDEO_ATTACHMENT_SAVE_MAX_BYTES} bytes a video may be saved at; the turn is told it is too large. Send a shorter clip.`);
+      skip(file, 'too-large');
+      continue;
+    }
+    const download = await fetchAttachment(file, url, botToken, fetchFile, timeoutMs, deadline, VIDEO_ATTACHMENT_SAVE_MAX_BYTES, warn);
+    if (typeof download === 'string') {
+      skip(file, download);
+      continue;
+    }
+    if (download.truncated === true || download.body.length > VIDEO_ATTACHMENT_SAVE_MAX_BYTES) {
+      warn(`slack: ${fileLabel(file)} is larger than the ${VIDEO_ATTACHMENT_SAVE_MAX_BYTES} bytes a video may be saved at; the download was abandoned and the turn is told it is too large. Send a shorter clip.`);
+      skip(file, 'too-large');
+      continue;
+    }
+    if (videoFormatOf(download.body) === undefined) {
+      warn(`slack: ${fileLabel(file)} is not a video its bytes say is MP4, QuickTime, WebM or Matroska; the turn is told it cannot be read.`);
+      skip(file, 'unreadable');
+      continue;
+    }
+    try {
+      saved.push({ name: fileLabel(file), path: await save(file, download.body), bytes: download.body.length });
+    } catch (error) {
+      warn(`slack: could not save ${fileLabel(file)} to the agent's workspace: ${error instanceof Error ? error.message : String(error)}. The turn is told it is too large.`);
+      skip(file, 'too-large');
+    }
+  }
+  return { saved, unread };
+};
+
+/** A size as a person reads it: KB under a megabyte, MB to one place over. */
+const sizeLabel = (bytes: number): string => (bytes < MIB ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / MIB).toFixed(1)} MB`);
+
+/**
+ * Saved videos, named with where each is, after what was said. The note
+ * says the agent's file tools cannot play one, so an agent with no tool
+ * that reads video says it has not watched it rather than describing it.
+ */
+export const savedVideoBlocks = (saved: readonly SavedAttachment[]): string =>
+  saved.map(({ name, path: at, bytes }) => `\n[Attached: ${name}, a ${sizeLabel(bytes)} video, saved at ${at}. Your file tools show only text and images, so they cannot play it: use a tool that reads video if you have one, and otherwise say you have not watched it rather than guessing at what is in it.]`).join('');

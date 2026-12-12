@@ -186,6 +186,16 @@ only, and `stratus serve` warns with the file's name. A file that is not UTF-8, 
 Slack's sign-in page because the scope is missing, is treated as unreadable
 and the warning names the scope. Text files share the message's 30-second
 download deadline with its images.
+**Videos are saved, not read.** A file Slack labels `video/*`, or an
+unlabelled one named `.mp4`, `.m4v`, `.mov`, `.webm` or `.mkv`, is
+downloaded after the text files, within the same deadline, and saved to the
+same `attachments/slack/` directory under the same ledger label and bounds,
+up to 100 MB a video. Its first bytes must be MP4, QuickTime, WebM or
+Matroska, or it is unreadable. The message says `[Attached: glitch.mp4, a
+4.2 MB video, saved at <path>. Your file tools show only text and images, …]`,
+and `fs.read` of the file answers `binary` with `video: { format, shown:
+false }`, so an agent without a tool that reads video says it has not
+watched it. Without `attachmentStore`, a video is a name, not downloaded.
 **Every other attachment is unreadable** — a PDF, a Word file, an image that
 was too large, a text file over the caps — so the message reaches the agent
 naming those files, each with why it was not read (not a kind of file read

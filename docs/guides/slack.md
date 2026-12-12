@@ -509,13 +509,16 @@ file and 200 KB a message. A larger text file, up to 10 MB, is saved under
 the agent's workspace in `attachments/slack/`, and the agent is told the
 path so it can read it with its file tools. A file of a kind Slack doesn't
 know, such as a `.pen` design, is downloaded and read the same way when its
-contents turn out to be text. The saved file keeps the
+contents turn out to be text. A video, such as a screen recording, is
+saved there too, up to 100 MB, and the agent is told its path. Its file
+tools can't play a video, so the note says to use a tool that reads video
+if it has one, and otherwise to say it hasn't watched it. The saved file keeps the
 sender's trust label, so reading it back counts as reading what that person
 sent. An agent keeps up to 256 MB, and 1,000 files, of saved attachments; past that, a new one
 reaches the agent by name only and the daemon log says which directory to
 clear. Nothing is deleted for you. Anything else — a PDF, a Word file, an image over 5 MB or 8000 pixels
 a side that Slack made no preview of, one that would take a single message's images past 20 MB together,
-or a text file over 10 MB — reaches the
+a text file over 10 MB, or a video over 100 MB — reaches the
 agent by name, with the reason it was not read: not a kind of file read
 here, too large, not downloaded (in time, or at all), or not readable as
 text or an image. It answers honestly from that note rather than as if it
