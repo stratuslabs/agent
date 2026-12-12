@@ -444,6 +444,18 @@ test('PATH never includes a directory the agent can write to', async () => {
   assert.equal(String((await runCommand(emptied, 'echo "$PATH"')).stdout).trim(), '/usr/bin:/bin');
 });
 
+test('PATH keeps out a workspace directory whose name only begins with two dots', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-shell-dots-'));
+  const workspaces: AgentWorkspaces = {
+    forAgent: (agentId) => path.join(home, 'agents', agentId, 'workspace'),
+    prepare: (agentId) => path.join(home, 'agents', agentId, 'workspace'),
+    all: async () => [],
+  };
+  const dotted = path.join(home, 'agents', 'ava', 'workspace', '..bin');
+  const tools = await registryFor({ passEnv: [], env: { PATH: `${dotted}:/usr/bin:/bin` } }, {}, workspaces);
+  assert.equal(String((await runCommand(tools, 'echo "$PATH"')).stdout).trim(), '/usr/bin:/bin');
+});
+
 test('PATH keeps out the workspace when either side is reached through a symlink', async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'stratus-shell-alias-')));
   const real = path.join(root, 'real');
