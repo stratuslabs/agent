@@ -31,7 +31,10 @@ export interface StatusTarget {
 
 export interface TaskStatusDeps {
   warn: (line: string) => void;
-  /** Whether a turn on this conversation is running in a renderer, which owns the status until it has posted. */
+  /**
+   * Whether a turn on this conversation is running in a renderer and shows
+   * a status of its own, which it owns until it has posted.
+   */
   turnShowing: (sessionId: string) => boolean;
   /** Where the renderer at the head of this conversation shows its status, when one is there. */
   headTarget: (sessionId: string) => StatusTarget | undefined;
@@ -67,7 +70,7 @@ export interface TaskStatus {
   activity(event: TaskActivity): void;
   /** One of its tasks ended, however it did. */
   ended(sessionId: string, taskId: string): void;
-  /** A turn on the conversation began in a renderer, which shows its own status at `target`. */
+  /** A turn on the conversation began in a renderer, whose status (once it shows one) is at `target`. */
   turnBegan(sessionId: string, target: StatusTarget | undefined): void;
   /** That turn has posted everything it will: the conversation's status is free again. */
   turnPosted(sessionId: string, target: StatusTarget | undefined): void;
@@ -250,6 +253,17 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
     turnBegan(sessionId, target) {
       const entry = entries.get(sessionId);
       if (!entry) {
+        return;
+      }
+      if (!deps.turnShowing(sessionId)) {
+        // A turn with no status of its own yet (a judged one, until its
+        // first tool call): the words stay up, under the turn's key, and
+        // stay this one's to take down, since the turn may end without
+        // ever putting up its own. Once it does, the timer steps aside.
+        if (target) {
+          entry.target = target;
+        }
+        show(entry);
         return;
       }
       // The turn shows its own status from now on. Under the same key it

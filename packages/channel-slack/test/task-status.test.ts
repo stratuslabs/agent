@@ -273,3 +273,34 @@ test('a turn having posted sets the words again even when they have not changed,
   await status.stop();
   assert.deepEqual(sent.map((entry) => entry.status), ['is searching the web…', 'is searching the web…', '']);
 });
+
+test('a turn that shows no status of its own yet leaves the task\'s words up, still this holder\'s to take down', async () => {
+  const { web, sent } = fakeWeb();
+  // A judged turn: it puts up no status until its first tool call, so
+  // nothing of its own is showing when it begins.
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => false, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  status.activity(activity('s1', 't1', 'searching the web'));
+  status.turnBegan('s1', target(web));
+  status.ended('s1', 't1');
+  await settle();
+  // The turn may yet end without a word, and nothing else would clear it.
+  assert.deepEqual(sent.map((entry) => entry.status), ['is searching the web…', '']);
+  await status.stop();
+});
+
+test('in a DM, a turn that shows nothing yet moves the task\'s words to the newest message', async () => {
+  const { web, sent } = fakeWeb();
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => false, headTarget: () => target(web, '300.1', 'D1') });
+  status.started('s1', 't1');
+  status.activity(activity('s1', 't1', 'searching the web'));
+  status.turnBegan('s1', target(web, '301.1', 'D1'));
+  status.ended('s1', 't1');
+  await status.stop();
+  assert.deepEqual(sent.map((entry) => [entry.status, entry.thread_ts]), [
+    ['is searching the web…', '300.1'],
+    ['', '300.1'],
+    ['is searching the web…', '301.1'],
+    ['', '301.1'],
+  ]);
+});
