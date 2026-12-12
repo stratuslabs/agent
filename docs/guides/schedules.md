@@ -76,6 +76,13 @@ destination, because that is what is being approved. See
 
 ## The rest of the shape, briefly
 
+- **Cron reads the daemon's local clock**, daylight saving included, the
+  way cron itself does. When clocks fall back and repeat an hour, a cron
+  whose minute or hour field starts with `*` (`0 * * * *`, `*/30 1 * * *`)
+  fires in both passes, so an hourly schedule never goes two hours without
+  a run; a fixed-time cron (`30 1 * * *`) fires once, in the first pass.
+  When clocks spring forward, a time that doesn't exist that night runs at
+  the next real one (`30 2 * * *` at 03:30).
 - **Each firing is its own session** (`schedule:<id>:<slot>`), dispatched
   through the same path a channel message takes, marked `scheduled: true`
   in metadata. Continuity across firings is what
@@ -195,8 +202,10 @@ already approved, and a headless agent needs it while nobody is there.
 - **Slower only.** An interval schedule takes a longer `every`. A cron
   schedule takes a `cron` whose every firing is one the current cron has:
   same or fewer minutes and hours, and days inside its days (with both day
-  fields set, a day matches on either, as in cron itself). The same times
-  spelled another way, a cron that never fires, a switch between interval
+  fields set, a day matches on either, as in cron itself), and no leading
+  `*` in its minute or hour field when the current one has none, since it
+  would fire in both passes of a repeated hour. The same times spelled
+  another way, a cron that never fires, a switch between interval
   and cron, a one-shot and an event trigger are refused, and so is another
   agent's schedule. To run more often or change anything else, set a new
   schedule (approval) and cancel the old one.
