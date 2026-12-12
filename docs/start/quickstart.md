@@ -154,8 +154,8 @@ to the provider for a final answer:
 
 - A persistent conversation: `stratus chat` — the session carries across
   turns and remembered facts accumulate ([Memory](../concepts/memory.md)).
-- Run as a named identity: `stratus run --soul ./examples/souls/blair.md "hi"`
-  ([Agents](../concepts/agents.md)).
+- Run as another named identity: `stratus agent new --name Blair --format soul > blair.md`,
+  then `stratus run --soul ./blair.md "hi"` ([Agents](../concepts/agents.md)).
 - The whole roster, always on: [`stratus serve`](../guides/always-on.md) and
   [Slack](../guides/slack.md).
 - Real capability — files, shell, web, browser: [Tools](../guides/tools.md).

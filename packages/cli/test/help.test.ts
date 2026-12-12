@@ -1,7 +1,7 @@
 import './home-guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,8 +28,8 @@ const createStreams = () => {
   };
 };
 
-const run = async (argv: string[]) => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-help-'));
+const run = async (argv: string[], home?: string) => {
+  home ??= await mkdtemp(path.join(os.tmpdir(), 'stratus-help-'));
   const { streams, output } = createStreams();
   const exitCode = await runCli({ argv, streams, env: { homeDir: home, cwd: home, processEnv: {} } });
   return { exitCode, stdout: output.stdout, stderr: output.stderr };
@@ -54,6 +54,37 @@ test('stratus --help, -h, help and no command still print the whole help', async
     assert.equal(result.stdout, `${HELP_TEXT}\n`, argv.join(' '));
     assert.equal(result.stderr, '');
   }
+});
+
+// The CLI comes from npm, and its package ships only dist, so an example
+// that reads a file from the repository (./examples/...) fails for anyone
+// who installed it rather than cloned it.
+test('the help names no file from the repository, which an npm install does not have', () => {
+  assert.deepEqual(HELP_TEXT.split('\n').filter((line) => /examples\//.test(line)), []);
+});
+
+test('the help\'s soul examples run in order on a fresh home: agent new writes the file they read', async () => {
+  const lines = HELP_TEXT.split('\n');
+  const writes = lines.findIndex((line) => /^ {2}stratus agent new .+ > \S+$/.test(line));
+  assert.ok(writes >= 0, 'an example that writes a soul file');
+  const [, args, file] = /^ {2}stratus agent new (.+) > (\S+)$/.exec(lines[writes]!)!;
+  const reads = lines.flatMap((line, index) => {
+    const match = /^ {2}stratus (?:run|chat) --soul (\S+)/.exec(line);
+    return match ? [{ index, file: match[1]! }] : [];
+  });
+  assert.ok(reads.length > 0, 'examples that run as a soul file');
+  for (const read of reads) {
+    assert.equal(path.normalize(read.file), path.normalize(file!), lines[read.index]);
+    assert.ok(read.index > writes, `${lines[read.index]} comes after the example that writes its file`);
+  }
+
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-help-'));
+  const created = await run(['agent', 'new', ...args!.split(' ')], home);
+  assert.equal(created.exitCode, 0, created.stderr);
+  await writeFile(path.join(home, file!), created.stdout);
+  const ran = await run(['run', '--soul', reads[0]!.file, '--provider', 'demo', 'Say hello'], home);
+  assert.equal(ran.exitCode, 0, ran.stderr);
+  assert.match(ran.stdout, /Demo provider ready\. Prompt received: Say hello/);
 });
 
 test('stratus doctor --help, -h and stratus help doctor print only the doctor part', async () => {
