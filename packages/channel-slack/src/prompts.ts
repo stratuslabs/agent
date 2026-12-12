@@ -248,6 +248,23 @@ export const credentialShellLine = (agentName: string, env: string): string =>
  * value is the promise the form keeps: straight to the credential store,
  * never into the thread, and never over a key already there.
  */
+/**
+ * Where a form shown away from its conversation was asked from, so an
+ * approver can tell a pager call from a stranger's thread on another
+ * channel. The kind is the gateway's, but it comes from session metadata,
+ * so it is escaped and kept short.
+ */
+const credentialAskedFromLine = (askedFrom: string): string => {
+  if (askedFrom === 'schedule') {
+    return 'Asked from a scheduled turn, not here.';
+  }
+  if (askedFrom === 'api') {
+    return 'Asked from a turn with no chat conversation (the control API), not here.';
+  }
+  const kind = askedFrom.length > 40 ? `${askedFrom.slice(0, 40)}…` : askedFrom;
+  return `Asked from a ${escapeSlackText(kind)} conversation, not here.`;
+};
+
 export const credentialRequestBlocks = (
   agentName: string,
   name: string,
@@ -256,6 +273,7 @@ export const credentialRequestBlocks = (
   requestId: string,
   replace = false,
   env?: string,
+  askedFrom?: string,
 ): SlackBlock[] => {
   const shortReason = reason !== undefined && reason.length > CREDENTIAL_REASON_LIMIT
     ? `${reason.slice(0, CREDENTIAL_REASON_LIMIT)}…`
@@ -275,6 +293,9 @@ export const credentialRequestBlocks = (
       : []),
     ...(env !== undefined
       ? [{ type: 'section', text: { type: 'mrkdwn', text: `*${credentialShellLine(escapeSlackText(agentName), escapeSlackText(env))}*` } }]
+      : []),
+    ...(askedFrom !== undefined
+      ? [{ type: 'context', elements: [{ type: 'mrkdwn', text: credentialAskedFromLine(askedFrom) }] }]
       : []),
     {
       type: 'context',

@@ -10,10 +10,12 @@
 import { randomUUID } from 'node:crypto';
 import {
   type AgentRegistry,
+  type ApprovalScheduleDestination,
   type CredentialDelivery,
   type CredentialScope,
   type EventBus,
   matchesToolAllowlist,
+  type Session,
   type ToolRegistry,
   type UnlistedTools,
 } from '@stratusagent/core';
@@ -21,6 +23,7 @@ import {
   createCredentialRequestTool,
   CREDENTIAL_REQUEST_TOOL_NAME,
   credentialVariableProblem,
+  SCHEDULED_TURN_METADATA_KEY,
 } from '@stratusagent/agents';
 import type { AgentSource } from './agent-source.ts';
 import type { GatewayChannelAdapter, ProvideCredentialInput, ProvideCredentialResult } from './types.ts';
@@ -76,6 +79,12 @@ export interface CredentialRequestsDeps {
   unlistedTools: () => UnlistedTools;
   tools: ToolRegistry;
   /**
+   * The asking turn's schedule destination when it is a live firing of a
+   * schedule approved with one, from the scheduler's own records: the same
+   * place that turn's approval requests name.
+   */
+  scheduleDestinationFor: (session: Session) => ApprovalScheduleDestination | undefined;
+  /**
    * Run `text` as a turn in `sessionId`, on its chain behind any turn
    * running there, answered from the transcript when `idempotencyKey` is
    * already in it: the path a background task's outcome takes back to the
@@ -94,6 +103,7 @@ export const createCredentialRequests = ({
   sources,
   unlistedTools,
   tools,
+  scheduleDestinationFor,
   dispatchNotice,
 }: CredentialRequestsDeps) => {
   /**
@@ -116,6 +126,8 @@ export const createCredentialRequests = ({
     env?: string;
     /** How it was put to someone, for the audit line. */
     via?: CredentialDelivery;
+    /** The channel that showed the form, when it was not the asking conversation's own. */
+    askedIn?: string;
   }>();
 
   tools.register(createCredentialRequestTool(async (request, session) => {
@@ -202,7 +214,7 @@ export const createCredentialRequests = ({
       ...(request.replace === true ? { replace: true } : {}),
       ...(request.env !== undefined ? { env: request.env } : {}),
     };
-    const announce = async (requestId: string, via: CredentialDelivery): Promise<void> => {
+    const announce = async (requestId: string, via: CredentialDelivery, askedIn?: string): Promise<void> => {
       await bus.emit({
         type: 'credential.requested',
         sessionId: session.id,
@@ -212,6 +224,7 @@ export const createCredentialRequests = ({
         scope: request.scope,
         ...(request.reason !== undefined ? { reason: request.reason } : {}),
         via,
+        ...(askedIn !== undefined ? { askedIn } : {}),
         ...(request.replace === true ? { replace: true } : {}),
         ...(request.env !== undefined ? { env: request.env } : {}),
         ...(session.metadata ? { metadata: session.metadata } : {}),
@@ -238,17 +251,69 @@ export const createCredentialRequests = ({
       // HTTP turn, or a channel with no form, would record a request nobody
       // sees while the agent tells its user the operator was asked.
       const kind = session.metadata?.channel;
+      const canShow = (candidate: GatewayChannelAdapter): boolean => candidate.requestCredential !== undefined
+        && (request.replace !== true || candidate.credentialReplaceForms === true)
+        // A form that can't say the key will be shell-readable must not
+        // be the approval for it: a link says it instead.
+        && (request.env === undefined || candidate.credentialEnvForms === true);
       const { adapter } = typeof kind === 'string'
-        ? channelCarrying(kind, agentId, (candidate) => candidate.requestCredential !== undefined
-          && (request.replace !== true || candidate.credentialReplaceForms === true)
-          // A form that can't say the key will be shell-readable must not
-          // be the approval for it: a link says it instead.
-          && (request.env === undefined || candidate.credentialEnvForms === true))
+        ? channelCarrying(kind, agentId, canShow)
         : { adapter: undefined };
       if (!adapter?.requestCredential || !session.metadata) {
         formUnavailable = typeof kind === 'string'
           ? `This conversation's channel (${kind}) cannot show your operator a ${request.replace === true ? 'replacement' : 'credential'} form here${request.env !== undefined ? ' that says which variable your shell will read it from' : ''}.`
           : 'This conversation is not in a channel that can show your operator a form.';
+        // Nowhere in this conversation can show it, so before a link (and
+        // instead of refusing a replace) try a channel that shows forms
+        // for other conversations, in a place its operator named. Only
+        // when the conversation cannot show one at all: a channel that
+        // can, and refused (a DM with someone who may not answer), has
+        // said no, and the agent should tell the person why.
+        const askedFrom = typeof kind === 'string'
+          ? kind
+          : session.metadata?.[SCHEDULED_TURN_METADATA_KEY] === true ? 'schedule' : 'api';
+        const scheduleDestination = scheduleDestinationFor(session);
+        const elsewhereKinds = [...new Set(startedChannels
+          .filter((candidate) => candidate.credentialFormsElsewhere === true)
+          .map((candidate) => candidate.name))];
+        for (const elsewhereKind of elsewhereKinds) {
+          const { adapter: other } = channelCarrying(
+            elsewhereKind,
+            agentId,
+            (candidate) => candidate.credentialFormsElsewhere === true && canShow(candidate),
+          );
+          if (!other?.requestCredential) {
+            continue;
+          }
+          const requestId = randomUUID();
+          credentialRequests.set(requestId, { ...record, via: 'form', askedIn: elsewhereKind });
+          try {
+            const placed = await other.requestCredential({
+              sessionId: session.id,
+              agentId,
+              requestId,
+              name: request.name,
+              scope: request.scope,
+              ...(request.reason !== undefined ? { reason: request.reason } : {}),
+              ...(request.replace === true ? { replace: true } : {}),
+              ...(request.env !== undefined ? { env: request.env } : {}),
+              // Never the conversation's metadata: where this form goes is
+              // the adapter's config, and metadata is what an HTTP caller
+              // writes.
+              metadata: {},
+              askedFrom,
+              ...(scheduleDestination !== undefined ? { scheduleDestination } : {}),
+            });
+            await announce(requestId, 'form', elsewhereKind);
+            const where = typeof placed?.where === 'string' && placed.where.trim() !== ''
+              ? placed.where.trim().slice(0, 120)
+              : undefined;
+            return { requestId, via: 'form', askedIn: elsewhereKind, ...(where !== undefined ? { where } : {}) };
+          } catch (error) {
+            credentialRequests.delete(requestId);
+            formUnavailable = `${formUnavailable} The form could not be shown in ${elsewhereKind} either: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        }
       } else {
         const requestId = randomUUID();
         credentialRequests.set(requestId, { ...record, via: 'form' });
@@ -394,6 +459,7 @@ export const createCredentialRequests = ({
         ...(request.scope === 'agent' ? { agentId: request.agentId } : {}),
         ...(actor !== undefined ? { actor } : {}),
         via: request.via ?? 'form',
+        ...(request.askedIn !== undefined ? { askedIn: request.askedIn } : {}),
         requestedBy: request.agentId,
         ...(request.env !== undefined ? { env: request.env, bindingFor: request.agentId } : {}),
       });

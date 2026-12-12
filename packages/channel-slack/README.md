@@ -406,7 +406,15 @@ thread), never from session metadata, which a control API caller can write. The 
 drops the request and tells the agent why. The request is
 posted in the conversation the agent asked in (never an `approvalChannel`:
 the person who can answer is the one the agent is talking to) with an **Add
-credential** button. A click by an approver opens a modal (`views.open`);
+credential** button. The exception is a request from a conversation that
+can't show a form at all, which the gateway hands over with `askedFrom` (the
+adapter sets `credentialFormsElsewhere`): a pager call, a scheduled or HTTP
+turn, another channel's thread. That one is posted in the agent's
+`approvalChannel`, else the firing's Slack schedule destination, else the
+agent's first `homeChannels` entry, with a line saying where it was asked
+from, and is refused when none is set. Session metadata never decides where,
+the approver checks are the same, and the adapter resolves with where it
+went (`#ops in Slack`) for the agent to pass on. A click by an approver opens a modal (`views.open`);
 anyone else is told, privately, that they are not an approver. The modal
 carries only the request id in `private_metadata`, so where the key goes and
 for whom is the gateway's record of the request, never something a

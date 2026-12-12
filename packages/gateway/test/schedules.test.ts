@@ -1286,6 +1286,67 @@ test('a firing\'s gated call is announced with its schedule\'s destination, and 
   assert.equal(ordinary[0]?.scheduleDestination, undefined);
 });
 
+test('a firing that asks for a credential gets the form at its schedule\'s destination, and an ordinary turn does not', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', SCHEDULER_SOUL.replace("  - message.send\n", "  - message.send\n  - credential.request\n"));
+  const ROOT = '1791400000.000100';
+
+  // Every other model call asks for a key; the ones between answer in words.
+  let calls = 0;
+  const fetchFake = (async () => {
+    calls += 1;
+    return calls % 2 === 1
+      ? openAiToolCall('credential_request', { name: 'github.token', reason: 'To open pull requests.' }, `call-${calls}`)
+      : openAiText('asked');
+  }) as typeof fetch;
+  // A Slack adapter that also shows forms for conversations not its own.
+  const slack = fakeSlackChannel(['CENG00001']);
+  const delivered: Array<{ sessionId: string; askedFrom?: string; scheduleDestination?: unknown }> = [];
+  slack.credentialFormsElsewhere = true;
+  slack.requestCredential = async (request) => {
+    delivered.push({
+      sessionId: request.sessionId,
+      ...(request.askedFrom !== undefined ? { askedFrom: request.askedFrom } : {}),
+      ...(request.scheduleDestination !== undefined ? { scheduleDestination: request.scheduleDestination } : {}),
+    });
+    return { where: '#eng in Slack' };
+  };
+  const firingDone = deferred<string>();
+  const gateway = createGateway({
+    env: { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchFake },
+    idleTimeoutMs: 0,
+    schedules: { tickMs: 25 },
+    channels: [slack],
+  });
+  gateway.bus.subscribe((event: StratusEvent) => {
+    if (event.type === 'session.completed' && event.sessionId.startsWith('schedule:')) {
+      firingDone.resolve(event.sessionId);
+    }
+  });
+  await gateway.start();
+  const store = new SqliteScheduleStore(fleetDbPath({ homeDir: home }));
+  store.insert(record({
+    id: 'sched-1',
+    cadence: { kind: 'every', intervalMs: 600_000 },
+    destination: { channel: 'slack', to: 'CENG00001', thread: ROOT },
+    nextFireAt: new Date(Date.now() - 5).toISOString(),
+  }));
+  store.close();
+  const firingSessionId = await firingDone.promise;
+  try {
+    await gateway.dispatch({ sessionId: 'api-turn-1', agentId: 'ava', userMessage: 'ask for the key' });
+  } finally {
+    await gateway.stop();
+  }
+
+  assert.deepEqual(delivered[0], {
+    sessionId: firingSessionId,
+    askedFrom: 'schedule',
+    scheduleDestination: { channel: 'slack', to: 'CENG00001', thread: ROOT },
+  });
+  assert.deepEqual(delivered.find((entry) => entry.sessionId === 'api-turn-1'), { sessionId: 'api-turn-1', askedFrom: 'api' });
+});
+
 test('a row written before report threads existed still fires top-level and keeps its grant', async () => {
   const home = await newHome();
   const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));

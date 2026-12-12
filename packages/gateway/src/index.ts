@@ -1581,6 +1581,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
     sources,
     unlistedTools,
     tools,
+    scheduleDestinationFor: (session) => scheduler.approvalDestinationFor(session),
     // The notice path background tasks take below, with the runtime's own
     // label: the text is the gateway's sentence naming the key. Late-bound.
     dispatchNotice: (notice) => {

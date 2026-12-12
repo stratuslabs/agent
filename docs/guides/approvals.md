@@ -378,6 +378,13 @@ own approver in the shared `C07OPS` fallback channel. An explicit
 agent's gated calls are then denied outright — while omitting the key
 inherits.
 
+The same channel is where a `credential.request` form goes when the
+conversation that asked can't show one, such as a pager call or a scheduled
+turn. Without a `slackChannel`, that form goes to a scheduled firing's Slack
+destination, else the agent's first Slack home channel, and only then
+becomes a one-time link. See
+[Adding a credential from Slack](./slack.md#adding-a-credential-from-slack).
+
 **Only a config you chose is allowed to set this block** — `--config`,
 `STRATUS_CONFIG`, or the global `~/.stratus/config.json`. An
 auto-discovered project-local `stratus.config.json` outranks the global one

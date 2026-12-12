@@ -4,19 +4,21 @@ export const CREDENTIAL_REQUEST_TOOL_NAME = 'credential.request';
 
 /**
  * Asks a human for a credential. The gateway implements it: it checks the
- * request, puts it to someone (a form in this conversation, or a one-time
- * link for the agent to pass on), and answers with how. It throws, with a
+ * request, puts it to someone (a form in this conversation, a form where
+ * the operator is asked when this conversation cannot show one, or a
+ * one-time link for the agent to pass on), and answers with how. It throws, with a
  * sentence the agent can repeat, when the request cannot be put to anyone.
  *
- * `via` absent means a form where the conversation can show one and a link
- * where it cannot. `formUnavailable` says why a link came back when no link
+ * `via` absent means a form where the conversation can show one, else a
+ * form elsewhere (`askedIn` names the channel, `where` the place in it),
+ * else a link. `formUnavailable` says why a link came back when no link
  * was asked for.
  */
 export type CredentialRequester = (
   request: { name: string; scope: CredentialScope; reason?: string; via?: CredentialDelivery; replace?: boolean; env?: string },
   session: Session,
 ) => Promise<
-  | { requestId: string; via: 'form' }
+  | { requestId: string; via: 'form'; askedIn?: string; where?: string }
   | { requestId: string; via: 'link'; url: string; expiresAt: string; localOnly?: boolean; formUnavailable?: string }
 >;
 
@@ -42,8 +44,8 @@ export type CredentialRequester = (
 export const createCredentialRequestTool = (requestCredential: CredentialRequester): Tool => ({
   name: CREDENTIAL_REQUEST_TOOL_NAME,
   activity: 'asking for a key',
-  description: 'Ask your operator for a named credential you do not hold (for example github.token). They are shown a form to add it, in this conversation where it can show one, or behind a one-time link you are given to pass on; you never see the value, and once they add it the tools that need it can use it from your next reply. Scope "agent" (the default) keeps it yours alone; "shared" stores it once for the fleet, but it is granted only to you: another agent can use it only once its own soul lists the name. '
-    + 'To rotate a key you already hold (expiring, revoked), set replace: true: an approver gets a form in this conversation to enter the new value, which swaps the stored one in place. A replace is never a link, and a shared key needs scope "shared" to say so, since it changes the key for every agent that uses it. '
+  description: 'Ask your operator for a named credential you do not hold (for example github.token). They are shown a form to add it, in this conversation where it can show one, else where your operator gets approval requests, or behind a one-time link you are given to pass on; you never see the value, and once they add it the tools that need it can use it from your next reply. Scope "agent" (the default) keeps it yours alone; "shared" stores it once for the fleet, but it is granted only to you: another agent can use it only once its own soul lists the name. '
+    + 'To rotate a key you already hold (expiring, revoked), set replace: true: an approver gets a form (here, or where approval requests go) to enter the new value, which swaps the stored one in place. A replace is never a link, and a shared key needs scope "shared" to say so, since it changes the key for every agent that uses it. '
     + 'For a key a command or script you run with shell.run reads from an environment variable, set env to that variable (GH_TOKEN, TWILIO_AUTH_TOKEN): the form tells the person your shell will be able to read it, and once they add it your commands have it from your next reply, with no config change or restart.',
   risk: 'safe',
   riskAfterExternalContent: 'gated',
@@ -64,7 +66,7 @@ export const createCredentialRequestTool = (requestCredential: CredentialRequest
       via: {
         type: 'string',
         enum: ['form', 'link'],
-        description: 'How to ask. Omit it for a form here when this conversation can show one, and a link otherwise; "link" when the person would rather not enter the key in this conversation\'s app.',
+        description: 'How to ask. Omit it for a form, here when this conversation can show one or else where approval requests go, and a link otherwise; "link" when the person would rather not enter the key in this conversation\'s app.',
       },
     },
     required: ['name'],
@@ -108,6 +110,22 @@ export const createCredentialRequestTool = (requestCredential: CredentialRequest
       + (env !== undefined ? ` Your shell commands will read it as $${env} from then on.` : '')
       + ' Once it is in, you are told so here in a new turn, so nobody has to tell you.';
     if (asked.via === 'form') {
+      if (asked.askedIn !== undefined) {
+        // The form is not here, so the person may not see it unless the
+        // agent says where it went.
+        return {
+          requested: true,
+          requestId: asked.requestId,
+          name,
+          scope,
+          via: 'form',
+          askedIn: asked.askedIn,
+          ...(asked.where !== undefined ? { where: asked.where } : {}),
+          ...(replace ? { replace } : {}),
+          ...(env !== undefined ? { env } : {}),
+          note: `Your operator was asked in ${asked.where ?? asked.askedIn}, since this conversation can't show a form. Tell the person to look there. ${after}`,
+        };
+      }
       return { requested: true, requestId: asked.requestId, name, scope, via: 'form', ...(replace ? { replace } : {}), ...(env !== undefined ? { env } : {}), note: `Your operator was asked in this conversation. ${after}` };
     }
     return {

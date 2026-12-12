@@ -111,7 +111,11 @@ Found a way around one of these? Report it privately, as
   add-only rule and grants only the requesting agent, so its worst case is
   a key someone else chose under that one name, not a replaced one. The
   page loads nothing from elsewhere and sends no referrer, so the token in
-  its address goes nowhere it was not sent.
+  its address goes nowhere it was not sent. Before a link, a conversation
+  that can't show a form (a pager call, a scheduled turn) gets one in Slack,
+  only where the operator's config names (the approval channel, a firing's
+  destination, the agent's home channel), never where session metadata
+  points, and only an approver can answer it.
   ([Remote access](../guides/remote-access.md#adding-a-credential-from-a-link))
 
 ## What a cloned repo cannot decide

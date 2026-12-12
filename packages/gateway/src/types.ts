@@ -13,6 +13,8 @@ import type {
   ApprovalOutcome,
   ApprovalPolicy,
   ApprovalScheduleDestination,
+  ChannelCredentialFormPlace,
+  ChannelCredentialRequest,
   ChannelOutboundHint,
   CredentialScope,
   EventBus,
@@ -174,21 +176,13 @@ export interface GatewayChannelAdapter {
    * MUST reject when the form reached nobody who can answer it, with a
    * sentence for the agent.
    */
-  requestCredential?(request: {
-    sessionId: string;
-    agentId: string;
-    requestId: string;
-    name: string;
-    scope: CredentialScope;
-    reason?: string;
-    replace?: boolean;
-    env?: string;
-    metadata: JsonObject;
-  }): Promise<void>;
+  requestCredential?(request: ChannelCredentialRequest): Promise<void | ChannelCredentialFormPlace>;
   /** See `ChannelAdapter.credentialReplaceForms`. */
   credentialReplaceForms?: boolean;
   /** See `ChannelAdapter.credentialEnvForms`. */
   credentialEnvForms?: boolean;
+  /** See `ChannelAdapter.credentialFormsElsewhere`. */
+  credentialFormsElsewhere?: boolean;
   /** See `ChannelAdapter.replyFormat`. */
   replyFormat?: string;
   /** See `ChannelAdapter.outboundHint`. */

@@ -9,7 +9,7 @@
  * `getGateway()`. Nothing here is public.
  */
 
-import type { ChannelCredentialRequest, GatewayLike, StratusEvent } from '@stratusagent/core';
+import type { ChannelCredentialFormPlace, ChannelCredentialRequest, GatewayLike, StratusEvent } from '@stratusagent/core';
 import type { ReplyRenderer } from './reply.ts';
 import type { AgentConnection } from './connection.ts';
 import { mayDecide, type PendingApprovalPost, type PendingCredentialPost } from './pending-posts.ts';
@@ -97,25 +97,30 @@ export const createInteractions = ({
 }: InteractionsDeps) => {
   /**
    * Whether an approver can see a conversation: any public channel, or a
-   * private one with an approver among its members. Rejects, with the
-   * reason, when Slack will not say, so the caller refuses rather than
-   * guesses.
+   * private one with an approver among its members, with the channel's
+   * name when Slack gave one. Rejects, with the reason, when Slack will not
+   * say, so the caller refuses rather than guesses.
    */
-  const approverCanSee = async (connection: AgentConnection, channel: string, approvers: Set<string>): Promise<boolean> => {
+  const approverCanSee = async (
+    connection: AgentConnection,
+    channel: string,
+    approvers: Set<string>,
+  ): Promise<{ canSee: boolean; name?: string }> => {
     try {
       const info = (await connection.web.conversations.info({ channel })).channel;
+      const named = typeof info?.name === 'string' && info.name.length > 0 ? { name: info.name } : {};
       if (info?.is_private !== true && info?.is_mpim !== true) {
-        return true;
+        return { canSee: true, ...named };
       }
       let cursor: string | undefined;
       do {
         const page = await connection.web.conversations.members({ channel, limit: 200, ...(cursor ? { cursor } : {}) });
         if ((page.members ?? []).some((member) => approvers.has(member))) {
-          return true;
+          return { canSee: true, ...named };
         }
         cursor = page.response_metadata?.next_cursor || undefined;
       } while (cursor !== undefined);
-      return false;
+      return { canSee: false };
     } catch (error) {
       throw new Error(
         `Slack would not say who can see this conversation (${error instanceof Error ? error.message : String(error)}), so the form was not posted. `
@@ -131,7 +136,7 @@ export const createInteractions = ({
    * place of "your operator was asked": a request nobody can answer would
    * otherwise sit pending while the agent says it is waiting on someone.
    */
-  const requestCredential = async (request: ChannelCredentialRequest): Promise<void> => {
+  const requestCredential = async (request: ChannelCredentialRequest): Promise<void | ChannelCredentialFormPlace> => {
     const gateway = getGateway();
     const connection = connectionFor(request.agentId);
     if (!gateway || !connection) {
@@ -139,25 +144,55 @@ export const createInteractions = ({
         ? `${request.agentId}'s Slack app is not connected right now.`
         : `${request.agentId} has no Slack app.`);
     }
-    // Only in the conversation the agent asked in, and only for a turn this
-    // adapter dispatched from a Slack message: where to post comes from
-    // that turn's renderer, never from the session's metadata, which an
-    // HTTP caller can write (`channel: slack`, any `slackChannel`) to put a
-    // request nobody made in that conversation in front of its approvers.
-    // Unlike an approval there is no fallback channel: the person who can
-    // answer is the one the agent is talking to.
-    const active = gateway.activeTurnId?.(request.sessionId);
-    const turn = active === undefined
-      ? undefined
-      : (renderers.get(request.sessionId) ?? []).find((renderer) => renderer.turnId === active);
-    if (!turn) {
-      throw new Error('This turn did not come from a Slack message, so there is nobody in Slack to show the form to.');
+    const agentName = gateway.agents().find((agent) => agent.id === request.agentId)?.name ?? request.agentId;
+    let channel: string;
+    let thread: string | undefined;
+    let dmWith: string | undefined;
+    if (request.askedFrom !== undefined) {
+      // From a conversation that cannot show a form (a pager call, a
+      // scheduled turn): only where this agent's config names, the way an
+      // approval from that turn is asked. The approval channel, else the
+      // firing's own Slack destination, else the agent's home channel.
+      // Never from `metadata`, which an HTTP caller can write.
+      const scheduled = request.scheduleDestination?.channel.trim().toLowerCase() === 'slack'
+        ? request.scheduleDestination
+        : undefined;
+      const home = (connection.config.homeChannels ?? []).find((id) => id.length > 0);
+      if (connection.config.approvalChannel) {
+        channel = connection.config.approvalChannel;
+      } else if (scheduled !== undefined) {
+        channel = scheduled.to;
+        thread = scheduled.thread;
+      } else if (home !== undefined) {
+        channel = home;
+      } else {
+        throw new Error(
+          `No Slack approval channel (approvals.slackChannel) or home channel (homeChannels) is set for ${agentName}, `
+          + 'so there is nowhere in Slack to show the form.',
+        );
+      }
+    } else {
+      // Only in the conversation the agent asked in, and only for a turn
+      // this adapter dispatched from a Slack message: where to post comes
+      // from that turn's renderer, never from the session's metadata, which
+      // an HTTP caller can write (`channel: slack`, any `slackChannel`) to
+      // put a request nobody made in that conversation in front of its
+      // approvers. A conversation Slack carries that refuses below does not
+      // move the form elsewhere: the person who can answer is the one the
+      // agent is talking to, and the agent tells them why.
+      const active = gateway.activeTurnId?.(request.sessionId);
+      const turn = active === undefined
+        ? undefined
+        : (renderers.get(request.sessionId) ?? []).find((renderer) => renderer.turnId === active);
+      if (!turn) {
+        throw new Error('This turn did not come from a Slack message, so there is nobody in Slack to show the form to.');
+      }
+      channel = turn.channel;
+      thread = turn.threadTs;
+      dmWith = turn.dmWith;
     }
-    const channel = turn.channel;
-    const thread = turn.threadTs;
     const unseen = `Nobody who can add it can see this conversation`;
     const approvers = new Set((connection.config.approvers ?? []).filter((id) => id.length > 0));
-    const agentName = gateway.agents().find((agent) => agent.id === request.agentId)?.name ?? request.agentId;
     if (approvers.size === 0 || gateway.provideCredential === undefined) {
       throw new Error(
         `Nobody can add it from Slack, because no approver is configured for ${agentName} (approvals.slackApprovers).`,
@@ -167,7 +202,7 @@ export const createInteractions = ({
     // who is not an approver, the form is a button only they can see and
     // only approvers can press, which is a request nobody can answer.
     const elsewhere = 'Ask in a channel an approver is in, or ask one of them directly.';
-    if (turn.dmWith !== undefined && !approvers.has(turn.dmWith)) {
+    if (dmWith !== undefined && !approvers.has(dmWith)) {
       throw new Error(`${unseen}: it is a direct message with someone who is not an approver for ${agentName}. ${elsewhere}`);
     }
     // A private channel or group DM shows the button only to its members,
@@ -175,8 +210,16 @@ export const createInteractions = ({
     // A public channel is open to anyone in the workspace, approvers
     // included, and is not checked. Unknown is refused, not assumed fine:
     // a form posted where nobody can answer it waits forever.
-    if (turn.dmWith === undefined && !(await approverCanSee(connection, channel, approvers))) {
-      throw new Error(`${unseen}: none of ${agentName}'s approvers is a member of this private conversation. ${elsewhere}`);
+    let channelName: string | undefined;
+    if (dmWith === undefined) {
+      const seen = await approverCanSee(connection, channel, approvers);
+      if (!seen.canSee) {
+        throw new Error(request.askedFrom !== undefined
+          ? `Nobody who can add it would see the form: none of ${agentName}'s approvers is a member of the private conversation it would go to (${channel}). `
+            + 'Add an approver there, or set approvals.slackChannel to a channel they are in.'
+          : `${unseen}: none of ${agentName}'s approvers is a member of this private conversation. ${elsewhere}`);
+      }
+      channelName = seen.name;
     }
     let posted: { ts?: string; channel?: string };
     credentialsPosting.add(request.requestId);
@@ -185,7 +228,7 @@ export const createInteractions = ({
         channel,
         text: escapeSlackText(`${agentName} is asking ${request.replace === true ? 'to replace' : 'for'} a credential: ${request.name}, ${credentialWhose(agentName, request.scope)}.`),
         ...(thread ? { thread_ts: thread } : {}),
-        blocks: credentialRequestBlocks(agentName, request.name, request.scope, request.reason, request.requestId, request.replace === true, request.env),
+        blocks: credentialRequestBlocks(agentName, request.name, request.scope, request.reason, request.requestId, request.replace === true, request.env, request.askedFrom),
       });
     } catch (error) {
       credentialsPosting.delete(request.requestId);
@@ -209,6 +252,10 @@ export const createInteractions = ({
       ...(request.env !== undefined ? { env: request.env } : {}),
       approvers,
     });
+    // Said to the agent, so it can tell the person where to look.
+    return request.askedFrom !== undefined
+      ? { where: channelName !== undefined ? `#${channelName} in Slack` : `the Slack conversation ${channel}` }
+      : undefined;
   };
 
   const settleCredentialPost = async (event: Extract<StratusEvent, { type: 'credential.provided' }>): Promise<void> => {

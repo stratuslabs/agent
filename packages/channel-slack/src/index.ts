@@ -2511,6 +2511,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     requestCredential,
     credentialReplaceForms: true,
     credentialEnvForms: true,
+    credentialFormsElsewhere: true,
     replyFormat: SLACK_REPLY_FORMAT,
 
     async start(gateway) {

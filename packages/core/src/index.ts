@@ -795,6 +795,7 @@ export {
   senderTrustFor,
   type AdmitPolicy,
   type ChannelAdapter,
+  type ChannelCredentialFormPlace,
   type ChannelCredentialRequest,
   type ChannelSayRequest,
   type ChannelOutboundHint,
