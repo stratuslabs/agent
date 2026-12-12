@@ -8,6 +8,46 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.6 (2026-12-12)
+
+### New
+
+- **Slack videos reach the agent.** A video someone tags an agent with in
+  Slack (a file Slack labels `video/*`, or an unlabelled `.mp4`, `.m4v`,
+  `.mov`, `.webm` or `.mkv`) is now saved to `attachments/slack/` in the
+  agent's workspace, up to 100 MB per video, inside the same per-agent
+  bound saved text files use (256 MB and 1,000 files by default). The turn
+  says where it was saved and that the agent's file tools can't play it.
+  A video in a message not addressed to the agent is still named only.
+  `fs.read` on a video now says it's a video it can't show.
+- **`stratus credentials --format json`.** `stratus credentials` and
+  `stratus credential list` take `--format text|json`. `json` prints the
+  stored names, per-agent names and shell bindings as one document, never
+  a value. `text` stays the default. Thanks to @jay23606.
+
+### Improved
+
+- **The agent carries on once a credential form is answered.** When an
+  approver adds a key the agent asked for with `credential.request`, the
+  conversation that asked gets a new turn naming the key (never its
+  value), so nobody has to post again before the agent picks up. If the
+  key was stored but couldn't be granted, the agent is told it can't use
+  it yet.
+- **Agents are told their real step limit.** The system prompt's runtime
+  section now states how many steps each message may take (40 by default,
+  8 on a front turn) and whether auto-continue renews them, instead of
+  the model learning its budget only when the wrap-up note arrives. On
+  Codex, which counts hosted tool calls, the line gives the tool-call
+  budget.
+
+### Fixed
+
+- **Slack: a finished task's words no longer linger in the status.** When
+  an agent that judges whether to reply stayed silent, and its background
+  task ended before that turn's first tool call, the task's words stayed
+  in the thread's status until Slack's two-minute timeout. They now come
+  down when the task ends.
+
 ## 0.15.5 (2026-12-11)
 
 ### New
