@@ -463,6 +463,9 @@ stratus update            # stop stratusd → upgrade from npm → migrate →
                           # rewrite the service unit → restart
 stratus update --check    # report all of it, change nothing (exits 1 when
                           # something is actionable, for scripts and cron)
+stratus update --drain-timeout 600
+                          # let running turns finish for up to 10 minutes
+                          # before the stop, instead of 30 seconds
 ```
 
 (It manages the npm install and the user service that `stratus service
@@ -491,6 +494,22 @@ the unit rewrite, whether the migrations themselves or the step that
 establishes exclusive access to the home before them, restarts the daemon
 on the unit it was already running and reports the failure; the rewrite is
 skipped, because it must not run over state that was not migrated.
+
+The stop gives running turns 30 seconds, as `stratus service stop` does:
+the service manager's stop is a signal, and past its stop timeout it kills
+the daemon. A turn still running at 30 seconds is cut off; a keyed one
+continues once after the update, and the rest are recorded as failed. On a
+host whose agents run long turns, `--drain-timeout <seconds>` asks the
+running daemon to drain for that long first, the way `stratus restart
+--drain-timeout` does, and then stop for good. New messages are refused as
+soon as it is asked (Slack keeps them and answers them once the daemon is
+back), running turns get the whole window, and whatever is still running at
+the end of it is aborted. The update waits for the daemon to exit, which it
+does with status 0, so neither launchd nor systemd starts it again, and then
+carries on as usual. When the daemon cannot be asked (no control API
+address, a daemon of a different version, which would take the request for
+a restart, or one that was already restarting) or is still running well
+past the window, `update` says so and stops it the usual way.
 
 When the CLI itself was upgraded, everything after the install (the
 migrations, the unit rewrite, the restart) runs in a fresh `stratus update`

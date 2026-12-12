@@ -70,6 +70,7 @@ const USAGE: readonly string[] = [
   'stratus doctor',
   'stratus update',
   'stratus update --check',
+  'stratus update --drain-timeout 600',
   'stratus --version',
   'stratus service install',
   'stratus service status',
@@ -463,7 +464,10 @@ release when this build would load it. --check reports
 what it would do without doing any of it (exits 1 when
 something is actionable, a companion left behind
 included). Works offline too — an unreachable npm skips
-the upgrade but still migrates and repairs the unit`,
+the upgrade but still migrates and repairs the unit.
+--drain-timeout <seconds> asks the running daemon to let
+in-flight turns finish for that long, then stop, before the
+update goes on; without it the stop gives them 30s`,
   },
   {
     name: 'dashboard',
@@ -747,9 +751,10 @@ accepts the key`,
   },
   {
     name: '--drain-timeout',
-    for: ['restart'],
-    text: `restart: seconds the daemon lets in-flight turns finish
-before aborting them (default: 30)`,
+    for: ['restart', 'update'],
+    text: `restart, update: seconds the daemon lets in-flight turns
+finish before aborting them (restart default: 30; update
+without it stops the daemon with the usual 30s drain)`,
   },
   {
     name: '--idle-timeout',

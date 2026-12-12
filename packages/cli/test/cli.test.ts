@@ -13151,6 +13151,17 @@ test('runCli skill reload and restart talk to the daemon gateway.json names, and
   }]);
   assert.match(restart.output.stdout, /restart announced to the daemon at http:\/\/127\.0\.0\.1:4123 — new turns are refused; 1 turn\(s\) in flight get up to 5s to finish/);
 
+  // A drain that ends in a stop is already under way: the daemon answers
+  // with that one's terms, and it is not coming back on its own.
+  const draining = fakeGateway(() => Response.json({ stopping: true, inflight: 2, drainTimeoutMs: 600_000, stop: true }, { status: 202 }));
+  const restartDuringStop = createStreams();
+  assert.equal(await runCli({
+    argv: ['restart'],
+    streams: restartDuringStop.streams,
+    env: { homeDir: home, cwd: home, processEnv: {}, fetch: draining.fetchImpl },
+  }), 1);
+  assert.match(restartDuringStop.output.stderr, /already draining to stop — 2 turn\(s\) in flight get up to 600s to finish, then it stops and does not come back on its own/);
+
   // A daemon that cannot come back says so in its own words, as a failure
   // of this command — the operator asked for something that will not happen.
   const unsupported = fakeGateway(() => Response.json(
@@ -13353,6 +13364,44 @@ test('a supervised daemon answers a restart by exiting with the restart status, 
 
   assert.equal(await serving, RESTART_EXIT_CODE);
   assert.equal(respawns, 0);
+});
+
+test('a drain that ends in a stop exits 0 and starts nothing, supervised or not', async () => {
+  // Status 0 is what keeps the daemon down: launchd's KeepAlive is
+  // SuccessfulExit false and systemd's unit is Restart=on-failure, so
+  // neither brings back a daemon that exits with it. The caller that asked
+  // for the stop (`stratus update`) starts the next one itself.
+  for (const supervised of [false, true]) {
+    const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-drain-stop-'));
+    const watched = watchedServeStreams();
+    let respawns = 0;
+    const serving = runCli({
+      argv: ['serve', '--no-events', '--api-port', '0'],
+      streams: watched.streams,
+      env: {
+        homeDir: serveHome,
+        cwd: serveHome,
+        processEnv: supervised ? { STRATUS_SERVE_SUPERVISED: '1' } : {},
+        serveRespawn: async () => {
+          respawns += 1;
+          return { code: 0 };
+        },
+      },
+    });
+
+    const base = await watched.apiUrl;
+    const token = (await readFile(path.join(serveHome, '.stratus', 'gateway-token'), 'utf8')).trim();
+    const accepted = await postRestart(base, token, { reason: 'stratus update', drainTimeoutMs: 5000, stop: true });
+    assert.equal(accepted.status, 202, accepted.body);
+    assert.equal(JSON.parse(accepted.body).stop, true);
+
+    assert.equal(await serving, 0, `supervised: ${supervised}`);
+    assert.equal(respawns, 0, `supervised: ${supervised}`);
+    assert.match(watched.output.stdout, /stop requested \(stratus update\) — refusing new turns/);
+    assert.match(watched.output.stdout, /stopping stratusd after the drain \(stratus update\)/);
+    assert.ok(!watched.output.stdout.includes('Restarting stratusd.'), watched.output.stdout);
+    await rm(path.join(serveHome, '.stratus', 'gateway.json'), { force: true });
+  }
 });
 
 test('a second serve on a home whose daemon is serving is refused before it opens anything', async () => {

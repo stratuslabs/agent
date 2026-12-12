@@ -783,6 +783,93 @@ test('a turn that outlives the drain window is aborted as restarting, and the re
   }
 });
 
+test('a drain that ends in a stop lets a running turn finish, refuses as a stop, and tells the host to stay down', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: openai\nmodel: model-a\n---\n\nYou are Ava.\n');
+
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let firstCall!: () => void;
+  const started = new Promise<void>((resolve) => { firstCall = resolve; });
+  const fetchImpl = (async () => {
+    firstCall();
+    await held;
+    return openAiText('finished');
+  }) as typeof fetch;
+
+  let handOff!: (outcome: RestartOutcome) => void;
+  const handed = new Promise<RestartOutcome>((resolve) => { handOff = resolve; });
+  const log: string[] = [];
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  const gateway = createGateway({
+    env,
+    idleTimeoutMs: 0,
+    log: (line) => log.push(line),
+    warn: () => {},
+    onRestart: (outcome) => handOff(outcome),
+  });
+  await gateway.start();
+
+  const running = gateway.dispatch({ sessionId: 'long', agentId: 'ava', userMessage: 'take your time' });
+  await started;
+  const status = gateway.restart({ reason: 'stratus update', drainTimeoutMs: 60_000, stop: true });
+  assert.deepEqual(status, { reason: 'stratus update', drainTimeoutMs: 60_000, inflight: 1, stop: true });
+  assert.ok(log.some((line) => /stop requested \(stratus update\) — refusing new turns; 1 turn\(s\) in flight, draining for up to 60000ms, then stopping/.test(line)), log.join('\n'));
+
+  // Refused as a stop: this process is not coming back on its own, so a
+  // channel keeps the message for whatever starts the daemon next.
+  await assert.rejects(
+    gateway.dispatch({ sessionId: 'late', agentId: 'ava', userMessage: 'hello?' }),
+    (error: Error & { restarting?: boolean }) => error.restarting === false && /stopping/.test(error.message),
+  );
+
+  release();
+  const finished = await running;
+  assert.equal(finished.status, 'completed', finished.lastError);
+  assert.deepEqual(await handed, { reason: 'stratus update', drained: true, stop: true });
+  await gateway.stop();
+});
+
+test('a turn that outlives a stop\'s drain window is aborted as stopping, and the stop still happens', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: openai\nmodel: model-a\n---\n\nYou are Ava.\n');
+
+  let firstCall!: () => void;
+  const started = new Promise<void>((resolve) => { firstCall = resolve; });
+  const fetchImpl = ((_url: unknown, init?: RequestInit) =>
+    new Promise((_resolve, reject) => {
+      firstCall();
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+    })) as typeof fetch;
+
+  let handOff!: (outcome: RestartOutcome) => void;
+  const handed = new Promise<RestartOutcome>((resolve) => { handOff = resolve; });
+  const warnings: string[] = [];
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  const gateway = createGateway({
+    env,
+    idleTimeoutMs: 0,
+    log: () => {},
+    warn: (line) => warnings.push(line),
+    onRestart: (outcome) => handOff(outcome),
+  });
+  const failed = nextEvent(gateway.bus, 'session.failed');
+  await gateway.start();
+
+  const stuck = gateway.dispatch({ sessionId: 'stuck', agentId: 'ava', userMessage: 'hang' });
+  await started;
+  gateway.restart({ drainTimeoutMs: 50, stop: true });
+
+  await assert.rejects(
+    stuck,
+    (error: Error) => error instanceof RunAbortedError && error.message === STOPPING_TURN_ERROR,
+  );
+  assert.equal((await failed).error, STOPPING_TURN_ERROR);
+  assert.deepEqual(await handed, { drained: true, stop: true });
+  assert.ok(warnings.some((line) => /stop: 1 turn\(s\) still running after 50ms; aborting them/.test(line)), warnings.join('\n'));
+  await gateway.stop();
+});
+
 test('a gateway whose host gave it no way back refuses to restart, and says so', async () => {
   const home = await newHome();
   const gateway = createGateway({ env: { homeDir: home, cwd: home, processEnv: { STRATUS_PROVIDER: 'demo' } }, idleTimeoutMs: 0, log: () => {}, warn: () => {} });

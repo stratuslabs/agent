@@ -2270,7 +2270,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   let serving = false;
   /** Set once `restart()` announced; the refusal a caller reads says why. */
   let restartStatus: RestartStatus | undefined;
-  const refusal = (): Error => restartStatus
+  const refusal = (): Error => restartStatus && restartStatus.stop !== true
     ? new GatewayStoppingError('stratusd is restarting and will accept new work once it is back up.', true)
     : new GatewayStoppingError('The gateway is stopping and no longer accepts new work.', false);
   /**
@@ -2279,7 +2279,7 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
    * door (a channel keeps it for the next start, as it keeps those), and
    * worded for a turn that ran and will be continued.
    */
-  const leftForNext = (): Error => restartStatus
+  const leftForNext = (): Error => restartStatus && restartStatus.stop !== true
     ? new GatewayStoppingError('stratusd is restarting; this turn was cut short and continues once it is back up.', true)
     : new GatewayStoppingError('stratusd is stopping; this turn was cut short and continues when it is started again.', false);
   /**
@@ -3953,26 +3953,35 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       if (requested > MAX_TIMER_DELAY_MS) {
         warn(`restart drain window ${requested}ms is above Node's maximum timer delay; using ${MAX_TIMER_DELAY_MS}ms (~24.8 days)`);
       }
+      // A drain that ends in a stop runs as one: the turns its window cuts
+      // off and the messages it refuses are told the daemon is stopping,
+      // which is all this process knows. Whoever asked starts it again.
+      const stop = request.stop === true;
       const status: RestartStatus = {
         ...(request.reason !== undefined ? { reason: request.reason } : {}),
         drainTimeoutMs,
         inflight: inflight.size,
+        ...(stop ? { stop: true as const } : {}),
       };
       restartStatus = status;
       // Said now, while stdout and the structured log both still work: a
       // process on its way down is the one whose last lines matter, and
       // the one least able to write them.
       log(
-        `restart requested${status.reason ? ` (${status.reason})` : ''} — refusing new turns; `
-        + `${status.inflight} turn(s) in flight, draining for up to ${drainTimeoutMs}ms`,
+        `${stop ? 'stop' : 'restart'} requested${status.reason ? ` (${status.reason})` : ''} — refusing new turns; `
+        + `${status.inflight} turn(s) in flight, draining for up to ${drainTimeoutMs}ms${stop ? ', then stopping' : ''}`,
       );
       const onRestart = options.onRestart;
-      const draining = shutdown(drainTimeoutMs);
+      const draining = shutdown(drainTimeoutMs, stop ? 'stop' : 'restart');
       // The host's own shutdown path calls stop() next; it must find this
       // one rather than start a second.
       stopped = draining.then(() => undefined);
       void draining
-        .then((drained) => onRestart({ ...(status.reason !== undefined ? { reason: status.reason } : {}), drained }))
+        .then((drained) => onRestart({
+          ...(status.reason !== undefined ? { reason: status.reason } : {}),
+          drained,
+          ...(stop ? { stop: true as const } : {}),
+        }))
         .catch((error) => {
           warn(`restart failed: ${error instanceof Error ? error.message : String(error)}`);
         });

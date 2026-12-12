@@ -1190,11 +1190,18 @@ const serveHeldHome = async (
     // Decided now, before the stop below: a restart's drain can still be
     // running when a stop signal releases this wait, and `onRestart` then
     // fires during that stop. A daemon told to stop does not come back,
-    // whatever it was told before.
-    if (!restart) {
+    // whatever it was told before. Nor does one whose drain was asked to
+    // end in a stop (`stratus update`, which starts it again itself).
+    if (!restart || restart.stop === true) {
       stopRequested = true;
     }
-    if (restart) {
+    if (restart?.stop === true) {
+      // Drained and stopped like any restart, and done: this process exits
+      // as a stopped one does, with status 0, which neither unit restarts
+      // (launchd's KeepAlive is SuccessfulExit false, systemd's
+      // Restart=on-failure) — so the caller that asked owns what starts next.
+      log(`stopping stratusd after the drain${restart.reason ? ` (${restart.reason})` : ''}`);
+    } else if (restart) {
       // Already stopped: the gateway drained and closed before handing the
       // process over, and the stop() below finds nothing to do. Said here,
       // while the structured log still takes writes — the next lines
