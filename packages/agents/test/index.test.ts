@@ -560,6 +560,82 @@ test('a tools: ["*"] line round-trips as the one entry that grants every tool', 
   assert.deepEqual(parseSoul(formatSoul(soul)).agent.tools, ['*']);
 });
 
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+test('formatSoul writes the every-tool and every-agent * quoted, which YAML reads as a string', () => {
+  // A bare `- *` is an empty YAML alias: every soul setup and agent new
+  // wrote carried one, so GitHub's frontmatter view, editors and
+  // gray-matter-based tools refused the file Stratus itself read fine.
+  const soul = { agent: defineAgent({ name: 'Wren', tools: ['*'], delegates: ['*'] }) };
+  const written = formatSoul(soul);
+  assert.match(written, /^tools:\n {2}- "\*"$/m);
+  assert.match(written, /^delegates:\n {2}- "\*"$/m);
+  assert.doesNotMatch(written, /^\s*- \*$/m);
+  const reread = parseSoul(written);
+  assert.deepEqual(reread.agent.tools, ['*']);
+  assert.deepEqual(reread.agent.delegates, ['*']);
+
+  const front = parseSoul(`---\nname: Wren\nfront:\n  tools: ["*"]\n---\nQuiet.`);
+  assert.match(formatSoul(front), /^front:\n {2}tools:\n {4}- "\*"$/m);
+  assert.deepEqual(parseSoul(formatSoul(front)).front?.tools, ['*']);
+});
+
+test('formatSoul quotes a value YAML would refuse or cut short, in a quote both readers take off alike', () => {
+  // Each opens with a YAML indicator, holds `: ` or ` #`, or ends in a
+  // colon: plain, YAML refuses it or reads less of it than Stratus does.
+  // Double quotes unless the value holds one or a backslash (YAML
+  // decodes escapes there and Stratus does not), then single quotes.
+  const cases: Array<[string, string]> = [
+    ['Dr: Who', '"Dr: Who"'],
+    ['Ava #2', '"Ava #2"'],
+    ['ends:', '"ends:"'],
+    ['*star', '"*star"'],
+    ['&anchor', '"&anchor"'],
+    ['!tag', '"!tag"'],
+    ['[x]', '"[x]"'],
+    ['{x}', '"{x}"'],
+    ['#hash', '"#hash"'],
+    ['|pipe', '"|pipe"'],
+    ['>fold', '">fold"'],
+    ['%pct', '"%pct"'],
+    ['@at', '"@at"'],
+    ['`tick', '"`tick"'],
+    [',comma', '",comma"'],
+    ['- dash', '"- dash"'],
+    ['? mark', '"? mark"'],
+    [': colon', '": colon"'],
+    ['-', '"-"'],
+    ["'tis: so", `"'tis: so"`],
+    ['say "hi": now', `'say "hi": now'`],
+    ['"open', `'"open'`],
+    ['back\\slash: x', `'back\\slash: x'`],
+  ];
+  for (const [value, expected] of cases) {
+    const written = formatSoul({ agent: defineAgent({ name: value, tools: [value] }) });
+    assert.match(written, new RegExp(`^name: ${escapeRegExp(expected)}$`, 'm'), value);
+    assert.match(written, new RegExp(`^ {2}- ${escapeRegExp(expected)}$`, 'm'), value);
+    const reread = parseSoul(written);
+    assert.equal(reread.agent.name, value);
+    assert.deepEqual(reread.agent.tools, [value]);
+  }
+
+  const model = formatSoul({ agent: defineAgent({ name: 'Wren' }), provider: 'local: lab', model: 'tuned #3' });
+  assert.match(model, /^provider: "local: lab"$/m);
+  assert.match(model, /^model: "tuned #3"$/m);
+  const reread = parseSoul(model);
+  assert.equal(reread.provider, 'local: lab');
+  assert.equal(reread.model, 'tuned #3');
+});
+
+test('formatSoul leaves a value YAML reads as written plain, so existing souls do not change', () => {
+  for (const value of ['Wren', 'fs.*', 'mcp.github.*', 'github.token', "o'brien", 'a:b', 'a#b', 'claude-haiku-5-5', 'x-ray', 'why?']) {
+    const written = formatSoul({ agent: defineAgent({ name: value, tools: [value] }), model: value });
+    assert.match(written, new RegExp(`^name: ${escapeRegExp(value)}$`, 'm'), value);
+    assert.match(written, new RegExp(`^ {2}- ${escapeRegExp(value)}$`, 'm'), value);
+    assert.match(written, new RegExp(`^model: ${escapeRegExp(value)}$`, 'm'), value);
+  }
+});
+
 test('parseSoul supports inline lists, quotes, comments, and explicit ids', () => {
   const soul = parseSoul(`---
 # identity
