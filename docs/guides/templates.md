@@ -53,7 +53,7 @@ much as a new plugin.
 | --- | --- |
 | `template.json` | `name` and `description`, shown in the review. The only required file. |
 | `config.json` | Merged into `~/.stratus/config.json`. Keys under `plugins` name the packages to install and enable. |
-| `agents/*.md` | [Soul files](../concepts/agents.md#soul-files), each installed as `~/Agents/<id>/soul.md` and linked from `~/.stratus/agents/` (see [the agents folder](../reference/state-layout.md#the-agents-folder)). The filename is the id. |
+| `agents/*.md` | [Soul files](../concepts/agents.md#soul-files), each installed as `~/Agents/<id>/soul.md` and linked from `~/.stratus/agents/` (see [the agents folder](../reference/state-layout.md#the-agents-folder)). The id is the one the soul declares or derives from its name ([ids](../concepts/agents.md#ids-are-not-labels)); a soul with neither gets a generated name and id, and the review shows the ones it will have. |
 | `skills/<id>/SKILL.md` | [Skills](./skills.md), installed exactly as `stratus skill add` installs them. |
 | `README.md` | For whoever reads the template. The installer ignores it. |
 
