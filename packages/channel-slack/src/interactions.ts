@@ -96,10 +96,11 @@ export const createInteractions = ({
   retireOrphanedPrompt,
 }: InteractionsDeps) => {
   /**
-   * Whether an approver can see a conversation: any public channel, or a
-   * private one with an approver among its members, with the channel's
-   * name when Slack gave one. Rejects, with the reason, when Slack will not
-   * say, so the caller refuses rather than guesses.
+   * Whether an approver can see a conversation: any public channel, a
+   * private one with an approver among its members, or a direct message
+   * with an approver, with the channel's name when Slack gave one. Rejects,
+   * with the reason, when Slack will not say, so the caller refuses rather
+   * than guesses.
    */
   const approverCanSee = async (
     connection: AgentConnection,
@@ -109,6 +110,11 @@ export const createInteractions = ({
     try {
       const info = (await connection.web.conversations.info({ channel })).channel;
       const named = typeof info?.name === 'string' && info.name.length > 0 ? { name: info.name } : {};
+      // Slack calls a DM neither private nor a group DM, so it is checked
+      // by who it is with, not taken for a public channel.
+      if (info?.is_im === true) {
+        return { canSee: typeof info.user === 'string' && approvers.has(info.user) };
+      }
       if (info?.is_private !== true && info?.is_mpim !== true) {
         return { canSee: true, ...named };
       }

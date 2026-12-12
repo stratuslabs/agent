@@ -144,7 +144,7 @@ interface FakeWeb extends SlackWebLike {
   /** Held by chat.postMessage, so a test can act while a post is in flight. */
   postGate?: Promise<void>;
   /** What conversations.info answers for; anything else rejects channel_not_found. */
-  knownConversations: Map<string, { is_member?: boolean; is_im?: boolean; is_private?: boolean; is_mpim?: boolean; is_channel?: boolean; is_group?: boolean; name?: string; num_members?: number; is_ext_shared?: boolean; is_org_shared?: boolean; is_shared?: boolean; is_pending_ext_shared?: boolean; is_archived?: boolean; creator?: string }>;
+  knownConversations: Map<string, { is_member?: boolean; is_im?: boolean; user?: string; is_private?: boolean; is_mpim?: boolean; is_channel?: boolean; is_group?: boolean; name?: string; num_members?: number; is_ext_shared?: boolean; is_org_shared?: boolean; is_shared?: boolean; is_pending_ext_shared?: boolean; is_archived?: boolean; creator?: string }>;
   /** What conversations.members answers, one page per entry; unknown channels have no members. */
   conversationMembers: Map<string, string[][]>;
   /**
@@ -21174,6 +21174,23 @@ test('with no approval channel, a firing\'s form goes to its schedule\'s Slack d
   );
   assert.equal(nowhere.formPosts().length, 0);
   await nowhere.adapter.stop();
+});
+
+test('a form from elsewhere goes to a direct message only when it is with an approver', async () => {
+  const dm = elsewhereAdapter();
+  // A schedule may report to a DM, which Slack calls neither private nor a
+  // group DM: whether anyone can answer there is who the DM is with.
+  dm.web.knownConversations.set('D-STRANGER', { is_member: true, is_im: true, user: 'U-STRANGER' });
+  dm.web.knownConversations.set('D-DYLAN', { is_member: true, is_im: true, user: 'U-DYLAN' });
+  await dm.adapter.start(dm.gateway);
+  await assert.rejects(
+    dm.adapter.requestCredential!(fromPager({ askedFrom: 'schedule', scheduleDestination: { channel: 'slack', to: 'D-STRANGER' } })),
+    /none of Ava's approvers is a member of the private conversation it would go to \(D-STRANGER\)/,
+  );
+  assert.equal(dm.formPosts().length, 0);
+  await dm.adapter.requestCredential!(fromPager({ requestId: 'cred-2', askedFrom: 'schedule', scheduleDestination: { channel: 'slack', to: 'D-DYLAN' } }));
+  assert.equal(dm.formPosts().at(-1)?.channel, 'D-DYLAN');
+  await dm.adapter.stop();
 });
 
 test('a form from elsewhere is refused in a private channel no approver is in, and with no approver at all', async () => {
