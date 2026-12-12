@@ -364,7 +364,7 @@ export const stratusHomesFor = (workspace: string, processEnv: NodeJS.ProcessEnv
 /** Whether `child` is `parent` or beneath it. */
 const isWithin = (parent: string, child: string): boolean => {
   const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
 /**

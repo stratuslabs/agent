@@ -100,6 +100,9 @@ test('with both names taken nothing is claimed, and STRATUS_AGENTS_DIR chooses o
 
   const inside = { homeDir: home, processEnv: { [AGENTS_DIR_ENV]: path.join(home, '.stratus', 'mine') } };
   assert.throws(() => resolveAgentsHome(inside), /inside .*\.stratus/);
+  // A name that only begins with two dots is still inside.
+  const dotted = { homeDir: home, processEnv: { [AGENTS_DIR_ENV]: path.join(home, '.stratus', '..agents') } };
+  assert.throws(() => resolveAgentsHome(dotted), /inside .*\.stratus/);
 });
 
 test('a new agent\'s workspace is made in its visible folder and linked from the hidden path', async () => {

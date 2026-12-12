@@ -577,7 +577,7 @@ const placements = (target: string): string[] => [...new Set([...spellings(targe
 
 const isWithin = (dir: string, candidate: string): boolean => {
   const relative = path.relative(dir, candidate);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
 /**

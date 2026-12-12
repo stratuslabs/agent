@@ -274,7 +274,7 @@ const readPaths = (base: string, args: string[]): string[] | undefined => {
 /** Whether `child` is `parent` or inside it, both already resolved. */
 export const within = (parent: string, child: string): boolean => {
   const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
 /**

@@ -145,6 +145,20 @@ const shell: Tool = {
   execute: async () => null,
 };
 
+test('a name in the workspace that only begins with two dots is inside it', async () => {
+  const { workspace } = await layout();
+  await writeFile(path.join(workspace, '..notes'), 'mine\n');
+  await mkdir(path.join(workspace, '...'));
+  const inside = async (command: string) => readsInsideWorkspace(analyzeCommand(command), workspace, workspace);
+  for (const command of ['cat ..notes', 'cat ./..notes', 'ls ...', `cat ${path.join(workspace, '..notes')}`]) {
+    assert.equal(await inside(command), true, `should be inside: ${command}`);
+  }
+  // The parent itself, and anything through it, is still outside.
+  for (const command of ['ls ..', 'cat ../..notes', 'ls ../..']) {
+    assert.equal(await inside(command), false, `should be outside: ${command}`);
+  }
+});
+
 test('autonomy lets reads run unattended for the agents it is on for, pipelines included', async () => {
   const { workspace, repo } = await layout();
   const tool: Tool = { ...shell, cwdFor: () => repo };

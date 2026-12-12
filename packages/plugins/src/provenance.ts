@@ -401,7 +401,7 @@ export const createFileLedger = (
 export const isLedgerPath = (workspaces: readonly string[], absolutePath: string): boolean =>
   workspaces.some((workspace) => {
     const relative = path.relative(workspace, absolutePath);
-    if (relative.length === 0 || relative.startsWith('..') || path.isAbsolute(relative)) {
+    if (relative.length === 0 || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       return false;
     }
     const segments = relative.split(path.sep);

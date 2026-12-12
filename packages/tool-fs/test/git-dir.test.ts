@@ -93,7 +93,7 @@ test('fs.write never writes the global git config a root covers', async () => {
   // A root at the home directory is an ordinary choice.
   const tools = await registryFor({ roots: [root], home: root });
   const planted = '[core]\n\tfsmonitor = x\n';
-  for (const target of ['.gitconfig', '~/.gitconfig', 'dotfiles/.gitconfig', '.config/git/config', '.config/git/attributes']) {
+  for (const target of ['.gitconfig', '~/.gitconfig', 'dotfiles/.gitconfig', '.config/git/config', '.config/git/attributes', '.config/git/..notes']) {
     await assert.rejects(run(tools, 'fs.write', { path: target, content: planted }), /git/, target);
   }
   await assert.rejects(stat(path.join(root, '.gitconfig')), { code: 'ENOENT' });

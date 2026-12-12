@@ -174,7 +174,7 @@ export const refuseGitConfig = (resolved: ResolvedPath, requested: string, home:
     .flatMap((file) => [file, canonicalOrSelf(file)]);
   const inside = (dir: string, target: string): boolean => {
     const relative = path.relative(dir, target);
-    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
   };
   const asked = path.resolve(resolved.root, requested.startsWith('~/') ? path.join(home, requested.slice(2)) : requested);
   // A move's destination also receives everything under its source: moving

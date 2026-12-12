@@ -178,7 +178,7 @@ const physicalPath = (target: string): string => {
 
 const insideOrAt = (outer: string, candidate: string): boolean => {
   const relative = path.relative(outer, candidate);
-  return relative.length === 0 || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative.length === 0 || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
 /**

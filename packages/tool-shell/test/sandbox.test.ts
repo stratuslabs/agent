@@ -382,6 +382,15 @@ test('bwrap covers a denied path inside the workspace again after binding the wo
   assert.ok(joined.lastIndexOf(`--tmpfs ${fixture.stratusHome}`) > joined.indexOf(`--bind ${fixture.userHome} ${fixture.userHome}`), joined);
 });
 
+test('a denied path in the workspace whose name only begins with two dots is denied again after the workspace', () => {
+  const workspace = '/stratus-sandbox-fixture/agents/ava/workspace';
+  const denied = path.join(workspace, '..env');
+  const profile = darwinProfile({ workspace, denied: [denied], writable: [] });
+  const givenBack = profile.indexOf(`(allow file-read-data file-read-xattr file-read* file-write* (subpath "${workspace}"))`);
+  assert.ok(givenBack > 0, profile);
+  assert.ok(profile.lastIndexOf(`"${denied}"`) > givenBack, profile);
+});
+
 test('with a workspaceRoot, the other agents\' workspaces under it are denied', { skip: !sandboxedHere && NEEDS }, async () => {
   // Codex P1 4309587619: siblings came only from the host seam.
   const fixture = await fixtureHome();
