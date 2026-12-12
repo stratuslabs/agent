@@ -216,7 +216,7 @@ test('links, mentions, tone, and wording follow the shared reply rules', () => {
   const replies = renderSystemPromptParts(request()).find((part) => part.kind === 'replies')?.text ?? '';
 
   assert.match(replies, /When you mention something that has a URL, link it if this channel can show links, with a short label rather than the bare address\./);
-  assert.match(replies, /Do not @-mention the person you are replying to, which notifies them for nothing; mention someone only to bring them in\./);
+  assert.match(replies, /Do not @-mention the person you are replying to; mention someone only to bring them in\./);
   assert.match(replies, /Leave tool names, message ids, and internal shorthand, yours or another agent's, out of a reply unless the reader needs them, and give times in the person's time zone when you know it, not raw UTC\./);
   assert.match(replies, /Read past typos without pointing them out, and when you decline or disagree, give the reason in a sentence without lecturing\./);
   // The opening line is a status, not a guess, and not the answer.

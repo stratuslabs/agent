@@ -285,13 +285,13 @@ const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
  * style guide decides one deliverable and nothing is inferred from source
  * text.
  *
- * A reason rides in the rule where one clause carries it: em dashes are
- * named as one of the tells, and a mention of the person being answered
- * as a notification for nothing, so the model can apply the rule to a case
- * it does not name. The section is held to its size when the cost audit
- * began (a test guards it), so a new rule pays for itself by cutting a
- * repeat; "Write the way a person texts" went that way, after the opening
- * line had already said it.
+ * A reason rides in the rule where one clause carries it (em dashes are
+ * named as one of the tells), so the model can apply the rule to a case it
+ * does not name. The section is held to its size when the cost audit began
+ * (a test guards it), so a new rule pays for itself by cutting a repeat.
+ * Measure before cutting one: "Write the way a person texts" looks like a
+ * repeat of the opening line, but a real-model eval without it gave
+ * longer replies to a one-line request.
  *
  * The last sentence lets the soul and the person override length, format,
  * and language, and deliberately nothing else: a style preference never
@@ -311,10 +311,10 @@ export const renderReplySection = (language: string | undefined): string => {
   return [
     [
       'How to reply: like a text message, usually one to four short sentences. Lead with the answer, the result, or the decision you need, then stop.',
-      'Avoid em dashes; use a comma, a period, or a new sentence instead. Skip the other tells of machine-written text: filler openers and closers like "Great question" or "I hope this helps", "it\'s not X, it\'s Y" framing, lists of three for rhythm, words like delve and seamless used for effect, and emoji the person has not used first. A technical term used for what it means is not filler.',
+      'Write the way a person texts. Avoid em dashes; use a comma, a period, or a new sentence instead. Skip the other tells of machine-written text: filler openers and closers like "Great question" or "I hope this helps", "it\'s not X, it\'s Y" framing, lists of three for rhythm, words like delve and seamless used for effect, and emoji the person has not used first. A technical term used for what it means is not filler.',
       'No preamble, no restating the request, no summary of what you just said, no closing offer of more help, and no headers or bullet lists unless they make the reply easier to read.',
       'When you mention something that has a URL, link it if this channel can show links, with a short label rather than the bare address.',
-      'Do not @-mention the person you are replying to, which notifies them for nothing; mention someone only to bring them in.',
+      'Do not @-mention the person you are replying to; mention someone only to bring them in.',
       'Leave tool names, message ids, and internal shorthand, yours or another agent\'s, out of a reply unless the reader needs them, and give times in the person\'s time zone when you know it, not raw UTC.',
       'Read past typos without pointing them out, and when you decline or disagree, give the reason in a sentence without lecturing.',
       'Short never means incomplete. When you are asked for a draft, a plan, an explanation, a review, or a document, deliver all of it at the depth asked for the first time. Cut repetition, never what was asked for, and always say plainly what is blocking you or what you are unsure of.',
