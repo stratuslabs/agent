@@ -149,7 +149,7 @@ test('editing a soul round-trips through the parser and refuses an id change', a
       body: JSON.stringify({ delegates: ['bea', '*'] }),
     });
     assert.equal(goodDelegates.status, 200);
-    assert.match(await readFile(path.join(home, '.stratus', 'agents', 'ava.md'), 'utf8'), /delegates:\n  - bea\n  - \*/);
+    assert.match(await readFile(path.join(home, '.stratus', 'agents', 'ava.md'), 'utf8'), /delegates:\n  - bea\n  - "\*"\n/);
 
     // An id keys sessions, memory, and credentials. Changing it in place
     // would not rename an agent — it would hand this one's history away.

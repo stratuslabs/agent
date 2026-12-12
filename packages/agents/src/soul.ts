@@ -310,10 +310,10 @@ export const formatSoul = (soul: ParsedSoul): string => {
   const lines: string[] = ['---', `name: ${writeScalar(soul.agent.name)}`, `id: ${writeScalar(soul.agent.id)}`];
 
   if (soul.provider) {
-    lines.push(`provider: ${soul.provider}`);
+    lines.push(`provider: ${writeScalar(soul.provider)}`);
   }
   if (soul.model) {
-    lines.push(`model: ${soul.model}`);
+    lines.push(`model: ${writeScalar(soul.model)}`);
   }
   if (soul.agent.listens) {
     lines.push(`listens: ${soul.agent.listens}`);

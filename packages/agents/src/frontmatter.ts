@@ -393,6 +393,21 @@ export const extractFrontmatter = (
 };
 
 /**
+ * Whether YAML reads the value written plain as the same string this
+ * parser does. This parser takes the text after `key:` or `- ` whole, but
+ * YAML refuses a plain value that opens with an indicator — the every-tool
+ * grant `- *`, which setup and `stratus agent new` write into every soul,
+ * is an empty alias to it — or holds `: `, and ends one at ` #`. A soul that
+ * standard YAML refuses breaks GitHub's frontmatter view, editors and
+ * gray-matter-based tools, though Stratus loads it.
+ */
+const isPlainYamlScalar = (value: string): boolean =>
+  !/^[,[\]{}#&*!|>'"%@`]/.test(value) &&
+  !/^[-?:](?:[ \t]|$)/.test(value) &&
+  !/:(?:[ \t]|$)/.test(value) &&
+  !/[ \t]#/.test(value);
+
+/**
  * Render an agent definition as a soul file, ready to save and edit. The
  * inverse of parseSoul for round-tripping `stratus agent new` output.
  */
@@ -404,7 +419,24 @@ export const extractFrontmatter = (
  * `delegates` entry that is a permission changed by an unrelated edit,
  * since the control API renders a soul through here on every field edit.
  * Such a value is wrapped in the other quote, which the parser strips
- * back off; so is one the parser's trim would alter.
+ * back off; so is one the parser's trim would alter, and one standard
+ * YAML would refuse or read less of written plain. A value holding a
+ * single quote and a double quote or backslash too has no quote YAML
+ * reads alike; it keeps the wrapping this parser reads back, since that
+ * one decides what the soul grants.
  */
-export const writeScalar = (value: string): string =>
-  unquote(value) === value ? value : (value.startsWith('"') ? `'${value}'` : `"${value}"`);
+export const writeScalar = (value: string): string => {
+  if (unquote(value) === value && isPlainYamlScalar(value)) {
+    return value;
+  }
+  // YAML decodes backslash escapes inside double quotes and a doubled ''
+  // inside single ones, and this parser does neither; so the quote is one
+  // the value holds no special character for, and both read the same text.
+  if (!/["\\]/.test(value)) {
+    return `"${value}"`;
+  }
+  if (!value.includes("'")) {
+    return `'${value}'`;
+  }
+  return value.startsWith('"') ? `'${value}'` : `"${value}"`;
+};
