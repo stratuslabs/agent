@@ -894,8 +894,8 @@ test('a turn nobody asked for that says nothing does not leave a finished task\'
       await gateway.bus.emit({ type: 'task.started', sessionId, ...task });
       return sessionWithReply(sessionId, 'On it.');
     }
-    // Judged, and before it calls any tool (so with no status of its own)
-    // the task finishes; then it decides to stay out.
+    // Judged: while it decides, with its own status up, the task
+    // finishes; then it decides to stay out.
     await gateway.bus.emit({ type: 'task.completed', sessionId, ...task });
     return sessionWithReply(sessionId, '');
   });
@@ -1188,6 +1188,65 @@ test('a turn queued behind a running one does not overwrite its status', async (
   await Promise.all([first, second]);
   await adapter.stop();
   assert.deepEqual(web.posts.map((post) => post.text), ['first answer', 'second answer']);
+});
+
+test('a judged turn queued behind a running one shows its status only once it begins', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const statuses = recordStatuses(web);
+  let session = '';
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let releaseSecond!: () => void;
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
+  const gateway: StubGateway = createStubGateway(async ({ sessionId, userMessage }) => {
+    session = sessionId;
+    if (/first/.test(userMessage)) {
+      await gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: 'c1', toolName: 'shell.run', input: {} } });
+      await firstGate;
+      return sessionWithReply(sessionId, 'first answer');
+    }
+    await secondGate;
+    return sessionWithReply(sessionId, '');
+  });
+  gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+  gateway.sessionRouting = async (sessionId) => (sessionId === session ? { agentId: 'ava', metadata: {} } : undefined);
+  const ticks = async (): Promise<void> => {
+    for (let tick = 0; tick < 50; tick += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  const first = socket.deliver('app_mention', mention('<@B-AVA> first', { ts: '100.1' }));
+  await ticks();
+  const second = socket.deliver('message', channelMessage({ text: 'thanks', ts: '100.2', thread: '100.1' }));
+  await ticks();
+
+  assert.equal(gateway.dispatches.at(-1)?.addressed, false, JSON.stringify(gateway.dispatches));
+  // The thread says what the running turn is doing, not what the judged one would.
+  assert.equal(statuses.at(-1)?.status, 'is running shell.run…');
+  releaseFirst();
+  await ticks();
+  // Its turn has begun: its own status is up while it decides.
+  assert.equal(statuses.at(-1)?.status, 'is thinking…', JSON.stringify(statuses));
+  releaseSecond();
+  await Promise.all([first, second]);
+  await adapter.stop();
+  // It stayed silent: nothing posted for it, and its status cleared.
+  assert.deepEqual(web.posts.map((post) => post.text), ['first answer']);
+  assert.equal(statuses.at(-1)?.status, '', JSON.stringify(statuses));
+  assert.ok(statuses.every((entry) => entry.thread_ts === '100.1'), JSON.stringify(statuses));
 });
 
 test('messages queued behind a running DM turn share one status, on the newest message', async () => {
@@ -12303,7 +12362,7 @@ test('in a home channel, a reply whose sender last tagged another agent stays th
   );
 });
 
-test('an untagged reply in a home-channel thread shows the status at once and says why it was taken, where a judged one shows nothing', async () => {
+test('an untagged reply in a home-channel thread shows the status at once and says why it was taken, and a judged one elsewhere shows it while it decides', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const statuses = recordStatuses(web);
@@ -12333,8 +12392,10 @@ test('an untagged reply in a home-channel thread shows the status at once and sa
   // it, put Slack's loading status up in her thread before any reply.
   const home = statuses.filter((status) => status.channel_id === 'C1' && status.status === 'is thinking…');
   assert.ok(home.length >= 2, JSON.stringify(statuses));
-  // The judged reply elsewhere, a turn that uses no tool, shows none.
-  assert.equal(statuses.filter((status) => status.channel_id === 'C2' && status.status !== '').length, thinkingBefore, JSON.stringify(statuses));
+  // The judged reply elsewhere, a turn that uses no tool, shows it too,
+  // while it decides; only the home-channel one is logged as taken.
+  assert.ok(statuses.filter((status) => status.channel_id === 'C2' && status.status === 'is thinking…').length > thinkingBefore, JSON.stringify(statuses));
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.addressed === false), [false, false, false, true], JSON.stringify(gateway.dispatches));
   assert.deepEqual(logged.filter((line) => /home channel/.test(line)), ['slack: ava took 780.2 in C1 (untagged, in a thread of its home channel)']);
 });
 
@@ -13911,19 +13972,22 @@ test('while a task waits on an approval the prompt posts below its first line, a
   assert.ok(!texts.some((text) => text.includes('stale caches')), JSON.stringify(texts));
 });
 
-test('a judged turn shows the loading status from its first tool call, and clears it when it ends silent', async () => {
+test('a judged turn shows the loading status as it begins, and clears it when it ends silent', async () => {
+  // Shown before it has decided anything: the seconds a judged turn spends
+  // deciding are the ones that read as the agent ignoring the message.
   const cases = [
     { name: 'answers after a tool', tool: true, reply: 'Found it.' },
     { name: 'ends silent after a tool', tool: true, reply: '' },
+    { name: 'answers without a tool', tool: false, reply: 'Found it.' },
     { name: 'ends silent without a tool', tool: false, reply: '' },
   ];
   for (const { name, tool, reply } of cases) {
-    const statusAtTool: string[] = [];
+    const statusAtStart: string[] = [];
     const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+      await new Promise((resolve) => setImmediate(resolve));
+      statusAtStart.push(...statuses.map((status) => status.status));
       if (tool) {
         await gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: 'c1', toolName: 'memory.recall', input: {} } });
-        await new Promise((resolve) => setImmediate(resolve));
-        statusAtTool.push(...statuses.map((status) => status.status));
         await gateway.bus.emit({ type: 'tool.completed', sessionId, result: { callId: 'c1', toolName: 'memory.recall', ok: true, output: null } });
       }
       return sessionWithReply(sessionId, reply);
@@ -13938,12 +14002,7 @@ test('a judged turn shows the loading status from its first tool call, and clear
 
     assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.addressed), [false], name);
     assert.deepEqual(web.posts.map((post) => post.text), reply ? [reply] : [], name);
-    if (!tool) {
-      // Nothing it did showed: no status for a turn that only decided.
-      assert.deepEqual(statuses, [], name);
-      continue;
-    }
-    assert.deepEqual(statusAtTool.slice(0, 1), ['is thinking…'], name);
+    assert.deepEqual(statusAtStart, ['is thinking…'], name);
     assert.ok(statuses.every((status) => status.thread_ts === '990.0'), name);
     if (!reply) {
       // Nothing posts to take it down, so the turn clears it itself.

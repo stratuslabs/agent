@@ -256,10 +256,10 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
         return;
       }
       if (!deps.turnShowing(sessionId)) {
-        // A turn with no status of its own yet (a judged one, until its
-        // first tool call): the words stay up, under the turn's key, and
-        // stay this one's to take down, since the turn may end without
-        // ever putting up its own. Once it does, the timer steps aside.
+        // A turn with no status of its own yet: the words stay up, under
+        // the turn's key, and stay this one's to take down, since the turn
+        // may end without ever putting up its own. Once it does, the timer
+        // steps aside.
         if (target) {
           entry.target = target;
         }

@@ -306,9 +306,9 @@ own text ("Finding answers…"). When the agent hands work to a background
 task and replies, the status stays on in that thread with what the task is
 doing, and comes down when the task ends. Nothing is posted per step: the
 task's outcome comes back as a reply as usual. A turn nobody asked for (an agent that
-[judges](#how-an-agent-listens)) shows the status only once it calls its
-first tool, since it may decide to say nothing; one that then stays
-silent clears it. Slack takes the status down whenever the agent's app posts
+[judges](#how-an-agent-listens)) shows it too, from the moment it takes the
+message, while it decides whether to answer; one that stays silent clears
+it. Slack takes the status down whenever the agent's app posts
 in the thread, so the agent puts it back after its own posts, uploads,
 answered approvals, and a `message.send` from another of its sessions.
 In a DM, where its replies don't go in a thread, the status sits under your
