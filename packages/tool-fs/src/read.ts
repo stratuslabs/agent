@@ -40,6 +40,34 @@ const imageMediaTypeOf = (bytes: Uint8Array): ImageAttachmentMediaType | undefin
   return undefined;
 };
 
+/** What the model is told when a file it asked to read is a video. */
+const VIDEO_NOT_SHOWN = 'fs.read shows only text and images, so it cannot show a video. Use a tool that reads video if you have one.';
+
+/**
+ * ISO media brands that are a still image or sound rather than a video:
+ * HEIF and AVIF photos and M4A audio share the MP4 container.
+ */
+const NOT_VIDEO_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'hevc', 'hevm', 'hevs', 'hevx', 'mif1', 'msf1', 'avif', 'avis', 'M4A ', 'M4B ', 'M4P ', 'F4A ', 'F4B ']);
+
+/**
+ * The container a video file's own first bytes declare (the same check
+ * `channel-slack` makes of a video it saves): an ISO media `ftyp` box
+ * whose size fits in two bytes, which text never starts with, with
+ * QuickTime's brand or any other video one; or an EBML header, WebM when
+ * its doctype says so. Only named, never shown.
+ */
+const videoFormatOf = (bytes: Uint8Array): 'mp4' | 'quicktime' | 'webm' | 'matroska' | undefined => {
+  const ascii = (at: number, length: number): string => String.fromCharCode(...bytes.subarray(at, at + length));
+  if (bytes.length >= 12 && bytes[0] === 0 && bytes[1] === 0 && ascii(4, 4) === 'ftyp') {
+    const brand = ascii(8, 4);
+    return NOT_VIDEO_BRANDS.has(brand) ? undefined : brand === 'qt  ' ? 'quicktime' : 'mp4';
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return ascii(0, 64).includes('webm') ? 'webm' : 'matroska';
+  }
+  return undefined;
+};
+
 /** Whether a byte continues a UTF-8 sequence rather than starting one. */
 const isContinuation = (byte: number | undefined): boolean => byte !== undefined && (byte & 0xc0) === 0x80;
 
@@ -110,7 +138,7 @@ const readContained = async (
   resolved: ResolvedPath,
   maxBytes: number,
   offset = 0,
-): Promise<{ content: string; truncated: boolean; bytes: number; size: number; offset: number; nextOffset?: number; binary: boolean; image?: { mediaType: ImageAttachmentMediaType; data: Buffer } }> => {
+): Promise<{ content: string; truncated: boolean; bytes: number; size: number; offset: number; nextOffset?: number; binary: boolean; image?: { mediaType: ImageAttachmentMediaType; data: Buffer }; video?: string }> => {
   if (resolved.kind === 'directory') {
     throw new Error(`${resolved.path} is a directory; use fs.list.`);
   }
@@ -133,7 +161,8 @@ const readContained = async (
     // cap (a cap shorter than a PNG signature would hide it), and read
     // whole up to the per-image cap: a third of a PNG is no picture at
     // all. Over that cap it stays a binary file, and the result says so.
-    const header = Buffer.alloc(Math.min(info.size, 16));
+    // 64 bytes: a WebM names its doctype a few dozen bytes in.
+    const header = Buffer.alloc(Math.min(info.size, 64));
     const { bytesRead: headerRead } = await handle.read(header, 0, header.length, 0);
     const mediaType = imageMediaTypeOf(header.subarray(0, headerRead));
     if (mediaType !== undefined) {
@@ -143,6 +172,12 @@ const readContained = async (
         return { content: '', truncated: false, bytes: wholeRead, size: info.size, offset: 0, binary: true, image: { mediaType, data: whole.subarray(0, wholeRead) } };
       }
       return { content: '', truncated: false, bytes: 0, size: info.size, offset: 0, binary: true, image: { mediaType, data: Buffer.alloc(0) } };
+    }
+    // A video is binary like any other, but said to be one: an agent told
+    // only "binary" about a screen recording cannot say what it holds.
+    const video = videoFormatOf(header.subarray(0, headerRead));
+    if (video !== undefined) {
+      return { content: '', truncated: false, bytes: 0, size: info.size, offset: 0, binary: true, video };
     }
     // An offset that lands inside a character (one a model computed rather
     // than took from `nextOffset`) moves forward to the next whole one,
@@ -260,7 +295,12 @@ export const createReadTool = (
       path: relativeTo(resolved.root, resolved.path),
       absolutePath: resolved.path,
       ...(result.binary
-        ? { binary: true, bytes: result.size, ...showImage(result.image, path.basename(resolved.path), context) }
+        ? {
+            binary: true,
+            bytes: result.size,
+            ...showImage(result.image, path.basename(resolved.path), context),
+            ...(result.video === undefined ? {} : { video: { format: result.video, shown: false, reason: VIDEO_NOT_SHOWN } }),
+          }
         : {
             content: result.content,
             bytes: result.bytes,
