@@ -8,7 +8,7 @@
 import { DEFAULT_SUBPROCESS_PASS_ENV, type TrustLevel } from '@stratusagent/core';
 
 import { SERVER_NAME_PATTERN } from './descriptors.ts';
-import { boundedResultLimit, BRIDGED_RESULT_MAX_LENGTH } from './result-budget.ts';
+import { boundedResultLimit, BRIDGED_RESULT_MAX_LENGTH, isObject } from './result-budget.ts';
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
@@ -55,9 +55,6 @@ export class McpConfigError extends Error {
     this.name = 'McpConfigError';
   }
 }
-
-export const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const asStringRecord = (value: unknown, where: string): Record<string, string> => {
   if (value === undefined) {

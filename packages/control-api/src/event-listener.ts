@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Gateway, GatewayChannelAdapter } from '@stratusagent/gateway';
 
 import { authority } from './authority.ts';
+import { sendJson } from './http.ts';
 
 // The events port: a second HTTP server, apart from the control
 // API, that serves `POST /events/<source>` and nothing else. Apart so a
@@ -40,13 +41,6 @@ export interface EventListener extends GatewayChannelAdapter {
   /** Where it is listening, once started. */
   readonly url: string | undefined;
 }
-
-const sendJson = (response: ServerResponse, status: number, payload: unknown): void => {
-  response.statusCode = status;
-  response.setHeader('content-type', 'application/json; charset=utf-8');
-  response.setHeader('cache-control', 'no-store');
-  response.end(JSON.stringify(payload));
-};
 
 /**
  * The body, read no further than `limit + 1` bytes: one past the limit is

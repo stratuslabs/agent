@@ -442,7 +442,7 @@ export interface FileIdentity {
  */
 export type LedgerGuard = (absolutePath: string, identity?: FileIdentity) => Promise<boolean>;
 
-const identityKey = (identity: FileIdentity): string => `${identity.dev}:${identity.ino}`;
+export const identityKey = (identity: FileIdentity): string => `${identity.dev}:${identity.ino}`;
 
 /**
  * Roots whose immediate children are workspaces, judged lexically.

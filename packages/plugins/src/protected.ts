@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import type { ProtectedPaths } from '@stratusagent/core';
 
-import type { FileIdentity } from './provenance.ts';
+import { identityKey, type FileIdentity } from './provenance.ts';
 
 /**
  * Which protected path, if any, `absolutePath` is or lies under. Answers
@@ -13,8 +13,6 @@ import type { FileIdentity } from './provenance.ts';
  * without it the guard looks the path up itself.
  */
 export type ProtectedPathGuard = (absolutePath: string, identity?: FileIdentity) => Promise<string | undefined>;
-
-const identityKey = (identity: FileIdentity): string => `${identity.dev}:${identity.ino}`;
 
 const within = (outer: string, candidate: string): boolean =>
   candidate === outer || candidate.startsWith(outer.endsWith(path.sep) ? outer : `${outer}${path.sep}`);
