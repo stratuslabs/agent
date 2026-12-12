@@ -235,6 +235,13 @@ export const runUpdate = async (
   }
 };
 
+/**
+ * How long each control API call of a drain-then-stop may take, the
+ * response body included. Neither should take long — the stop is answered
+ * before the drain starts — and a daemon that accepts the connection but
+ * never answers must not hold the update ahead of its fallback.
+ */
+const DRAIN_REQUEST_TIMEOUT_MS = 10_000;
 /** How often a drain-then-stop asks the service manager whether the daemon has exited. */
 const DRAIN_CHECK_INTERVAL_MS = 1000;
 /**
@@ -275,14 +282,22 @@ const drainBeforeStop = async (
     return usual('Could not ask stratusd to drain: no running daemon published its control API address.');
   }
   try {
-    const health = await callRunningGateway(env, {}, base, '/api/v1/health', undefined, 'GET');
+    const health = await callRunningGateway(env, {}, base, '/api/v1/health', undefined, 'GET', AbortSignal.timeout(DRAIN_REQUEST_TIMEOUT_MS));
     const version = health.ok ? (await health.json() as { version?: unknown }).version : undefined;
     if (version !== CLI_VERSION) {
       return usual(typeof version === 'string'
         ? `stratusd at ${base} runs ${version}, not this CLI's ${CLI_VERSION}, so it may not know how to stop after a drain.`
         : `Could not read the version of stratusd at ${base}, so it may not know how to stop after a drain.`);
     }
-    const response = await callRunningGateway(env, {}, base, '/api/v1/restart', { reason: 'stratus update', drainTimeoutMs, stop: true });
+    const response = await callRunningGateway(
+      env,
+      {},
+      base,
+      '/api/v1/restart',
+      { reason: 'stratus update', drainTimeoutMs, stop: true },
+      'POST',
+      AbortSignal.timeout(DRAIN_REQUEST_TIMEOUT_MS),
+    );
     if (!response.ok) {
       return usual(`stratusd at ${base} did not take the drain: ${await gatewayErrorMessage(response)}`);
     }

@@ -419,6 +419,8 @@ const drainingDaemon = async (
   home: string,
   answer: {
     version?: string;
+    /** Health never answers: the request ends only when its signal does. */
+    healthHangs?: boolean;
     restart?: (body: Record<string, unknown>) => Response;
     exitsAfterChecks?: number;
     /** The manager's first stop fails on a job whose daemon already exited. */
@@ -428,14 +430,22 @@ const drainingDaemon = async (
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   await writeFile(path.join(home, '.stratus', 'gateway.json'), JSON.stringify({ url: 'http://127.0.0.1:4123', pid: process.pid }));
   await writeFile(path.join(home, '.stratus', 'gateway-token'), 'tok-1\n');
-  const calls: Array<{ path: string; body?: Record<string, unknown> }> = [];
+  const calls: Array<{ path: string; body?: Record<string, unknown>; bounded: boolean }> = [];
   const events: string[] = [];
   let running = true;
   let checksLeft: number | undefined;
   const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
     const pathname = new URL(String(url)).pathname;
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
-    calls.push({ path: pathname, ...(body !== undefined ? { body } : {}) });
+    calls.push({ path: pathname, ...(body !== undefined ? { body } : {}), bounded: init?.signal instanceof AbortSignal });
+    if (pathname === '/api/v1/health' && answer.healthHangs === true) {
+      // What the request's timeout would end with, without the wait: a
+      // call with no signal would hang the update here for good.
+      if (!(init?.signal instanceof AbortSignal)) {
+        return new Promise<Response>(() => {});
+      }
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
     if (pathname === '/api/v1/health') {
       return Response.json({ ok: true, version: answer.version ?? CLI_VERSION });
     }
@@ -457,7 +467,9 @@ const drainingDaemon = async (
     if (asksRunning) {
       if (checksLeft !== undefined && running) {
         if (checksLeft <= 0) {
+          // Exited once: a later start brings it back for good.
           running = false;
+          checksLeft = undefined;
           events.push('daemon exited');
         } else {
           checksLeft -= 1;
@@ -515,7 +527,7 @@ test('update --drain-timeout asks the daemon to drain and stop, waits for it to 
   assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
 
   assert.deepEqual(daemon.calls.filter((call) => call.path === '/api/v1/restart'), [
-    { path: '/api/v1/restart', body: { reason: 'stratus update', drainTimeoutMs: 600_000, stop: true } },
+    { path: '/api/v1/restart', body: { reason: 'stratus update', drainTimeoutMs: 600_000, stop: true }, bounded: true },
   ]);
   // The daemon left on its own, inside the window, before the update's
   // own stop: that stop found nothing running to signal.
@@ -558,6 +570,17 @@ test('update --drain-timeout does not ask a daemon of another version, which wou
   assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
   assert.deepEqual(daemon.calls.filter((call) => call.path === '/api/v1/restart'), []);
   assert.match(output.stderr, new RegExp(`runs 0\\.0\\.1, not this CLI's ${CLI_VERSION.replaceAll('.', '\\.')}, so it may not know how to stop after a drain\\. Stopping it the usual way instead`));
+  assert.deepEqual(daemon.events.slice(0, 1), ['stopped by the manager']);
+});
+
+test('update --drain-timeout bounds its control API calls, so a daemon that never answers gets the usual stop', async () => {
+  const home = await freshHome();
+  const daemon = await drainingDaemon(home, { healthHangs: true });
+  const { streams, output } = createStreams();
+  const code = await runCli({ argv: ['update', '--drain-timeout', '600'], streams, env: daemon.env });
+  assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
+  assert.deepEqual(daemon.calls.map((call) => [call.path, call.bounded]), [['/api/v1/health', true]]);
+  assert.match(output.stderr, /Could not ask stratusd at http:\/\/127\.0\.0\.1:4123 to drain: .*timeout.*Stopping it the usual way instead/);
   assert.deepEqual(daemon.events.slice(0, 1), ['stopped by the manager']);
 });
 
