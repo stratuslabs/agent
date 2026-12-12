@@ -118,6 +118,12 @@ stopped.
   Doctor's top section is what a `stratus run` from your shell would use;
   with a daemon running, its Daemon section lists each agent the daemon
   serves with the provider and model the daemon itself resolves for it.
+- **`stratus run` or `stratus chat` says "No agent to run" or "No default
+  agent is set"** — no soul is the default. With no agents at all,
+  `stratus setup` or `stratus agent new` makes the first one, and doctor
+  lists the missing agent as a problem until then. With agents but none the
+  default, pass `--soul <path>`, or pick one in `stratus setup` → Agent;
+  doctor's agent line says which case it is.
 - **A file an agent produced is not where the docs say it should be** — run
   `stratus doctor`; it names any workspace still at the pre-0.11.5
   `~/.stratus/workspaces/<id>` path, which this build does not read. A

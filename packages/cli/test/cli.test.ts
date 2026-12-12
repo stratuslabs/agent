@@ -6143,12 +6143,78 @@ test('doctor reports the resolved provider and where it came from', async () => 
   assert.match(output.stdout, /No problems found\./);
 });
 
+test('doctor calls a home with no agent a problem, since every run stops before it starts', async () => {
+  // A provider and a key, as the quickstart's real-provider path leaves a
+  // home, but no agent yet: run and chat stop with "No agent to run", so a
+  // doctor that found nothing wrong sent people back to the command that failed.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic', model: 'claude-opus-5' }), { mode: 0o600 });
+  await writeFile(
+    path.join(home, '.stratus', 'credentials.json'),
+    JSON.stringify({ anthropic: { type: 'api_key', value: 'sk-ant-stored' } }),
+  );
+  const env = { cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')), homeDir: home, processEnv: {} };
+
+  const run = createStreams();
+  assert.equal(await runCli({ argv: ['run', 'hello'], streams: run.streams, env }), 1);
+  assert.match(run.output.stderr, /No agent to run/);
+
+  const { streams, output } = createStreams();
+  const exitCode = await runCli({ argv: ['doctor'], streams, env });
+  assert.equal(exitCode, 1, output.stdout);
+  assert.doesNotMatch(output.stdout, /No problems found/);
+  assert.match(output.stdout, /1 problem found/);
+  assert.match(output.stdout, /No agents yet, so no run can start/);
+  assert.match(output.stdout, /stratus agent new/);
+
+  // Said once alongside a missing provider too, so both fixes come in one pass.
+  const bare = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const fresh = createStreams();
+  const freshExit = await runCli({ argv: ['doctor'], streams: fresh.streams, env: { ...env, homeDir: bare } });
+  assert.equal(freshExit, 1);
+  assert.match(fresh.output.stdout, /No provider is configured/);
+  assert.match(fresh.output.stdout, /No agents yet, so no run can start/);
+  assert.match(fresh.output.stdout, /2 problems found/);
+
+  // The first agent clears it.
+  await addDefaultAgent(home);
+  const healed = createStreams();
+  assert.equal(await runCli({ argv: ['doctor'], streams: healed.streams, env }), 0, healed.output.stdout);
+  assert.match(healed.output.stdout, /No problems found\./);
+});
+
+test('doctor with agents but no default says run and chat need --soul, and is not a problem', async () => {
+  // The daemon serves the roster without a default, so this is not a
+  // failure; but "setup creates your first agent" was wrong advice for
+  // someone who already has one.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'anthropic', model: 'claude-opus-5' }), { mode: 0o600 });
+  await writeFile(
+    path.join(home, '.stratus', 'credentials.json'),
+    JSON.stringify({ anthropic: { type: 'api_key', value: 'sk-ant-stored' } }),
+  );
+  const { streams, output } = createStreams();
+  const exitCode = await runCli({
+    argv: ['doctor'],
+    streams,
+    env: { cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')), homeDir: home, processEnv: {} },
+  });
+  assert.equal(exitCode, 0, output.stdout);
+  assert.match(output.stdout, /No problems found\./);
+  assert.match(output.stdout, /^ {2}agent {5}none — no default soul is set, so `stratus run` and `stratus chat` need --soul\. `stratus setup` → Agent picks one$/m);
+  assert.doesNotMatch(output.stdout, /creates your first agent/);
+});
+
 // A home doctor finds healthy on disk, with a daemon (or none) answering
 // /health through `env.fetch` — what the daemon says it met at start is the
 // part a reading of the files cannot see.
 const doctorAgainstDaemon = async (
   daemon: 'none' | 'unreachable' | ((configPath: string, configSha: string) => Record<string, unknown>),
-  options: { gatewayInfo?: string; processEnv?: Record<string, string>; argv?: string[] } = {},
+  options: { gatewayInfo?: string; processEnv?: Record<string, string>; argv?: string[]; agent?: true } = {},
 ) => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
@@ -6159,7 +6225,10 @@ const doctorAgainstDaemon = async (
     path.join(home, '.stratus', 'credentials.json'),
     JSON.stringify({ anthropic: { type: 'api_key', value: 'sk-ant-stored' } }),
   );
-  const configSha = createHash('sha256').update(configText).digest('hex');
+  if (options.agent) {
+    await addDefaultAgent(home);
+  }
+  const configSha = createHash('sha256').update(await readFile(configPath, 'utf8')).digest('hex');
   const calls: string[] = [];
   if (daemon !== 'none') {
     await writeFile(path.join(home, '.stratus', 'gateway-token'), 'doctor-token\n');
@@ -6264,7 +6333,8 @@ test('doctor says a running daemon serves no agents, and prints no agents line f
 });
 
 test('doctor with no daemon running says so, and does not call it a problem', async () => {
-  const { exitCode, output, calls } = await doctorAgainstDaemon('none');
+  // With an agent: a home with none is its own problem.
+  const { exitCode, output, calls } = await doctorAgainstDaemon('none', { agent: true });
   assert.equal(exitCode, 0, output.stdout);
   assert.deepEqual(calls, []);
   // Nothing holds the home lock, so none is running (see daemon-without-api.test.ts for one that is).
@@ -7061,6 +7131,7 @@ test('doctor ignores an apiKeyEnv belonging to a different provider', async () =
     JSON.stringify({ anthropic: { type: 'oauth_token', value: 'sk-ant-oat-x' } }),
   );
 
+  await addDefaultAgent(home);
   const { streams, output } = createStreams();
   const exitCode = await runCli({
     argv: ['doctor'],
@@ -7217,6 +7288,7 @@ test('doctor stays quiet about a secondary provider no fallback targets', async 
     }),
   );
 
+  await addDefaultAgent(home);
   const { streams, output } = createStreams();
   const exitCode = await runCli({
     argv: ['doctor'],
