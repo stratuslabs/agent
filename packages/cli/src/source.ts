@@ -5,10 +5,23 @@ import { readWorkingDirectory } from '@stratusagent/state';
 import type { CliEnvironment } from './environment.ts';
 
 /**
+ * A source that can only name a path on this machine: an absolute path, a
+ * first segment no GitHub owner can have (owners start with a letter or a
+ * digit, so `./x`, `../x` and `.agents/skills` are paths), or a `.` or `..`
+ * segment anywhere, which no owner or repository is named.
+ */
+const onlyALocalPath = (source: string): boolean =>
+  path.isAbsolute(source)
+  || source.startsWith('.')
+  || source.split('/').some((segment) => segment === '.' || segment === '..');
+
+/**
  * What a `skill add` source string means, in order: a directory on this
  * machine, a GitHub `owner/repo` shorthand, or a URL git can clone. The
  * shorthand is the form skills.sh and its CLI print, so a skill published
- * there installs by the name its listing shows.
+ * there installs by the name its listing shows. A source that can only be a
+ * path and is not a directory is refused here, naming what is wrong, so a
+ * mistyped `./my-skills` is never sent to GitHub as an owner named `.`.
  */
 export const resolveSource = async (
   source: string,
@@ -16,6 +29,7 @@ export const resolveSource = async (
   what: 'skill' | 'template',
 ): Promise<{ kind: 'local'; directory: string } | { kind: 'git'; url: string }> => {
   const localPath = path.resolve(readWorkingDirectory(env), source);
+  let notLocal: string;
   try {
     if ((await stat(localPath)).isDirectory()) {
       // The real directory, not the path as typed: a source that is
@@ -24,14 +38,22 @@ export const resolveSource = async (
       // loader ignores as not-a-directory.
       return { kind: 'local', directory: await realpath(localPath) };
     }
-  } catch {
-    // Not a local directory; read it as a remote source.
+    notLocal = `${localPath} is not a directory`;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    notLocal = code === 'ENOENT' || code === 'ENOTDIR'
+      ? `no directory at ${localPath}`
+      : `could not read ${localPath}${code === undefined ? '' : ` (${code})`}`;
+  }
+  // Not a local directory; read it as a remote source.
+  if (/^(https?|git|ssh|file):\/\//.test(source) || /^git@[\w.-]+:/.test(source)) {
+    return { kind: 'git', url: source };
+  }
+  if (onlyALocalPath(source)) {
+    throw new Error(`Cannot read ${JSON.stringify(source)} as a ${what} source: ${notLocal}.`);
   }
   if (/^[\w.-]+\/[\w.-]+$/.test(source)) {
     return { kind: 'git', url: `https://github.com/${source}` };
-  }
-  if (/^(https?|git|ssh|file):\/\//.test(source) || /^git@[\w.-]+:/.test(source)) {
-    return { kind: 'git', url: source };
   }
   throw new Error(
     `Cannot read ${JSON.stringify(source)} as a ${what} source. Pass a GitHub owner/repo, a git URL, or a local path.`,
