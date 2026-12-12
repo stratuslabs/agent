@@ -28,7 +28,6 @@ import { createFileMemoryStore, memoryAppendNeedsNewline } from '../memory.ts';
 import {
   applyPerAgentLayout,
   createStateDirectoryNames,
-  hasBracketedLegacyState,
   makeAgentStateDirectory,
 } from './layout.ts';
 import { applyPerAgentWorkspaces } from './workspaces.ts';

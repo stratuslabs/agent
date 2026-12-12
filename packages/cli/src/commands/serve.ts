@@ -34,7 +34,6 @@ import {
   loadChannelCredentials,
   readProcessEnv,
   logsDirPath,
-  agentWorkspacePath,
   createAgentWorkspaces,
   resolveAgentApprovals,
   resolveAgentPrincipals,

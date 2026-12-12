@@ -32,7 +32,6 @@ import {
 } from './layout.ts';
 import { memoryAppendNeedsNewline } from '../memory.ts';
 import {
-  agentStateDirPath,
   agentWorkspacePath,
   agentsDirPath,
   legacyAgentWorkspaceIn,

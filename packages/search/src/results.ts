@@ -150,7 +150,7 @@ export const normalizePublishedAt = (value: string | undefined): string | undefi
   if (!match) {
     return undefined;
   }
-  const [, year = '', month = '', day = '', hour = '0', minute = '0', second = '0', zone = 'Z'] = match;
+  const [, year = '', month = '', day = '', hour = '0', minute = '0', second = '0'] = match;
   // Round-tripped rather than trusted: `Date.UTC(2026, 1, 30)` answers
   // 2 March quite happily, and a date the backend did not give is worse
   // than no date at all.

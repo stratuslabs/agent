@@ -13,6 +13,9 @@
     "sourceMap": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
+    // An import or local nothing reads is left over from a move or a
+    // rewrite, and it reads as if something still depended on it.
+    "noUnusedLocals": true,
     "exactOptionalPropertyTypes": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,

@@ -7,7 +7,7 @@
  */
 
 import { resolveAgentApprovals } from '@stratusagent/state';
-import { type ApprovalReach, classifyApprovalReach, unattendedReachParts } from '../../approvals.ts';
+import { unattendedReachParts } from '../../approvals.ts';
 import { writeLine } from '../../io.ts';
 import { packageInstalled } from '../../loaders.ts';
 import { menuPrefixWidth } from '../../prompter.ts';
@@ -66,29 +66,6 @@ export const createApprovalSetup = ({
   const apiApprovalsReachable = (): boolean =>
     packageInstalled('@stratusagent/control-api', env) && state.api?.enabled !== false;
 
-  const approvalReach = async (): Promise<ApprovalReach> => {
-    const { entries, loaded } = await channelRoster();
-    return classifyApprovalReach(
-      state.approvals ?? {},
-      state.channels,
-      loaded ? entries.map((entry) => entry.soul.agent.id) : undefined,
-      env,
-    );
-  };
-
-  /**
-   * Agents that can actually be asked: stored Slack tokens intersected with
-   * the roster. A token that outlived its agent is offered nowhere — the
-   * Slack adapter skips it (`no roster agent with id …`), so approvers
-   * named for it configure a route no call can take. `stratus plugins`
-   * learned this the same way; the Channels menu shows such tokens as
-   * orphans and is the one place they are reachable, to be cleared.
-   *
-   * A roster that failed to load is not evidence of an orphan, so the raw
-   * list stands in that case — the same posture the Channels menu takes,
-   * for the same reason: acting on "no agent has this id" when the roster
-   * could not say who its agents are destroys working configuration.
-   */
   /**
    * Agents whose approvers this screen may edit: stored tokens intersected
    * with the roster, and deliberately *not* gated on the adapter being

@@ -85,7 +85,6 @@ export const credentialRoutes: Route[] = [
     pattern: `${API_PREFIX}/credentials`,
     async handler(context) {
       const credentials = await loadCredentials(context.env);
-      const channels = await loadChannelCredentials(context.env);
       // Presence, type, and bound endpoint — never a value. Nothing that
       // reads this file hands a secret back out over the network.
       return {

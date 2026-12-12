@@ -8,7 +8,6 @@ import {
   PENDING_APPROVAL_METADATA_KEY,
   RunAbortedError,
   turnReplyFor,
-  type ApprovalAnswer,
   type ApprovalOutcome,
   type StratusEvent,
 } from '@stratusagent/core';
