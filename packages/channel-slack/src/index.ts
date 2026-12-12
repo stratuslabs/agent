@@ -433,7 +433,19 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
    * leaves as its dispatch settles, before its slow final posts.
    */
   const statusOwners = new Map<string, Set<ReplyRenderer>>();
-  const ownerOf = (sessionId: string): ReplyRenderer | undefined => statusOwners.get(sessionId)?.values().next().value;
+  /**
+   * The one of those showing a status of its own. A judged turn shows none
+   * until its first tool call, so until then a task's words stay up, and
+   * stay the task status's to take down.
+   */
+  const ownerOf = (sessionId: string): ReplyRenderer | undefined => {
+    for (const renderer of statusOwners.get(sessionId) ?? []) {
+      if (renderer.showsStatus) {
+        return renderer;
+      }
+    }
+    return undefined;
+  };
   /**
    * A conversation's background tasks, in its status between its turns.
    * A turn's renderer owns the status from the moment the turn begins
@@ -2567,7 +2579,6 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         const active = gateway.activeTurnId?.(event.sessionId);
         if (event.type === 'session.updated' && event.status === 'running' && head && (!exact || active === head.turnId)) {
           head.beginTurn();
-          taskStatus.turnBegan(event.sessionId, head.statusTarget());
           if (!handsStatusBack.has(head)) {
             handsStatusBack.add(head);
             const sessionId = event.sessionId;
@@ -2582,6 +2593,9 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
               taskStatus.turnPosted(sessionId, head.statusTarget());
             });
           }
+          // After the turn is counted an owner, so the task status can ask
+          // whether it shows a status of its own.
+          taskStatus.turnBegan(event.sessionId, head.statusTarget());
         }
         // A renderer at the head that has not seen its turn start is
         // queued behind the turn ending now, and its placeholder is

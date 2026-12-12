@@ -881,6 +881,98 @@ test('a reply nobody here rendered (a finished task\'s report) takes the status 
   await adapter.stop();
 });
 
+test('a turn nobody asked for that says nothing does not leave a finished task\'s words in the status', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.knownConversations.set('C1', { is_member: true });
+  statusesInTimeline(web);
+  let session = '';
+  const task = { agentId: 'ava', taskId: 't1', workerSessionId: 'worker-1', workerAgentId: 'ava' };
+  const gateway: StubGateway = createStubGateway(async ({ sessionId, userMessage }) => {
+    session = sessionId;
+    if (userMessage.includes('look into')) {
+      await gateway.bus.emit({ type: 'task.started', sessionId, ...task });
+      return sessionWithReply(sessionId, 'On it.');
+    }
+    // Judged, and before it calls any tool (so with no status of its own)
+    // the task finishes; then it decides to stay out.
+    await gateway.bus.emit({ type: 'task.completed', sessionId, ...task });
+    return sessionWithReply(sessionId, '');
+  });
+  gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+  gateway.sessionRouting = async (sessionId) => (sessionId === session ? { agentId: 'ava', metadata: {} } : undefined);
+
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+  await ticks();
+  await gateway.bus.emit({ type: 'session.activity', sessionId: session, agentId: 'ava', activity: 'searching the web', toolName: 'web.search', taskId: 't1' });
+  await ticks();
+  assert.equal(web.timeline.at(-1), 'status:is searching the web…@100.1');
+
+  await socket.deliver('message', channelMessage({ text: 'thanks', ts: '100.2', thread: '100.1' }));
+  await ticks(10);
+  assert.equal(gateway.dispatches.at(-1)?.addressed, false, JSON.stringify(gateway.dispatches));
+  // Nothing posted for the judged turn, and the finished task's words are down.
+  assert.deepEqual(web.posts.map((post) => post.text), ['On it.']);
+  assert.equal(web.timeline.at(-1), 'status:@100.1', JSON.stringify(web.timeline));
+  await adapter.stop();
+});
+
+test('a turn nobody asked for that went to work keeps its own status when the task ends under it, and clears it when it stays out', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.knownConversations.set('C1', { is_member: true });
+  statusesInTimeline(web);
+  let session = '';
+  const task = { agentId: 'ava', taskId: 't1', workerSessionId: 'worker-1', workerAgentId: 'ava' };
+  const gateway: StubGateway = createStubGateway(async ({ sessionId, userMessage }) => {
+    session = sessionId;
+    if (userMessage.includes('look into')) {
+      await gateway.bus.emit({ type: 'task.started', sessionId, ...task });
+      return sessionWithReply(sessionId, 'On it.');
+    }
+    // Its first tool call puts its own status up; the task ends while it runs.
+    await gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: 'c1', toolName: 'agent.tasks', input: {} } });
+    await ticks();
+    await gateway.bus.emit({ type: 'task.completed', sessionId, ...task });
+    await ticks();
+    await gateway.bus.emit({ type: 'tool.completed', sessionId, result: { callId: 'c1', toolName: 'agent.tasks', ok: true, output: null } });
+    return sessionWithReply(sessionId, '');
+  });
+  gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+  gateway.sessionRouting = async (sessionId) => (sessionId === session ? { agentId: 'ava', metadata: {} } : undefined);
+
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+  await ticks();
+  await gateway.bus.emit({ type: 'session.activity', sessionId: session, agentId: 'ava', activity: 'searching the web', toolName: 'web.search', taskId: 't1' });
+  await ticks();
+  const before = web.timeline.length;
+
+  await socket.deliver('message', channelMessage({ text: 'thanks', ts: '100.2', thread: '100.1' }));
+  await ticks(10);
+  const during = web.timeline.slice(before);
+  // Its own status went up, the task's end took nothing down from under
+  // it, and its silent finish cleared it once.
+  assert.ok(during.some((entry) => entry.startsWith('status:is ') && entry.endsWith('@100.1')), JSON.stringify(during));
+  assert.deepEqual(during.filter((entry) => entry === 'status:@100.1'), ['status:@100.1'], JSON.stringify(during));
+  assert.equal(during.at(-1), 'status:@100.1', JSON.stringify(during));
+  assert.deepEqual(web.posts.map((post) => post.text), ['On it.']);
+  await adapter.stop();
+});
+
 test('a final reply waiting on a slow upload is not overtaken by the turn queued behind it', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

@@ -771,6 +771,16 @@ export class ReplyRenderer {
     return web === this.web;
   }
 
+  /**
+   * Whether this turn has a status of its own up, or puts one up as it
+   * begins. A judged turn has none until its first tool call (see
+   * `showLoading`), and may end without ever having one: until then,
+   * whatever else the thread's status shows is not this turn's to replace.
+   */
+  get showsStatus(): boolean {
+    return !this.loadOnFirstTool;
+  }
+
   /** Where this turn's status shows, for the conversation's background tasks once it has posted. */
   statusTarget(): StatusTarget | undefined {
     if (!this.web.assistant?.threads.setStatus || this.statusThread === undefined) {
