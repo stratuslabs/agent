@@ -1115,36 +1115,6 @@ export const repairWorkspacesIfPending = async (
 };
 
 /**
- * The names still sitting in `workspaces/` that a repair would fold, or an
- * empty list once the layout has finished moving.
- *
- * For the readers that must not *act* — `stratus doctor` says what is wrong
- * with a home and fixes nothing, and this is a thing worth saying: a
- * workspace here is an agent's output, and its provenance labels, at a path
- * no build reads any more. It is repaired by the next `serve`, so the remedy
- * is a restart rather than anything by hand, and that is what doctor can
- * tell someone who is looking at a home wondering where a file went.
- *
- * Deliberately not the pass itself. Absence answers — a home that finished
- * upgrading has no such directory — and every other failure propagates, for
- * the reason the pass gives: a check that cannot ask must not answer "all
- * clear" about state nothing else is looking at.
- */
-export const strayWorkspaceNames = async (env: StateEnvironment): Promise<readonly string[]> => {
-  let entries: Dirent[];
-  try {
-    entries = await readdir(legacyWorkspacesDirPath(env), { withFileTypes: true });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return [];
-    }
-    throw error;
-  }
-  return entries.filter((entry) => isWorkspaceEntry(entry)).map((entry) => entry.name).sort();
-};
-
-/**
  * Move each `workspaces/<id>` into `agents/<id>/workspace`.
  *
  * Idempotent and restartable at every agent: one rename each, a ledger

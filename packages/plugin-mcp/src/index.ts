@@ -15,7 +15,6 @@ import {
 import { createFileLedger, workspacePreparer, workspaceResolver, type TaintedWriteLedger } from '@stratusagent/plugins';
 
 import {
-  isObject,
   McpConfigError,
   type McpServerSpec,
   pathGrant,
@@ -31,6 +30,7 @@ import {
   BRIDGED_SEGMENT_MAX_LENGTH,
 } from './descriptors.ts';
 import { boundServerText, normalizeCallResult } from './normalize.ts';
+import { isObject } from './result-budget.ts';
 import {
   boundedSink,
   buildTransport,

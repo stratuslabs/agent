@@ -2,7 +2,7 @@
 // the install's host ID and the session. Where the document lives, how it is
 // written and its lock belong to the host (in Stratus, `@stratusagent/state`'s
 // createChatGPTSignInFile); this file owns only what is in it.
-import { createHostId } from './protocol.ts';
+import { createHostId, isRecord } from './protocol.ts';
 import type { ChatGPTSession, ChatGPTSessionStore } from './session.ts';
 
 /** The document the sign-in is kept in, read and replaced whole. */
@@ -10,9 +10,6 @@ export interface ChatGPTSignInDocument {
   read(): Promise<Record<string, unknown> | undefined>;
   write(contents: Record<string, unknown>): Promise<void>;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const filledString = (value: unknown): value is string => typeof value === 'string' && value !== '';
 
