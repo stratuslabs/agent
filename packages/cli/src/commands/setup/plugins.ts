@@ -275,7 +275,6 @@ export const createPluginSetup = ({
    */
   const printSoulGrantLine = async (name: string): Promise<void> => {
     const grants = PLUGIN_SETUP[name]?.grants;
-    const first = grants?.split(',')[0]?.trim();
     writeLine(streams.stdout);
 
     // A soul with `tools: ["*"]` is allowlisted for *every* registered

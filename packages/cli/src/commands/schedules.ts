@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 
 import { canonicalDestination, describeCadence, describeSchedule, type ScheduleRecord } from '@stratusagent/agents';
-import { fleetDbPath, legacySessionDbPath, legacyStateHeld, stratusHomePath } from '@stratusagent/state';
+import { fleetDbPath, legacySessionDbPath, stratusHomePath } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
 import type { ParsedSchedulesCommand } from '../parse.ts';

@@ -1,19 +1,6 @@
-import {
-  type CredentialDelivery,
-  type CredentialResolver,
-  type CredentialScope,
-} from './credentials.ts';
+import { type UsageRecord } from './providers.ts';
 
 import {
-  type ModelProvider,
-  type ProviderCallGuard,
-  type ProviderDelta,
-  type ProviderPart,
-  type UsageRecord,
-} from './providers.ts';
-
-import {
-  type ApprovalVerdict,
   type ExecutionContext,
   type Executor,
   isTrustLevel,
@@ -25,18 +12,8 @@ import {
   type ToolCall,
   type ToolDescriptor,
   type ToolResult,
-  type ToolRisk,
   type TrustLevel,
 } from './tools.ts';
-
-import {
-  type AgentMemoryStore,
-  type MemoryPassHandle,
-  type MemoryPassKind,
-  type MemoryPassMode,
-  type MemoryPassReason,
-  type MemoryPassStatus,
-} from './memory.ts';
 
 import { type SilentReaction } from './turns.ts';
 

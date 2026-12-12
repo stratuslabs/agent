@@ -1,8 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 
-import { resolve } from 'node:path';
-
 import {
   leastTrusted,
   sessionTrustOf,

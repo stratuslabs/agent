@@ -246,7 +246,7 @@ test('a grant is bound to the workspace it was made in: the same channel id unde
 });
 
 test('answering always again in the new workspace replaces the old workspace grant', async () => {
-  const { directory, store } = await newStore();
+  const { store } = await newStore();
   let team = 'T-ONE';
   const policy = createPermissionPolicy({
     mode: 'remote',

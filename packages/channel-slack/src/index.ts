@@ -1,4 +1,4 @@
-import { open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -8,7 +8,6 @@ import {
   escapeControlCharacters,
   type JsonObject,
   leastTrusted,
-  type AgentWorkspaces,
   type ListensMode,
   type Session,
   type StratusEvent,
@@ -16,7 +15,6 @@ import {
   admitsSender,
   channelSessionKey,
   senderTrustFor,
-  type AdmitPolicy,
   type ChannelAdapter,
   type GatewayLike,
   type OutboundAddress,
@@ -48,7 +46,6 @@ import { SLACK_REPLY_FORMAT } from './mrkdwn.ts';
 import {
   defaultFetchFile,
   onlySlackFileHost,
-  type SlackFileFetcher,
   type SlackInboundFile,
 } from './files.ts';
 import { createUnrenderedOutcomes } from './unrendered.ts';
