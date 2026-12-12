@@ -7682,6 +7682,43 @@ test('logs filters by agent and can emit the raw records', async () => {
   assert.equal(parsed.detail.tool, 'demo.echo');
 });
 
+test('logs says a filter matched nothing, not that the daemon is down, when the log has records', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const dir = path.join(home, '.stratus', 'logs');
+  await mkdir(dir, { recursive: true });
+  // A running daemon's log: its own startup lines carry no agent, and one
+  // agent has taken a turn. Another agent, a typo or an old session id
+  // matches none of it.
+  await writeFile(path.join(dir, 'stratusd.jsonl'), [
+    JSON.stringify({ ts: '2026-08-17T14:32:06.000Z', level: 'info', msg: 'stratusd ready' }),
+    JSON.stringify({ ts: '2026-08-17T14:32:07.000Z', level: 'event', event: 'tool.called', agentId: 'ava', sessionId: 'sess-1', detail: { tool: 'memory.remember' } }),
+    '',
+  ].join('\n'));
+  const logs = async (...argv: string[]): Promise<{ code: number; stdout: string }> => {
+    const run = createStreams();
+    const code = await runCli({ argv: ['logs', ...argv], streams: run.streams, env: { homeDir: home, cwd: home, processEnv: {} } });
+    return { code, stdout: run.output.stdout };
+  };
+
+  const agent = await logs('--agent', 'nova');
+  assert.equal(agent.code, 0);
+  assert.equal(agent.stdout.trim(), `No log records for agent nova in ${dir}. Run \`stratus logs\` without --agent to see the others.`);
+  const session = await logs('--session', 'sess-9');
+  assert.equal(session.stdout.trim(), `No log records for session sess-9 in ${dir}. Run \`stratus logs\` without --session to see the others.`);
+  const both = await logs('--agent', 'nova', '--session', 'sess-1');
+  assert.equal(both.stdout.trim(), `No log records for agent nova in session sess-1 in ${dir}. Run \`stratus logs\` without --agent and --session to see the others.`);
+
+  // -n 0 asks for no backlog, so there is nothing to explain.
+  assert.equal((await logs('-n', '0')).stdout, '');
+  assert.equal((await logs('--agent', 'nova', '-n', '0')).stdout, '');
+
+  // A log with nothing in it at all keeps the hint to start the daemon.
+  const empty = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const quiet = createStreams();
+  assert.equal(await runCli({ argv: ['logs', '--agent', 'nova'], streams: quiet.streams, env: { homeDir: empty, cwd: empty, processEnv: {} } }), 0);
+  assert.equal(quiet.output.stdout.trim(), `No log records yet in ${path.join(empty, '.stratus', 'logs')}. Start the daemon with \`stratus serve\`.`);
+});
+
 test('logs render the whole session id and a detail that is not an object', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const dir = path.join(home, '.stratus', 'logs');
