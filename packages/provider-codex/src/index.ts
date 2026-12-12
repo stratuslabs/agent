@@ -648,7 +648,15 @@ export const createCodexProvider = ({
         })
       : undefined;
 
-    const instructions = createInstructions(request, systemPrompt);
+    // Codex spends its budget per hosted tool call and takes no
+    // `mayContinue`, so the limit the runner stated in responses, with any
+    // renewal, is restated as the one enforced above.
+    const instructions = createInstructions(
+      request.runtime?.steps !== undefined
+        ? { ...request, runtime: { ...request.runtime, steps: { limit: toolBudget, unit: 'tool-call' } } }
+        : request,
+      systemPrompt,
+    );
     const clientOptions: CodexClientOptions = {
       config: {
         // Stratus owns the tool surface. `shell_tool` off removes codex's

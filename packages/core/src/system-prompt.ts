@@ -618,16 +618,22 @@ const renderOutboundLine = (outbound: unknown): string | undefined => {
  * line. Without it the model met its budget only by running out: a long job
  * stopped partway, and the wrap-up was the first it heard of a limit. Only
  * a positive whole number is stated, since anything else is a host's
- * mistake rather than a budget. Written without em dashes for the reason
- * the reply section is.
+ * mistake rather than a budget. A harness that counts hosted tool calls
+ * (`unit: 'tool-call'`) is described in calls, with no renewal, since one
+ * response that batches every call spends that budget at once. Written
+ * without em dashes for the reason the reply section is.
  */
 const renderStepsLine = (steps: unknown): string | undefined => {
   if (typeof steps !== 'object' || steps === null) {
     return undefined;
   }
-  const { limit, renews } = steps as Record<string, unknown>;
+  const { limit, unit, renews } = steps as Record<string, unknown>;
   if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) {
     return undefined;
+  }
+  if (unit === 'tool-call') {
+    return `Each message you get may make up to ${limit === 1 ? 'one tool call' : `${limit} tool calls`}. `
+      + 'Past that, a call is refused, and you answer with what you have.';
   }
   return `Each message you get may take up to ${limit === 1 ? 'one step' : `${limit} steps`}, a step being one response from you with any tool calls in it. `
     + (renews === true

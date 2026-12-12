@@ -695,6 +695,14 @@ test('the runtime section states the step limit, and what happens when it runs o
 
   assert.match(render({ limit: 1 }), /may take up to one step, a step being/);
 
+  // A harness that counts its own hosted calls says so, in its unit, and
+  // claims no renewal: none of them grants one.
+  const calls = render({ limit: 40, unit: 'tool-call', renews: true });
+  assert.match(calls, /Each message you get may make up to 40 tool calls\. Past that, a call is refused, and you answer with what you have\./);
+  assert.doesNotMatch(calls, /a step being|usually get/);
+  assert.match(render({ limit: 1, unit: 'tool-call' }), /may make up to one tool call\./);
+  assert.doesNotMatch(calls, /—/);
+
   // Only a real limit is stated; anything else says nothing.
   for (const steps of [undefined, null, {}, { limit: 0 }, { limit: -3 }, { limit: 2.5 }, { limit: '40' }, { limit: Number.POSITIVE_INFINITY }]) {
     assert.doesNotMatch(render(steps), /step/, JSON.stringify(steps));
