@@ -1136,6 +1136,18 @@ export const collectDoctorReport = async (
   // A roster that would not load is already a problem above, and no
   // evidence that there are no agents.
   const daemon = await inspectDaemon(env, problems, rosterIds.size > 0 || !rosterLoaded);
+  // No soul to answer as and none on the roster: run and chat stop with "No
+  // agent to run", and a daemon fails every turn it is handed. A running
+  // daemon reports what it serves itself (above), so this speaks only
+  // without one, and a roster that would not load is its own finding.
+  const noSoul = resolved ? resolved.soul === undefined : soulPath === undefined;
+  if (noSoul && rosterLoaded && rosterIds.size === 0 && daemon.state !== 'running') {
+    problems.push(
+      'No agents yet, so no run can start: `stratus run` and `stratus chat` have no soul to answer as, '
+      + 'and a daemon would fail every turn it is handed. Create your first agent with `stratus setup` or '
+      + '`stratus agent new`.',
+    );
+  }
   // With no daemon answering, a stopped service is the finding the rest
   // wait on, so it goes first. A doctor run on a host whose daemon was down
   // led with a stray-souls warning instead.
@@ -1200,6 +1212,9 @@ export const runDoctor = async (
     // A soul is configured but did not load — saying "built-in" here would
     // describe a run that cannot happen.
     writeLine(streams.stdout, `  ${'agent'.padEnd(10)}unresolved — the configured soul could not be read`);
+  } else if (report.rosterCount > 0) {
+    // Agents exist, just none is the default: making another would not help.
+    writeLine(streams.stdout, `  ${'agent'.padEnd(10)}none — no default soul is set, so \`stratus run\` and \`stratus chat\` need --soul. \`stratus setup\` → Agent picks one`);
   } else {
     writeLine(streams.stdout, `  ${'agent'.padEnd(10)}none — no default soul is set. \`stratus setup\` creates your first agent`);
   }

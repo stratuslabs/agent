@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { runCli } from '../src/index.ts';
+import { addDefaultAgent } from './default-agent.ts';
 
 const createStreams = () => {
   let stdout = '';
@@ -23,8 +24,8 @@ const createStreams = () => {
 };
 
 /**
- * A home with an anthropic default and no daemon, and a provider that
- * answers its models endpoint with `answer` — or throws, for an offline
+ * A home with an anthropic default, an agent and no daemon, and a provider
+ * that answers its models endpoint with `answer` — or throws, for an offline
  * machine. Every URL asked is recorded, so a test can say none was.
  */
 const doctor = async (
@@ -40,6 +41,8 @@ const doctor = async (
     { mode: 0o600 },
   );
   await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({ anthropic: credential }));
+  // As setup leaves a home: one with no agent is a doctor problem of its own.
+  await addDefaultAgent(home);
   const calls: Array<{ url: string; key: string | undefined; body?: unknown }> = [];
   const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
     calls.push({
