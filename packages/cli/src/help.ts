@@ -24,17 +24,18 @@ interface OptionHelp extends HelpEntry {
 const USAGE: readonly string[] = [
   'stratus setup',
   'stratus chat',
-  'stratus chat --soul ./examples/souls/blair.md',
+  'stratus agent new --name Blair --format soul > blair.md',
+  'stratus chat --soul ./blair.md',
   'stratus run --provider demo --prompt "Use the demo tool"',
   'stratus run "Say hello"',
   'ANTHROPIC_API_KEY=... stratus run --provider anthropic "Say hello"',
-  'stratus run --soul ./examples/souls/blair.md "Say hello"',
+  'stratus run --soul ./blair.md "Say hello"',
   'echo "Use the echo tool" | stratus run --provider demo --stdin',
   'STRATUS_PROVIDER=openai OPENAI_API_KEY=... stratus run "Say hello"',
   'stratus run --config ./stratus.config.json --provider openai "Say hello"',
   'stratus agents',
   'stratus agents --gateway http://127.0.0.1:4123',
-  'stratus template add ./examples/templates/example',
+  'stratus template add ./my-template',
   'stratus template add stratuslabs/template-oncall --yes',
   'stratus skill add stratuslabs/skill-code-review',
   'stratus skill add ./my-skills --skill code-review --agent blair',
@@ -533,7 +534,7 @@ const OPTIONS: readonly OptionHelp[] = [
   {
     name: '--soul',
     for: ['run', 'chat'],
-    text: `Run as the agent defined by a soul file (markdown + frontmatter, see examples/souls)`,
+    text: `Run as the agent defined by a soul file (stratus agent new --format soul prints one)`,
   },
   {
     name: '--config',
@@ -853,7 +854,7 @@ Plugins (tools):
 
 Soul files:
   A soul file is markdown with frontmatter (name, provider, model, tools, skills, credentials, delegates)
-  followed by the agent's persona in prose. See examples/souls/blair.md.
+  followed by the agent's persona in prose. stratus agent new --format soul prints one to start from.
   "tools" takes exact names or a whole toolset: tools: [fs.read, fs.search] or
   tools: [fs.*], or tools: ["*"] for every tool. Omitted means only the safe tools (reads and memory),
   or every tool on a home set up before 0.14.3.
