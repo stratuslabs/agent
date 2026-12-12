@@ -44,7 +44,9 @@ its Slack app logs, such as a message it refused or took, a mention it
 skipped, or a connect that failed. A decision line carries its session
 too, so `--session` finds it. A line about the daemon as a whole, or about
 several agents at once, names neither and shows only in the unfiltered
-log.
+log. When a filter matches nothing in a log that has records, `stratus
+logs` says that, naming the agent or session, instead of the "no records
+yet" hint to start the daemon.
 
 ## Logs on stdout, for a container or journald
 

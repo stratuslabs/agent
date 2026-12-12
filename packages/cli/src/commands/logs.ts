@@ -42,8 +42,9 @@ export const runLogs = async (
   }
 
   if (!command.follow) {
-    if (recent.length === 0 && command.format === 'text') {
-      writeLine(streams.stdout, `No log records yet in ${dir}. Start the daemon with \`stratus serve\`.`);
+    // -n 0 asked for no backlog, so an empty result needs no explaining.
+    if (recent.length === 0 && command.format === 'text' && command.limit > 0) {
+      writeLine(streams.stdout, await emptyResultLine(dir, command));
     }
     return 0;
   }
@@ -74,4 +75,24 @@ export const runLogs = async (
     process.off('SIGTERM', stop);
   }
   return 0;
+};
+
+/**
+ * Why a read printed nothing. A filter that matched no record on a log
+ * that has some (another agent's id, a typo, an old session) is not a
+ * daemon that never started, and saying so sends the operator after the
+ * wrong problem.
+ */
+const emptyResultLine = async (dir: string, command: ParsedLogsCommand): Promise<string> => {
+  // Truthiness, as the filter above reads them.
+  const subjects = [
+    ...(command.agentId ? [{ name: `agent ${command.agentId}`, flag: '--agent' }] : []),
+    ...(command.sessionId ? [{ name: `session ${command.sessionId}`, flag: '--session' }] : []),
+  ];
+  if (subjects.length === 0 || (await readRecentRecords(dir, 1)).length === 0) {
+    return `No log records yet in ${dir}. Start the daemon with \`stratus serve\`.`;
+  }
+  const subject = subjects.map((entry) => entry.name).join(' in ');
+  const flags = subjects.map((entry) => entry.flag).join(' and ');
+  return `No log records for ${subject} in ${dir}. Run \`stratus logs\` without ${flags} to see the others.`;
 };
