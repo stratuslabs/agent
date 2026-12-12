@@ -1944,11 +1944,19 @@ test('a credential configured with surrounding whitespace is redacted as sent', 
   }
 });
 
+// CPU time this process has used, in ms. The timing guards below measure
+// with it, not the clock: wall time also counts the time other processes hold
+// the CPU, so a loaded machine failed them with no regression.
+const cpuNow = (): number => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+};
+
 // Both header trims used regexes that restart inside a run of whitespace
 // that is not at the end: `a`, 40,000 tabs and `a` took 2.7 s, and
 // `Bearer a`, 40,000 spaces and `b` took 2.6 s, on a Mac (CodeQL
-// js/polynomial-redos). The ceiling is 1 s, because a tighter one flaked on
-// a loaded CI runner before.
+// js/polynomial-redos). The ceiling is 1 s of CPU time; a tighter one, in
+// wall time, flaked on a loaded CI runner before.
 test('header values with a long run of whitespace inside are checked for redaction quickly', async () => {
   const tabbed = `a${'\t'.repeat(40_000)}a`;
   const spaced = `Bearer a${' '.repeat(40_000)}b`;
@@ -1962,9 +1970,9 @@ test('header values with a long run of whitespace inside are checked for redacti
       text: async () => JSON.stringify({ error: { message: 'invalid key: padded-secret-token' } }),
     })) as unknown as typeof fetch,
   });
-  const started = performance.now();
+  const started = cpuNow();
   await assert.rejects(provider.generate(createRequest()), /invalid key: padded-secret-token/);
-  const elapsed = performance.now() - started;
+  const elapsed = cpuNow() - started;
   assert.ok(elapsed < 1_000, `took ${Math.round(elapsed)} ms`);
 });
 
@@ -2003,9 +2011,9 @@ test('a base URL with a long run of slashes inside is trimmed quickly and the sa
     return { ok: false, status: 400, text: async () => 'bad request' };
   }) as unknown as typeof fetch;
   const slashed = `https://example.test/${'/'.repeat(40_000)}v1`;
-  const started = performance.now();
+  const started = cpuNow();
   const provider = createOpenAICompatibleProvider({ model: 'gpt-4.1-mini', apiKey: 'k', baseUrl: slashed, fetch: fetchStub });
-  const elapsed = performance.now() - started;
+  const elapsed = cpuNow() - started;
   assert.ok(elapsed < 1_000, `took ${Math.round(elapsed)} ms`);
   await assert.rejects(provider.generate(createRequest()));
   const trimmed = createOpenAICompatibleProvider({ model: 'gpt-4.1-mini', apiKey: 'k', baseUrl: 'https://example.test/v1///', fetch: fetchStub });

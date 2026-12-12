@@ -26,6 +26,14 @@ const SEND_SCHEMA = {
   required: ['destination', 'text'],
 };
 
+// CPU time this process has used, in ms. The timing guards below measure
+// with it, not the clock: wall time also counts the time other processes hold
+// the CPU, so a loaded machine failed them with no regression.
+const cpuNow = (): number => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+};
+
 test('inputProblem names the first thing wrong with a call, and nothing when the shape fits', () => {
   assert.equal(inputProblem(SEND_SCHEMA, { destination: { channel: 'slack', to: 'C1' }, text: 'hi' }), undefined);
   // Every missing key in one answer, so a model fixes the call once instead
@@ -47,9 +55,10 @@ test('inputProblem names the first thing wrong with a call, and nothing when the
   // keys are not judged at all (a catastrophic pattern returns at once).
   assert.equal(inputProblem(patterned, { name: 'a', other: 'b' }), undefined);
   const evil = { type: 'object', patternProperties: { '^(a+)+$': {} }, additionalProperties: false };
-  const started = Date.now();
+  const started = cpuNow();
   assert.equal(inputProblem(evil, { [`${'a'.repeat(40)}!`]: 1 }), undefined);
-  assert.ok(Date.now() - started < 100);
+  const elapsed = cpuNow() - started;
+  assert.ok(elapsed < 100, `took ${Math.round(elapsed)} ms`);
   // A pathologically deep enum value doesn't overflow the stack.
   const nested = (levels: number): Record<string, unknown> => {
     const top: Record<string, unknown> = {};

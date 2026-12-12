@@ -684,15 +684,23 @@ test('a table with a Slack mention in it keeps the mention live', () => {
   }
 });
 
+// CPU time this process has used, in ms. The timing guards below measure
+// with it, not the clock: wall time also counts the time other processes hold
+// the CPU, so a loaded machine failed them with no regression.
+const cpuNow = (): number => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+};
+
 // The mention check above ran in quadratic time on a cell of
 // repeated `<a:` or `<!`, 2-3 s for one 40,000-character reply. The whole
 // conversion is timed, which takes tens of milliseconds on its own.
 test('a table cell of crafted Slack markup is read in linear time', () => {
   for (const cell of ['<a:'.repeat(13_000), '<!'.repeat(20_000), '<@'.repeat(20_000)]) {
     const reply = ['| Who | N |', '| --- | --- |', `| ${cell} | 1 |`].join('\n');
-    const started = performance.now();
+    const started = cpuNow();
     toSlackMrkdwn(reply);
-    const elapsed = performance.now() - started;
+    const elapsed = cpuNow() - started;
     assert.ok(elapsed < 1_000, `${JSON.stringify(cell.slice(0, 6))}… took ${Math.round(elapsed)} ms`);
   }
 });
@@ -830,9 +838,10 @@ test('a bare address is sent as Slack link markup, and nothing around it changes
 
 test('an address followed by a great many closing parentheses converts in linear time', () => {
   const reply = `https://x.com/a${')'.repeat(200_000)}`;
-  const started = Date.now();
+  const started = cpuNow();
   const converted = toSlackMrkdwn(reply);
-  assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started}ms`);
+  const elapsed = cpuNow() - started;
+  assert.ok(elapsed < 2_000, `took ${Math.round(elapsed)} ms`);
   assert.ok(converted.startsWith('<https://x.com/a>)'));
 });
 

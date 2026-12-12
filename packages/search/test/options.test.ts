@@ -172,16 +172,25 @@ test('snippets arrive as plain text, whatever decoration the vendor sent', () =>
   assert.equal(plainSnippet('  padded  '), 'padded');
 });
 
+// CPU time this process has used, in ms. The timing guards below measure
+// with it, not the clock: wall time also counts the time other processes hold
+// the CPU, so a loaded machine failed them with no regression.
+const cpuNow = (): number => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1_000;
+};
+
 test('an unclosed tag costs linear time, so a hostile snippet cannot stall a search', () => {
   // Found by CodeQL (js/polynomial-redos). The name and attribute parts of
   // the tag pattern could both take a run of `!`, so `<A` and a long run
   // with no `>` took quadratic time, and `<a<a<a…` cubic: 600 characters
   // took 140 ms and 3,000 would take seconds.
-  const started = performance.now();
+  const started = cpuNow();
   assert.equal(plainSnippet(`<A${'!'.repeat(50_000)}`), `<A${'!'.repeat(50_000)}`);
   assert.equal(plainSnippet('<a'.repeat(20_000)), '<a'.repeat(20_000));
   assert.equal(plainSnippet('<a\t'.repeat(20_000)), Array(20_000).fill('<a').join(' '));
-  assert.ok(performance.now() - started < 1000, `took ${Math.round(performance.now() - started)} ms`);
+  const elapsed = cpuNow() - started;
+  assert.ok(elapsed < 1000, `took ${Math.round(elapsed)} ms`);
 });
 
 test('a highlighted substring does not become two words, or a detached full stop', () => {
