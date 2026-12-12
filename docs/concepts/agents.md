@@ -298,6 +298,9 @@ stratus agent new --format soul > my-agent.md   # generated identity, ready to e
 
 Two well-written example souls live in
 [`examples/souls/`](../../examples/souls) — they double as the format docs.
+The soul `agent new --format soul` prints pins the provider and model your
+config or `STRATUS_PROVIDER` names, so it runs on what this machine runs
+on; with nothing named it pins Claude.
 A soul's provider/model are hints for a run:
 [`--provider`/`--model` flags and `STRATUS_*` env vars still win](../reference/config.md).
 Under `stratus serve` each pin wins instead, and `STRATUS_PROVIDER` and

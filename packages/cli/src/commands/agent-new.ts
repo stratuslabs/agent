@@ -62,6 +62,19 @@ export const soulPinForNewAgent = (
 };
 
 /**
+ * The provider/model a soul's front matter gets from soulPinForNewAgent's
+ * answer: both or neither. Demo is never pinned, and neither is a provider
+ * with no model to name (a plugin's own default), so a run still follows
+ * whatever named it.
+ */
+const soulPinFields = (
+  pin: { provider?: StratusProviderName; model?: string },
+): { provider?: StratusProviderName; model?: string } =>
+  pin.provider !== undefined && pin.provider !== 'demo' && pin.model !== undefined
+    ? { provider: pin.provider, model: pin.model }
+    : {};
+
+/**
  * The global config after making a new agent the default. A provider is
  * written only when the config has none and something named one: with
  * nothing named, runs infer the signed-in provider, and writing a fallback
@@ -127,10 +140,9 @@ export const runAgentNew = async (
       const { location: configLocation, config: activeConfig } = await discoverActiveConfig(env, (message) => {
         writeLine(streams.stdout, `Note: ${message}.`);
       });
-      const { provider: soulProvider, model: soulModel } = soulPinForNewAgent(activeConfig, processEnv);
-      const soulPin = soulProvider !== undefined && soulProvider !== 'demo' && soulModel !== undefined
-        ? { provider: soulProvider, model: soulModel }
-        : {};
+      const pin = soulPinForNewAgent(activeConfig, processEnv);
+      const soulProvider = pin.provider;
+      const soulPin = soulPinFields(pin);
 
       const claimed = await claimSoulFile(
         env,
@@ -198,9 +210,21 @@ export const runAgentNew = async (
   }
 
   if (command.format === 'soul') {
-    streams.stdout.write(
-      formatSoul({ agent, provider: 'anthropic', model: defaultModelFor('anthropic') }),
-    );
+    // Pinned like the guided path's soul, so it runs on what this machine
+    // runs on: a soul's pin outranks the config's provider, and a Claude pin
+    // on a home set up for another provider failed every run. With nothing
+    // named it keeps the Claude pin this has always printed. Notes go to
+    // stderr: stdout is the soul file.
+    const { config: activeConfig } = await discoverActiveConfig(env, (message) => {
+      writeLine(streams.stderr, `Note: ${message}.`);
+    });
+    const pin = soulPinForNewAgent(activeConfig, readProcessEnv(env));
+    streams.stdout.write(formatSoul({
+      agent,
+      ...(pin.provider === undefined
+        ? { provider: 'anthropic', model: defaultModelFor('anthropic') }
+        : soulPinFields(pin)),
+    }));
     return 0;
   }
 
