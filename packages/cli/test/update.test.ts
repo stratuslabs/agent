@@ -102,6 +102,10 @@ test('parseCommand understands update and update --check', () => {
   assert.deepEqual(parseCommand(['update', '--check']), { command: 'update', check: true });
   assert.deepEqual(parseCommand(['update', '--help']), { command: 'help' });
   assert.throws(() => parseCommand(['update', '--force']), /Unknown option/);
+  assert.deepEqual(parseCommand(['update', '--drain-timeout', '600']), { command: 'update', check: false, drainTimeoutMs: 600_000 });
+  assert.deepEqual(parseCommand(['update', '--drain-timeout', '0.5', '--check']), { command: 'update', check: true, drainTimeoutMs: 500 });
+  assert.throws(() => parseCommand(['update', '--drain-timeout', '-1']), /Invalid value for --drain-timeout: -1/);
+  assert.throws(() => parseCommand(['update', '--drain-timeout']), /--drain-timeout/);
 });
 
 test('compareVersions orders dotted versions numerically, not lexically', () => {
@@ -404,6 +408,196 @@ test('update stops the service, upgrades, migrates, rewrites the unit with curre
 
   // Migrations ran and stamped the home directory.
   assert.equal((await readStateStamp({ homeDir: home })).schemaVersion, STATE_SCHEMA_VERSION);
+});
+
+/**
+ * A running service whose daemon answers the control API the way the test
+ * says, and exits a few status checks after it is asked to drain and stop —
+ * as one whose turns take a while to finish does. A start brings it back.
+ */
+const drainingDaemon = async (
+  home: string,
+  answer: {
+    version?: string;
+    /** Health never answers: the request ends only when its signal does. */
+    healthHangs?: boolean;
+    restart?: (body: Record<string, unknown>) => Response;
+    exitsAfterChecks?: number;
+    /** The manager's first stop fails on a job whose daemon already exited. */
+    refusesStoppedJob?: boolean;
+  },
+) => {
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'gateway.json'), JSON.stringify({ url: 'http://127.0.0.1:4123', pid: process.pid }));
+  await writeFile(path.join(home, '.stratus', 'gateway-token'), 'tok-1\n');
+  const calls: Array<{ path: string; body?: Record<string, unknown>; bounded: boolean }> = [];
+  const events: string[] = [];
+  let running = true;
+  let checksLeft: number | undefined;
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    const pathname = new URL(String(url)).pathname;
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    calls.push({ path: pathname, ...(body !== undefined ? { body } : {}), bounded: init?.signal instanceof AbortSignal });
+    if (pathname === '/api/v1/health' && answer.healthHangs === true) {
+      // What the request's timeout would end with, without the wait: a
+      // call with no signal would hang the update here for good.
+      if (!(init?.signal instanceof AbortSignal)) {
+        return new Promise<Response>(() => {});
+      }
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    if (pathname === '/api/v1/health') {
+      return Response.json({ ok: true, version: answer.version ?? CLI_VERSION });
+    }
+    if (pathname === '/api/v1/restart' && body !== undefined) {
+      if (answer.restart !== undefined) {
+        return answer.restart(body);
+      }
+      const response = Response.json({ stopping: true, ...body, inflight: 1, stop: true }, { status: 202 });
+      if (body.stop === true) {
+        events.push('drain asked');
+        checksLeft = answer.exitsAfterChecks ?? 2;
+      }
+      return response;
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+  const runner: ServiceRunner = async (command, args) => {
+    const asksRunning = (command === 'launchctl' && args[0] === 'print') || (command === 'systemctl' && args.includes('is-active'));
+    if (asksRunning) {
+      if (checksLeft !== undefined && running) {
+        if (checksLeft <= 0) {
+          // Exited once: a later start brings it back for good.
+          running = false;
+          checksLeft = undefined;
+          events.push('daemon exited');
+        } else {
+          checksLeft -= 1;
+        }
+      }
+      return command === 'launchctl'
+        ? { code: 0, stdout: running ? 'state = running' : 'state = not running', stderr: '' }
+        : { code: running ? 0 : 3, stdout: running ? 'active' : 'inactive', stderr: '' };
+    }
+    if (command === 'systemctl' && args.includes('is-enabled')) {
+      return { code: 0, stdout: 'enabled', stderr: '' };
+    }
+    if ((command === 'launchctl' && args[0] === 'bootout') || (command === 'systemctl' && args.includes('stop'))) {
+      if (!running && answer.refusesStoppedJob === true && !events.includes('manager refused to stop an exited job')) {
+        events.push('manager refused to stop an exited job');
+        return { code: 3, stdout: '', stderr: 'Boot-out failed: 3: No such process' };
+      }
+      events.push(running ? 'stopped by the manager' : 'manager stop after exit');
+      running = false;
+      checksLeft = undefined;
+    }
+    if ((command === 'launchctl' && (args[0] === 'bootstrap' || args[0] === 'kickstart'))
+      || (command === 'systemctl' && (args.includes('restart') || args.includes('start') || args.includes('enable')))) {
+      running = true;
+    }
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  await installService({ homeDir: home, cwd: home, execPath: process.execPath, scriptPath: path.join(home, 'bin.js'), execArgv: [], systemdBooted: true, run: runner, sleep: noServiceWait }, {});
+  // The install's own bootout is setup, not the update; and on launchd the
+  // update's unit rewrite boots the job out again later, so the tests read
+  // what happened up to the update's stop.
+  events.length = 0;
+  const env: CliEnvironment = {
+    homeDir: home,
+    cwd: home,
+    processEnv: {},
+    fetch: fetchImpl,
+    serviceSystemdBooted: true,
+    serviceRunner: runner,
+    serviceSleep: noServiceWait,
+    packageVersionFetcher: async () => CLI_VERSION,
+    installedVersionReader: async () => undefined,
+    packageInstaller: async () => {
+      throw new Error('nothing to install: this build is current');
+    },
+  };
+  return { env, calls, events };
+};
+
+test('update --drain-timeout asks the daemon to drain and stop, waits for it to exit, then updates', async () => {
+  const home = await freshHome();
+  const daemon = await drainingDaemon(home, { exitsAfterChecks: 3 });
+  const { streams, output } = createStreams();
+  const code = await runCli({ argv: ['update', '--drain-timeout', '600'], streams, env: daemon.env });
+  assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
+
+  assert.deepEqual(daemon.calls.filter((call) => call.path === '/api/v1/restart'), [
+    { path: '/api/v1/restart', body: { reason: 'stratus update', drainTimeoutMs: 600_000, stop: true }, bounded: true },
+  ]);
+  // The daemon left on its own, inside the window, before the update's
+  // own stop: that stop found nothing running to signal.
+  assert.deepEqual(daemon.events.slice(0, 3), ['drain asked', 'daemon exited', 'manager stop after exit']);
+  const drainingAt = output.stdout.indexOf('Draining: 1 turn(s) in flight get up to 600s to finish, then stratusd stops');
+  const stoppedAt = output.stdout.indexOf('stratusd drained and stopped.');
+  const stopAt = output.stdout.indexOf('Stopping stratusd for the update');
+  assert.ok(drainingAt !== -1 && stoppedAt > drainingAt && stopAt > stoppedAt, output.stdout);
+  assert.equal(output.stderr, '');
+});
+
+test('update --drain-timeout goes on when the manager will not stop a job whose daemon already exited', async () => {
+  const home = await freshHome();
+  const daemon = await drainingDaemon(home, { refusesStoppedJob: true });
+  const { streams, output } = createStreams();
+  const code = await runCli({ argv: ['update', '--drain-timeout', '600'], streams, env: daemon.env });
+  assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
+  assert.deepEqual(daemon.events.slice(0, 3), ['drain asked', 'daemon exited', 'manager refused to stop an exited job']);
+  assert.doesNotMatch(output.stderr, /Not updating while the daemon may still be running/);
+  assert.match(output.stdout, /Rewriting the service unit/);
+});
+
+test('update --drain-timeout falls back to the usual stop when the daemon outlives the drain\'s bound', async () => {
+  const home = await freshHome();
+  // Never exits on its own: twice the 5 s window plus the margin passes.
+  const daemon = await drainingDaemon(home, { exitsAfterChecks: Number.POSITIVE_INFINITY });
+  const { streams, output } = createStreams();
+  const code = await runCli({ argv: ['update', '--drain-timeout', '5'], streams, env: daemon.env });
+  assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
+  assert.match(output.stderr, /stratusd was still running 25s after it was asked to drain\. Stopping it the usual way instead, which gives running turns up to 30s\./);
+  assert.deepEqual(daemon.events.slice(0, 2), ['drain asked', 'stopped by the manager']);
+  assert.ok(output.stdout.includes('Stopping stratusd for the update'), output.stdout);
+});
+
+test('update --drain-timeout does not ask a daemon of another version, which would take it for a restart', async () => {
+  const home = await freshHome();
+  const daemon = await drainingDaemon(home, { version: '0.0.1' });
+  const { streams, output } = createStreams();
+  const code = await runCli({ argv: ['update', '--drain-timeout', '600'], streams, env: daemon.env });
+  assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
+  assert.deepEqual(daemon.calls.filter((call) => call.path === '/api/v1/restart'), []);
+  assert.match(output.stderr, new RegExp(`runs 0\\.0\\.1, not this CLI's ${CLI_VERSION.replaceAll('.', '\\.')}, so it may not know how to stop after a drain\\. Stopping it the usual way instead`));
+  assert.deepEqual(daemon.events.slice(0, 1), ['stopped by the manager']);
+});
+
+test('update --drain-timeout bounds its control API calls, so a daemon that never answers gets the usual stop', async () => {
+  const home = await freshHome();
+  const daemon = await drainingDaemon(home, { healthHangs: true });
+  const { streams, output } = createStreams();
+  const code = await runCli({ argv: ['update', '--drain-timeout', '600'], streams, env: daemon.env });
+  assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
+  assert.deepEqual(daemon.calls.map((call) => [call.path, call.bounded]), [['/api/v1/health', true]]);
+  assert.match(output.stderr, /Could not ask stratusd at http:\/\/127\.0\.0\.1:4123 to drain: .*timeout.*Stopping it the usual way instead/);
+  assert.deepEqual(daemon.events.slice(0, 1), ['stopped by the manager']);
+});
+
+test('update --drain-timeout stops the usual way when the daemon was already restarting or refuses', async () => {
+  for (const [restart, expected] of [
+    [() => Response.json({ restarting: true, reason: 'plugin enabled', drainTimeoutMs: 30_000, inflight: 0 }, { status: 202 }), /was already restarting, so it did not take the drain/],
+    [() => Response.json({ error: { code: 'not_restartable', message: 'stratusd is still starting; ask for a restart again once it is serving.' } }, { status: 409 }), /did not take the drain: stratusd is still starting/],
+  ] as const) {
+    const home = await freshHome();
+    const daemon = await drainingDaemon(home, { restart });
+    const { streams, output } = createStreams();
+    const code = await runCli({ argv: ['update', '--drain-timeout', '600'], streams, env: daemon.env });
+    assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
+    assert.match(output.stderr, expected);
+    assert.match(output.stderr, /Stopping it the usual way instead/);
+    assert.deepEqual(daemon.events.slice(0, 1), ['stopped by the manager']);
+  }
 });
 
 test('an unreachable npm still migrates and repairs the unit — the offline case is the repair case', async () => {

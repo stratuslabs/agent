@@ -16,6 +16,11 @@ export interface ParsedUpdateCommand {
   command: 'update';
   /** Report what an update would do — version, migrations, unit health — without doing any of it. */
   check: boolean;
+  /**
+   * Let running turns finish for up to this long before the update stops
+   * the daemon, instead of the service manager's fixed 30 s drain.
+   */
+  drainTimeoutMs?: number;
 }
 
 export interface ParsedServiceCommand {
@@ -71,7 +76,9 @@ export const parseDoctorCommand = (rest: string[]): ParsedDoctorCommand | Parsed
 
 export const parseUpdateCommand = (rest: string[]): ParsedUpdateCommand | ParsedHelpCommand => {
   let check = false;
-  for (const token of rest) {
+  let drainTimeoutMs: number | undefined;
+  for (let index = 0; index < rest.length; index += 1) {
+    const token = rest[index];
     if (!token) {
       continue;
     }
@@ -82,9 +89,18 @@ export const parseUpdateCommand = (rest: string[]): ParsedUpdateCommand | Parsed
       check = true;
       continue;
     }
+    if (token === '--drain-timeout') {
+      const seconds = Number(readOptionValue(rest, index, '--drain-timeout'));
+      if (!Number.isFinite(seconds) || seconds < 0) {
+        throw new Error(`Invalid value for --drain-timeout: ${rest[index + 1] ?? '(missing)'}`);
+      }
+      drainTimeoutMs = Math.round(seconds * 1000);
+      index += 1;
+      continue;
+    }
     throw new Error(`Unknown option: ${token}`);
   }
-  return { command: 'update', check };
+  return { command: 'update', check, ...(drainTimeoutMs !== undefined ? { drainTimeoutMs } : {}) };
 };
 
 export const parseServiceCommand = (rest: string[]): ParsedServiceCommand | ParsedHelpCommand => {

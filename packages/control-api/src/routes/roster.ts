@@ -577,18 +577,27 @@ export const rosterRoutes: Route[] = [
       if (drainTimeoutMs !== undefined && (typeof drainTimeoutMs !== 'number' || !Number.isInteger(drainTimeoutMs) || drainTimeoutMs < 0)) {
         throw new ApiError(400, 'invalid_body', '"drainTimeoutMs" must be a non-negative whole number of milliseconds when present.');
       }
+      if (body.stop !== undefined && typeof body.stop !== 'boolean') {
+        throw new ApiError(400, 'invalid_body', '"stop" must be true or false when present.');
+      }
+      const stop = body.stop === true;
       // Before anything is announced: a refused restart leaves the daemon
       // serving, where one refused after the drain leaves nothing serving.
-      try {
-        await context.gateway.checkRestart();
-      } catch (error) {
-        throw new ApiError(409, 'not_restartable', error instanceof Error ? error.message : String(error));
+      // Not for a stop, which starts no replacement to refuse the config:
+      // its caller starts the daemon again and answers for that start.
+      if (!stop) {
+        try {
+          await context.gateway.checkRestart();
+        } catch (error) {
+          throw new ApiError(409, 'not_restartable', error instanceof Error ? error.message : String(error));
+        }
       }
       let status;
       try {
         status = context.gateway.restart({
           ...(reason !== undefined ? { reason } : {}),
           ...(typeof drainTimeoutMs === 'number' ? { drainTimeoutMs } : {}),
+          ...(stop ? { stop: true } : {}),
         });
       } catch (error) {
         if (error instanceof RestartUnsupportedError) {
@@ -599,7 +608,9 @@ export const rosterRoutes: Route[] = [
       // Accepted, not done: the drain runs after this response leaves, and
       // this connection is one of the things it closes.
       context.response.statusCode = 202;
-      return { restarting: true, ...status };
+      // `stop` in the status is the answer a caller asking to stop checks:
+      // a restart already under way reports its own terms, without it.
+      return status.stop === true ? { stopping: true, ...status } : { restarting: true, ...status };
     },
   },
 ];

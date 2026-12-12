@@ -56,6 +56,14 @@ export interface RestartRequest {
   reason?: string;
   /** Overrides the gateway's drain window for this restart. */
   drainTimeoutMs?: number;
+  /**
+   * Stop for good once the drain is over, instead of coming back: the same
+   * window and refusal of new work, then the host is told `stop: true` and
+   * starts nothing. For a caller that has to stop the daemon and will
+   * start it itself (`stratus update`), so long turns get the window a
+   * restart gives rather than a stop signal's fixed one.
+   */
+  stop?: boolean;
 }
 
 /** What `restart()` announced: the terms the drain is running under. */
@@ -64,6 +72,8 @@ export interface RestartStatus {
   drainTimeoutMs: number;
   /** Turns that were running when the restart was announced. */
   inflight: number;
+  /** Present when the drain ends in a stop rather than a restart. */
+  stop?: true;
 }
 
 /** What the host is handed once the daemon has stopped for a restart. */
@@ -80,6 +90,8 @@ export interface RestartOutcome {
    * browser or a socket.
    */
   drained: boolean;
+  /** The request asked to stop after the drain: the host starts nothing. */
+  stop?: true;
 }
 
 /** Whether the daemon is taking new work. */

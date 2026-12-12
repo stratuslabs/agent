@@ -2608,6 +2608,51 @@ test('an announced restart is accepted, refuses the next message, and reaches th
   }
 });
 
+test('a drain that ends in a stop skips the restart preflight, refuses as a stop, and tells the host to stay down', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  let handOff!: (outcome: { drained: boolean; reason?: string; stop?: true }) => void;
+  const handed = new Promise<{ drained: boolean; reason?: string; stop?: true }>((resolve) => { handOff = resolve; });
+  let preflights = 0;
+  const harness = await startApi({
+    home,
+    gateway: {
+      onRestart: (outcome) => handOff(outcome),
+      // A replacement that would refuse its config is a restart's problem,
+      // not a stop's: the caller that stops the daemon starts it itself.
+      restartPreflight: async () => {
+        preflights += 1;
+        throw new Error('the config would not load');
+      },
+    },
+  });
+  try {
+    const invalid = await harness.call('/api/v1/restart', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ stop: 'yes' }),
+    });
+    assert.equal(invalid.status, 400);
+
+    const accepted = await harness.call('/api/v1/restart', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reason: 'stratus update', drainTimeoutMs: 5000, stop: true }),
+    });
+    assert.equal(accepted.status, 202);
+    assert.deepEqual(await json(accepted), { stopping: true, reason: 'stratus update', drainTimeoutMs: 5000, inflight: 0, stop: true });
+    assert.equal(preflights, 0);
+
+    await assert.rejects(
+      harness.gateway.dispatch({ sessionId: 's-late', agentId: 'ava', userMessage: 'hello' }),
+      (error: Error & { restarting?: boolean }) => error.restarting === false && /stopping/.test(error.message),
+    );
+    assert.deepEqual(await handed, { reason: 'stratus update', drained: true, stop: true });
+  } finally {
+    await harness.stop();
+  }
+});
+
 test('a daemon whose host cannot restart it says so as 501, not as a failure', async () => {
   const harness = await startApi();
   try {

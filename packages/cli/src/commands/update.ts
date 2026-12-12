@@ -28,7 +28,13 @@ import {
   stopService,
   type ServiceActionResult,
 } from '../service.ts';
-import { legacyDaemonServing, serviceEnvFor } from '../daemon.ts';
+import {
+  callRunningGateway,
+  gatewayErrorMessage,
+  legacyDaemonServing,
+  runningGatewayBase,
+  serviceEnvFor,
+} from '../daemon.ts';
 import { installedUnitConfigError } from './service.ts';
 import type { CliStreams, CliEnvironment, UpdateResume } from '../environment.ts';
 import { writeLine, pathExists } from '../io.ts';
@@ -226,6 +232,105 @@ export const runUpdate = async (
         : 'stratusd could not be restarted either — bring it back with `stratus service start`.');
     }
     return 1;
+  }
+};
+
+/**
+ * How long each control API call of a drain-then-stop may take, the
+ * response body included. Neither should take long — the stop is answered
+ * before the drain starts — and a daemon that accepts the connection but
+ * never answers must not hold the update ahead of its fallback.
+ */
+const DRAIN_REQUEST_TIMEOUT_MS = 10_000;
+/** How often a drain-then-stop asks the service manager whether the daemon has exited. */
+const DRAIN_CHECK_INTERVAL_MS = 1000;
+/**
+ * Past the gateway's own bound on a drain (the window, then one more window
+ * for what it aborted and the rest of the shutdown), the time a process
+ * takes to flush its log and exit. The same margin the units' stop timeout
+ * leaves over the default 30 s drain.
+ */
+const DRAIN_EXIT_MARGIN_MS = 15_000;
+
+/**
+ * `stratus update --drain-timeout`: before the update's own stop, ask the
+ * running daemon to drain for that long and then stop, and wait for it to
+ * exit. The service manager's stop is a signal whose drain is fixed at
+ * 30 s, with a kill past the unit's stop timeout; a drain asked of the
+ * daemon itself has the window the operator gave, and a turn longer than
+ * 30 s finishes instead of being cut. The daemon exits with status 0,
+ * which neither unit restarts, so the stop below finds it already down.
+ *
+ * Every way this cannot happen falls through to that usual stop, said as
+ * such, so an update with the flag is never worse than one without: no
+ * control API to ask, a daemon of another version (one older than this
+ * build would take the request for a restart and come back), a refusal,
+ * or a daemon still running past the drain's bound.
+ */
+const drainBeforeStop = async (
+  drainTimeoutMs: number,
+  streams: CliStreams,
+  env: CliEnvironment,
+  serviceEnv: ReturnType<typeof serviceEnvFor>,
+): Promise<boolean> => {
+  const usual = (why: string): false => {
+    writeLine(streams.stderr, `${why} Stopping it the usual way instead, which gives running turns up to 30s.`);
+    return false;
+  };
+  const base = await runningGatewayBase(env, {});
+  if (!base) {
+    return usual('Could not ask stratusd to drain: no running daemon published its control API address.');
+  }
+  try {
+    const health = await callRunningGateway(env, {}, base, '/api/v1/health', undefined, 'GET', AbortSignal.timeout(DRAIN_REQUEST_TIMEOUT_MS));
+    const version = health.ok ? (await health.json() as { version?: unknown }).version : undefined;
+    if (version !== CLI_VERSION) {
+      return usual(typeof version === 'string'
+        ? `stratusd at ${base} runs ${version}, not this CLI's ${CLI_VERSION}, so it may not know how to stop after a drain.`
+        : `Could not read the version of stratusd at ${base}, so it may not know how to stop after a drain.`);
+    }
+    const response = await callRunningGateway(
+      env,
+      {},
+      base,
+      '/api/v1/restart',
+      { reason: 'stratus update', drainTimeoutMs, stop: true },
+      'POST',
+      AbortSignal.timeout(DRAIN_REQUEST_TIMEOUT_MS),
+    );
+    if (!response.ok) {
+      return usual(`stratusd at ${base} did not take the drain: ${await gatewayErrorMessage(response)}`);
+    }
+    const status = await response.json() as { inflight?: number; drainTimeoutMs?: number; stop?: unknown };
+    if (status.stop !== true) {
+      // A restart already under way answers with its own terms, and this
+      // request did not change them: that daemon is coming back.
+      return usual(`stratusd at ${base} was already restarting, so it did not take the drain.`);
+    }
+    const window = status.drainTimeoutMs ?? drainTimeoutMs;
+    writeLine(
+      streams.stdout,
+      `Draining: ${status.inflight ?? 0} turn(s) in flight get up to ${Math.round(window / 1000)}s to finish, then stratusd stops…`,
+    );
+    const sleep = env.serviceSleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
+    const bound = 2 * window + DRAIN_EXIT_MARGIN_MS;
+    // Bounded twice: by the clock, so a manager that is slow to answer the
+    // status read does not stretch the wait past the bound, and by the
+    // number of checks, which is the same bound when each read is quick.
+    const deadline = Date.now() + bound;
+    const checks = Math.ceil(bound / DRAIN_CHECK_INTERVAL_MS);
+    for (let check = 0; check < checks && Date.now() < deadline; check += 1) {
+      // Not running is the only answer that ends the wait: a manager that
+      // could not say is asked again, and the usual stop is the fallback.
+      if ((await readServiceStatus(serviceEnv))?.running === false) {
+        writeLine(streams.stdout, 'stratusd drained and stopped.');
+        return true;
+      }
+      await sleep(DRAIN_CHECK_INTERVAL_MS);
+    }
+    return usual(`stratusd was still running ${Math.round(bound / 1000)}s after it was asked to drain.`);
+  } catch (error) {
+    return usual(`Could not ask stratusd at ${base} to drain: ${error instanceof Error ? error.message : String(error)}`);
   }
 };
 
@@ -467,12 +572,17 @@ const runUpdateSteps = async (
   if (wasRunning && resume === undefined) {
     // No daemon may hold the session database while state migrates — this
     // bracket is the one place an update could otherwise lose data.
+    const drained = command.drainTimeoutMs !== undefined
+      && await drainBeforeStop(command.drainTimeoutMs, streams, env, serviceEnv);
     out('Stopping stratusd for the update…');
     const stopped = await stopService(serviceEnv);
     for (const message of stopped.messages) {
       writeLine(stopped.ok ? streams.stdout : streams.stderr, message);
     }
-    if (!stopped.ok) {
+    // A manager that will not stop a job whose daemon already exited is
+    // not a daemon still running: asked again, a "not running" lets the
+    // update go on, where refusing would leave the drained daemon down.
+    if (!stopped.ok && !(drained && (await readServiceStatus(serviceEnv))?.running === false)) {
       writeLine(streams.stderr, 'Not updating while the daemon may still be running.');
       return 1;
     }
