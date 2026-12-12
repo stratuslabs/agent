@@ -165,6 +165,13 @@ interface CronFields {
    */
   domRestricted: boolean;
   dowRestricted: boolean;
+  /**
+   * Whether the minute or hour field starts with `*`, steps included. As in
+   * vixie cron, such a cron runs by the clock through an hour that clocks
+   * falling back repeat, so it fires in both passes; a fixed-time cron
+   * (`30 1 * * *`) fires once, in the first.
+   */
+  wildcardTime: boolean;
 }
 
 const parseCronField = (
@@ -239,6 +246,7 @@ export const parseCronExpression = (expression: string): CronFields => {
     daysOfWeek,
     domRestricted: dom !== '*',
     dowRestricted: dow !== '*',
+    wildcardTime: minute.startsWith('*') || hour.startsWith('*'),
   };
 };
 
@@ -258,11 +266,34 @@ const cronDayMatches = (fields: CronFields, month: number, dayOfMonth: number, d
   return fields.domRestricted ? domMatch : fields.dowRestricted ? dowMatch : true;
 };
 
+/** The most a clock change can move local time and still count as one (vixie cron's limit). */
+const CLOCK_CHANGE_MAX_MS = 3 * 3_600_000;
+
+/**
+ * The second pass of a local minute when clocks fall back and repeat it,
+ * else undefined. `first` is the minute as `new Date(y, m, d, h, min)`
+ * builds it, which for a repeated time is always the first pass.
+ */
+const secondPassOf = (first: Date): Date | undefined => {
+  // The offset grows across a fall-back (EDT 240 to EST 300 minutes).
+  const later = new Date(first.getTime() + CLOCK_CHANGE_MAX_MS);
+  const shiftMs = (later.getTimezoneOffset() - first.getTimezoneOffset()) * 60_000;
+  if (shiftMs <= 0) {
+    return undefined;
+  }
+  const second = new Date(first.getTime() + shiftMs);
+  return second.getDate() === first.getDate()
+    && second.getHours() === first.getHours()
+    && second.getMinutes() === first.getMinutes()
+    ? second
+    : undefined;
+};
+
 const nextCronFire = (fields: CronFields, after: Date): Date | undefined => {
-  // Strictly after `after`, at minute granularity.
-  const start = new Date(after.getTime());
-  start.setSeconds(0, 0);
-  start.setMinutes(start.getMinutes() + 1);
+  // Strictly after `after`, at minute granularity. Counted on the absolute
+  // clock: local-time arithmetic inside a repeated hour lands on its first
+  // pass, which can be before `after`.
+  const start = new Date((Math.floor(after.getTime() / 60_000) + 1) * 60_000);
 
   const dayMatches = (date: Date): boolean =>
     cronDayMatches(fields, date.getMonth() + 1, date.getDate(), date.getDay());
@@ -273,13 +304,27 @@ const nextCronFire = (fields: CronFields, after: Date): Date | undefined => {
   const day = new Date(start.getFullYear(), start.getMonth(), start.getDate());
   for (let offset = 0; offset < CRON_SEARCH_DAYS; offset += 1) {
     if (dayMatches(day)) {
+      // Local minutes come in clock order, and so do their first passes. A
+      // second pass comes later than its first but can come before a later
+      // minute's first, so the earliest one due is held until a first pass
+      // is due too, and the earlier of the two wins.
+      let secondPass: Date | undefined;
       for (const hour of hours) {
         for (const minute of minutes) {
           const candidate = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, minute);
-          if (candidate >= start && candidate > after) {
-            return candidate;
+          if (candidate >= start) {
+            return secondPass !== undefined && secondPass < candidate ? secondPass : candidate;
+          }
+          if (fields.wildcardTime && secondPass === undefined) {
+            const second = secondPassOf(candidate);
+            if (second !== undefined && second >= start) {
+              secondPass = second;
+            }
           }
         }
+      }
+      if (secondPass !== undefined) {
+        return secondPass;
       }
     }
     day.setDate(day.getDate() + 1);
@@ -352,6 +397,11 @@ const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const cronFiresOnlyWhen = (narrower: CronFields, wider: CronFields): boolean => {
   const inside = (a: Set<number>, b: Set<number>): boolean => [...a].every((value) => b.has(value));
   if (!inside(narrower.minutes, wider.minutes) || !inside(narrower.hours, wider.hours)) {
+    return false;
+  }
+  // A wildcard cron also fires in the second pass of a repeated hour, where
+  // a fixed-time one doesn't.
+  if (narrower.wildcardTime && !wider.wildcardTime) {
     return false;
   }
   for (let month = 1; month <= 12; month += 1) {

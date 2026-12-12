@@ -92,6 +92,100 @@ test('day-of-month and day-of-week are OR when both are restricted (vixie semant
   assert.deepEqual(next, new Date(2026, 0, 19, 9, 0));
 });
 
+/**
+ * Runs `body` with the process's local zone set to `timeZone`. Node rereads
+ * TZ when it is assigned, so local-time Dates follow it at once.
+ */
+const inTimeZone = (timeZone: string, body: () => void): void => {
+  const saved = process.env.TZ;
+  process.env.TZ = timeZone;
+  try {
+    body();
+  } finally {
+    if (saved === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = saved;
+    }
+  }
+};
+
+/** The next `count` firings of a cron after `fromIso`, as ISO strings. */
+const cronFirings = (expression: string, fromIso: string, count: number): string[] => {
+  const firings: string[] = [];
+  let after = new Date(fromIso);
+  for (let index = 0; index < count; index += 1) {
+    const next = nextFireAfter({ kind: 'cron', expression }, after);
+    assert.ok(next, `"${expression}" fires after ${after.toISOString()}`);
+    firings.push(next.toISOString());
+    after = next;
+  }
+  return firings;
+};
+
+// US Eastern in 2025: clocks fell back at 06:00Z on Nov 2 (02:00 EDT became
+// 01:00 EST, so 01:00-01:59 happened twice) and sprang forward at 07:00Z on
+// Mar 9 (02:00 EST became 03:00 EDT, so 02:00-02:59 never happened).
+test('when clocks fall back, a cron with a wildcard minute or hour fires through the repeated hour too (vixie)', () => {
+  inTimeZone('America/New_York', () => {
+    assert.equal(new Date('2025-11-02T06:00:00Z').getHours(), 1, 'the zone applied');
+    // Hourly: 01:00 EDT, 01:00 EST, 02:00 EST. Never two hours without a firing.
+    assert.deepEqual(cronFirings('0 * * * *', '2025-11-02T04:30:00Z', 3), [
+      '2025-11-02T05:00:00.000Z',
+      '2025-11-02T06:00:00.000Z',
+      '2025-11-02T07:00:00.000Z',
+    ]);
+    assert.deepEqual(cronFirings('14,44 * * * *', '2025-11-02T04:50:00Z', 5), [
+      '2025-11-02T05:14:00.000Z',
+      '2025-11-02T05:44:00.000Z',
+      '2025-11-02T06:14:00.000Z',
+      '2025-11-02T06:44:00.000Z',
+      '2025-11-02T07:14:00.000Z',
+    ]);
+    // A wildcard minute in a fixed hour runs through both passes of that hour.
+    assert.deepEqual(cronFirings('*/30 1 * * *', '2025-11-02T04:00:00Z', 5), [
+      '2025-11-02T05:00:00.000Z',
+      '2025-11-02T05:30:00.000Z',
+      '2025-11-02T06:00:00.000Z',
+      '2025-11-02T06:30:00.000Z',
+      '2025-11-03T06:00:00.000Z',
+    ]);
+    // Asked from inside the second pass, the next firing is the next minute of it.
+    assert.equal(
+      nextFireAfter({ kind: 'cron', expression: '* * * * *' }, new Date('2025-11-02T06:00:30Z'))?.toISOString(),
+      '2025-11-02T06:01:00.000Z',
+    );
+  });
+});
+
+test('when clocks fall back, a fixed-time cron fires once, on the first pass', () => {
+  inTimeZone('America/New_York', () => {
+    assert.deepEqual(cronFirings('30 1 * * *', '2025-11-01T12:00:00Z', 2), [
+      '2025-11-02T05:30:00.000Z', // 01:30 EDT
+      '2025-11-03T06:30:00.000Z', // 01:30 EST the next night
+    ]);
+    // From inside the repeated hour, 01:30 EST is not a second firing.
+    assert.equal(
+      nextFireAfter({ kind: 'cron', expression: '30 1 * * *' }, new Date('2025-11-02T06:10:00Z'))?.toISOString(),
+      '2025-11-03T06:30:00.000Z',
+    );
+  });
+});
+
+test('when clocks spring forward, a cron skips the missing hour and a missing time runs at the next real one', () => {
+  inTimeZone('America/New_York', () => {
+    assert.deepEqual(cronFirings('0 * * * *', '2025-03-09T05:30:00Z', 3), [
+      '2025-03-09T06:00:00.000Z', // 01:00 EST
+      '2025-03-09T07:00:00.000Z', // 03:00 EDT, an hour later
+      '2025-03-09T08:00:00.000Z',
+    ]);
+    assert.deepEqual(cronFirings('30 2 * * *', '2025-03-08T12:00:00Z', 2), [
+      '2025-03-09T07:30:00.000Z', // no 02:30 that night: 03:30 EDT
+      '2025-03-10T06:30:00.000Z',
+    ]);
+  });
+});
+
 test('describeCadence renders the operator-facing line', () => {
   assert.equal(describeCadence({ kind: 'every', intervalMs: 1_800_000 }), 'every 30m');
   assert.equal(describeCadence({ kind: 'cron', expression: '0 7 * * *' }), 'cron 0 7 * * *');
@@ -156,6 +250,17 @@ test('a cron schedule takes only a cron that fires at some of the times it alrea
   assert.throws(() => planScheduleExtension(mondays, { kind: 'cron', expression: '0 9 1 * 1' }, now), /fires at times/);
   const firstsAndMondays = recurring({ kind: 'cron', expression: '0 9 1 * 1' }, new Date(2026, 0, 19, 9, 0).toISOString());
   assert.deepEqual(planScheduleExtension(firstsAndMondays, { kind: 'cron', expression: '0 9 * * 1' }, now), new Date(2026, 0, 19, 9, 0));
+});
+
+test('slowing a fixed-time cron to a wildcard one is refused, since the wildcard one also fires in a repeated hour', () => {
+  const now = new Date(2026, 0, 15, 21, 15);
+  // The same minutes and hours, but `*/30` fires through both passes of a
+  // repeated 01:00 hour where `0,30` fires once.
+  const fixed = recurring({ kind: 'cron', expression: '0,30 1 * * *' }, new Date(2026, 0, 16, 1, 0).toISOString());
+  assert.throws(() => planScheduleExtension(fixed, { kind: 'cron', expression: '*/30 1 * * *' }, now), /fires at times/);
+  // The other way drops those second-pass firings, so it is slower.
+  const wildcard = recurring({ kind: 'cron', expression: '*/30 1 * * *' }, new Date(2026, 0, 16, 1, 0).toISOString());
+  assert.deepEqual(planScheduleExtension(wildcard, { kind: 'cron', expression: '0,30 1 * * *' }, now), new Date(2026, 0, 16, 1, 0));
 });
 
 test('a one-shot and an event trigger cannot be slowed', () => {
