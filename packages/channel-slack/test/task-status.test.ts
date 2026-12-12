@@ -276,8 +276,7 @@ test('a turn having posted sets the words again even when they have not changed,
 
 test('a turn that shows no status of its own yet leaves the task\'s words up, still this holder\'s to take down', async () => {
   const { web, sent } = fakeWeb();
-  // A judged turn: it puts up no status until its first tool call, so
-  // nothing of its own is showing when it begins.
+  // Nothing of its own is showing when it begins.
   const status = createTaskStatus({ warn: () => {}, turnShowing: () => false, headTarget: () => target(web) });
   status.started('s1', 't1');
   status.activity(activity('s1', 't1', 'searching the web'));

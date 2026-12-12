@@ -493,8 +493,6 @@ export class ReplyRenderer {
   private finalized = false;
   /** How many `message.say` lines this turn has sent; see {@link SAY_LIMIT_PER_TURN}. */
   private saidMidTask = 0;
-  /** A judged turn's status, waiting on its first tool call; see `showLoading`. */
-  private loadOnFirstTool = false;
   /** Whether any upload or tool post of this turn's landed — a file or a card is something said, placeholder or not. */
   private uploaded = false;
   /**
@@ -674,20 +672,13 @@ export class ReplyRenderer {
   /**
    * Show Slack's loading status for this turn, and keep it up until the
    * turn is finalized. Not for a streaming turn, which has its placeholder.
-   * One nobody asked for waits for its first tool call: "is thinking…"
-   * over every turn that only decides to say nothing is the interruption
-   * silence exists to avoid, but one that went to work was missing its
-   * status.
+   * One nobody asked for shows it too, while it decides whether to answer:
+   * waiting for its first tool call left seconds with no sign the message
+   * was taken. A status, unlike a placeholder, leaves no trace in the
+   * thread, and one that ends silent clears it (see `finalizeInOrder`).
    */
   showLoading(head: boolean): void {
     if (this.streaming || this.loading || this.finalized) {
-      return;
-    }
-    if (this.lazy) {
-      // Shown once it calls its first tool instead: by then it
-      // is working on something, and a status, unlike a placeholder,
-      // leaves no trace when the turn still ends silent.
-      this.loadOnFirstTool = true;
       return;
     }
     this.loading = true;
@@ -769,16 +760,6 @@ export class ReplyRenderer {
   /** Whether this turn posts through `web`: the same agent's app. */
   postsAs(web: SlackWebLike): boolean {
     return web === this.web;
-  }
-
-  /**
-   * Whether this turn has a status of its own up, or puts one up as it
-   * begins. A judged turn has none until its first tool call (see
-   * `showLoading`), and may end without ever having one: until then,
-   * whatever else the thread's status shows is not this turn's to replace.
-   */
-  get showsStatus(): boolean {
-    return !this.loadOnFirstTool;
   }
 
   /** Where this turn's status shows, for the conversation's background tasks once it has posted. */
@@ -983,13 +964,6 @@ export class ReplyRenderer {
       this.flushInterim(ofThisTurn);
       if (ofThisTurn && this.turnStarted) {
         this.toolCalled = true;
-        // Running, so at the head of its session: nothing of a turn ahead
-        // is left for this status to overwrite.
-        if (this.loadOnFirstTool && !this.finalized) {
-          this.loadOnFirstTool = false;
-          this.loading = true;
-          this.publishLoading();
-        }
       }
       this.scheduleEdit();
       return;
@@ -1441,8 +1415,7 @@ export class ReplyRenderer {
       // has spoken, for the thread rule.
       await this.editChain;
       await this.uploadChain;
-      // A status it showed from its first tool has no post to take it
-      // down, so it is cleared here.
+      // Its status has no post to take it down, so it is cleared here.
       if (hadStatus) {
         this.setStatus('');
         await this.statusChain;
