@@ -512,6 +512,45 @@ test('the watchdog aborts a stalled streaming turn and fails the session cleanly
   }
 });
 
+test('an idle timeout past the timer range is clamped, not an abort a millisecond in', async () => {
+  // setTimeout turns anything above ~24.8 days into a 1ms delay, so a
+  // watchdog set to "practically never" would stop every streaming turn
+  // before its provider could answer — the opposite of what it asked for.
+  const home = await newHome();
+  await writeSoul(home, 'slow.md', '---\nname: Slow\nprovider: anthropic\nmodel: model-slow\n---\n\nYou answer after a moment.\n');
+  const fetchImpl = ((_url: unknown, init?: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(anthropicSseText('answered')), 50);
+      init?.signal?.addEventListener('abort', () => {
+        clearTimeout(timer);
+        reject(new DOMException('aborted', 'AbortError'));
+      }, { once: true });
+    })) as typeof fetch;
+  const env = { homeDir: home, cwd: home, processEnv: { ANTHROPIC_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  const warnings: string[] = [];
+  const gateway = createGateway({ env, idleTimeoutMs: 2_592_000_000, warn: (line) => warnings.push(line) });
+  await gateway.start();
+  try {
+    const session = await gateway.dispatch({ sessionId: 'idle-clamp-1', agentId: 'slow', userMessage: 'take a moment' });
+    assert.equal(session.status, 'completed');
+    assert.deepEqual(warnings.filter((line) => line.startsWith('watchdog:')), []);
+    assert.ok(
+      warnings.some((line) => /idle timeout 2592000000ms is above Node's maximum timer delay/.test(line)),
+      `expected a clamp warning, got ${JSON.stringify(warnings)}`,
+    );
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('an idle timeout of NaN is refused rather than armed as a 1ms watchdog', async () => {
+  const home = await newHome();
+  assert.throws(
+    () => createGateway({ env: { homeDir: home, cwd: home, processEnv: {} }, idleTimeoutMs: Number.NaN }),
+    /idleTimeoutMs must be a number of milliseconds/,
+  );
+});
+
 // A wall-clock time limit per turn, on top of the idle watchdog,
 // which stays off for a provider that doesn't stream and so can't tell a
 // stall from a slow answer.
