@@ -96,6 +96,24 @@ test('generate runs a turn through the Codex SDK and returns the reply text', as
   assert.match(config.developer_instructions ?? '', /The user prefers short answers\./);
 });
 
+test('the step limit Codex is told is the hosted tool-call budget it enforces', async () => {
+  // Codex counts its budget per hosted tool call and has no auto-continue,
+  // so the runner's limit in responses, renewal included, would promise
+  // work it cannot do: one response with every call spends it all.
+  const { runTurn, calls } = createFakeRunTurn(successEvents('Hi.'));
+  const provider = createCodexProvider({ runTurn, maxTurns: 5 });
+
+  await provider.generate({ session: createSession(), runtime: { workspace: '/w', steps: { limit: 40, renews: true } } });
+  const prompt = (calls[0]!.clientOptions.config as CapturedConfig).developer_instructions ?? '';
+  assert.match(prompt, /Each message you get may make up to 5 tool calls\. Past that, a call is refused, and you answer with what you have\./);
+  assert.doesNotMatch(prompt, /a step being|usually get/);
+
+  // A host that passed no runtime is told no limit, as before.
+  await provider.generate({ session: createSession() });
+  const bare = (calls[1]!.clientOptions.config as CapturedConfig).developer_instructions ?? '';
+  assert.doesNotMatch(bare, /tool calls\. Past that/);
+});
+
 test('the Codex path sends the shared defaults the host resolved', async () => {
   const { runTurn, calls } = createFakeRunTurn(successEvents('Hi.'));
   const provider = createCodexProvider({ runTurn });

@@ -293,6 +293,34 @@ export interface AgentRuntimeContext {
    * agent so (`FIRING_NOTE`).
    */
   firing?: boolean;
+  /**
+   * The step limit this turn runs under. Set by the runner on the request
+   * it hands the provider, over anything a host put here, since the runner
+   * is what enforces it and a host's guess could tell the model a budget
+   * it does not have. The runtime section states it, so a model pacing
+   * long work knows the ceiling before it reaches it.
+   */
+  steps?: AgentStepLimit;
+}
+
+/**
+ * How many steps one message may take, as the runner enforces them
+ * (`AgentRunnerOptions.maxTurns` and `autoContinue`), or as a provider
+ * that hosts its own loop restates them in the unit it counts.
+ */
+export interface AgentStepLimit {
+  limit: number;
+  /**
+   * What one step is: a provider `response`, with any tool calls in it
+   * (the default, and what the runner counts), or a single hosted
+   * `tool-call`, for a harness that counts those instead.
+   */
+  unit?: 'response' | 'tool-call';
+  /**
+   * Running out while still working can earn another `limit`: auto-continue
+   * is on. Responses only; no harness that counts calls renews them.
+   */
+  renews?: boolean;
 }
 
 /**

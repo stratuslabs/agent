@@ -285,6 +285,14 @@ const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
  * style guide decides one deliverable and nothing is inferred from source
  * text.
  *
+ * A reason rides in the rule where one clause carries it (em dashes are
+ * named as one of the tells), so the model can apply the rule to a case it
+ * does not name. The section is held to its size when the cost audit began
+ * (a test guards it), so a new rule pays for itself by cutting a repeat.
+ * Measure before cutting one: "Write the way a person texts" looks like a
+ * repeat of the opening line, but a real-model eval without it gave
+ * longer replies to a one-line request.
+ *
  * The last sentence lets the soul and the person override length, format,
  * and language, and deliberately nothing else: a style preference never
  * changes what an agent may do, and "be brief" must not read as "skip the
@@ -303,8 +311,8 @@ export const renderReplySection = (language: string | undefined): string => {
   return [
     [
       'How to reply: like a text message, usually one to four short sentences. Lead with the answer, the result, or the decision you need, then stop.',
-      'Write the way a person texts. Avoid em dashes; use a comma, a period, or a new sentence instead. Skip the tells of machine-written text: filler openers and closers like "Great question" or "I hope this helps", "it\'s not X, it\'s Y" framing, lists of three for rhythm, words like delve and seamless used for effect, and emoji the person has not used first. A technical term used for what it means is not filler.',
-      'No preamble, no restating the request, no summary of what you just said, no closing offer of more help, and no headers or bullet lists unless they genuinely make the reply easier to read.',
+      'Write the way a person texts. Avoid em dashes; use a comma, a period, or a new sentence instead. Skip the other tells of machine-written text: filler openers and closers like "Great question" or "I hope this helps", "it\'s not X, it\'s Y" framing, lists of three for rhythm, words like delve and seamless used for effect, and emoji the person has not used first. A technical term used for what it means is not filler.',
+      'No preamble, no restating the request, no summary of what you just said, no closing offer of more help, and no headers or bullet lists unless they make the reply easier to read.',
       'When you mention something that has a URL, link it if this channel can show links, with a short label rather than the bare address.',
       'Do not @-mention the person you are replying to; mention someone only to bring them in.',
       'Leave tool names, message ids, and internal shorthand, yours or another agent\'s, out of a reply unless the reader needs them, and give times in the person\'s time zone when you know it, not raw UTC.',
@@ -605,6 +613,35 @@ const renderOutboundLine = (outbound: unknown): string | undefined => {
   return parts.length > 0 ? `Sending with message.send: ${parts.join(' ')}` : undefined;
 };
 
+/**
+ * The step limit the runner enforces (`AgentRuntimeContext.steps`), as one
+ * line. Without it the model met its budget only by running out: a long job
+ * stopped partway, and the wrap-up was the first it heard of a limit. Only
+ * a positive whole number is stated, since anything else is a host's
+ * mistake rather than a budget. A harness that counts hosted tool calls
+ * (`unit: 'tool-call'`) is described in calls, with no renewal, since one
+ * response that batches every call spends that budget at once. Written
+ * without em dashes for the reason the reply section is.
+ */
+const renderStepsLine = (steps: unknown): string | undefined => {
+  if (typeof steps !== 'object' || steps === null) {
+    return undefined;
+  }
+  const { limit, unit, renews } = steps as Record<string, unknown>;
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1) {
+    return undefined;
+  }
+  if (unit === 'tool-call') {
+    return `Each message you get may make up to ${limit === 1 ? 'one tool call' : `${limit} tool calls`}. `
+      + 'Past that, a call is refused, and you answer with what you have.';
+  }
+  return `Each message you get may take up to ${limit === 1 ? 'one step' : `${limit} steps`}, a step being one response from you with any tool calls in it. `
+    + (renews === true
+      ? `If you run out while still working, you usually get ${limit} more; when you do not, because someone has written to you since or the renewals are used up, you get`
+      : 'After the last one, you get')
+    + ' one more response, without tools, to say what you did and what is left.';
+};
+
 export const renderRuntimeSection = (
   runtime: AgentRuntimeContext | undefined,
   agent: Pick<AgentDefinition, 'credentials'>,
@@ -627,6 +664,10 @@ export const renderRuntimeSection = (
   const model = renderModelLine(runtime.model);
   if (model !== undefined) {
     lines.push(model);
+  }
+  const steps = renderStepsLine(runtime.steps);
+  if (steps !== undefined) {
+    lines.push(steps);
   }
   if (runtime.front === true) {
     lines.push(FRONT_NOTE);
