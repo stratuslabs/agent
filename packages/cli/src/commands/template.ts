@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { parseSoul, type ParsedSoul } from '@stratusagent/agents';
 import { escapeControlCharacters, type JsonObject, type JsonValue } from '@stratusagent/core';
 import {
   agentsDirPath,
@@ -279,7 +280,8 @@ const destinationHoldsId = async (destination: string, id: string): Promise<bool
   }
 };
 
-const readTemplateJson = async (file: string): Promise<JsonObject | undefined> => {
+/** `shown` is the file as the person knows it; see `planTemplateInstall`. */
+const readTemplateJson = async (file: string, shown: string): Promise<JsonObject | undefined> => {
   let raw: string;
   try {
     raw = await readFile(file, 'utf8');
@@ -293,34 +295,46 @@ const readTemplateJson = async (file: string): Promise<JsonObject | undefined> =
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    throw new Error(`${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${shown} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!isPlainObject(parsed)) {
-    throw new Error(`${file} must contain a JSON object.`);
+    throw new Error(`${shown} must contain a JSON object.`);
   }
   return parsed;
 };
 
-/** Read a template directory and work out what installing it would do. */
+/**
+ * Read a template directory and work out what installing it would do.
+ *
+ * `directory` is the private snapshot `runTemplateAdd` reads from, a fresh
+ * temporary name every run. `shown` turns a path inside it into the one the
+ * person passed (the folder they named, or the repository URL), because an
+ * error naming the snapshot points at a directory that is gone by the time
+ * they read it.
+ */
 const planTemplateInstall = async (
   env: CliEnvironment,
   directory: string,
+  shown: (relative: string) => string,
   warn: (line: string) => void,
 ): Promise<TemplatePlan> => {
-  const manifest = await readTemplateJson(path.join(directory, TEMPLATE_MANIFEST_FILENAME));
+  const manifest = await readTemplateJson(path.join(directory, TEMPLATE_MANIFEST_FILENAME), shown(TEMPLATE_MANIFEST_FILENAME));
   if (!manifest) {
     throw new Error(
-      `${directory} has no ${TEMPLATE_MANIFEST_FILENAME}, so it is not a template. `
+      `${shown('')} has no ${TEMPLATE_MANIFEST_FILENAME}, so it is not a template. `
       + 'A template is a directory with template.json in it; see docs/guides/templates.md.',
     );
   }
   const name = typeof manifest.name === 'string' ? manifest.name.trim() : '';
   const description = typeof manifest.description === 'string' ? manifest.description.trim() : '';
   if (!name || !description) {
-    throw new Error(`${path.join(directory, TEMPLATE_MANIFEST_FILENAME)} needs a "name" and a "description".`);
+    throw new Error(`${shown(TEMPLATE_MANIFEST_FILENAME)} needs a "name" and a "description".`);
   }
 
-  const config = await readTemplateJson(path.join(directory, TEMPLATE_CONFIG_FILENAME)) ?? {};
+  const config = await readTemplateJson(
+    path.join(directory, TEMPLATE_CONFIG_FILENAME),
+    shown(TEMPLATE_CONFIG_FILENAME),
+  ) ?? {};
   const pluginsBlock = config.plugins;
   const packages = isPlainObject(pluginsBlock) ? Object.keys(pluginsBlock) : [];
   for (const specifier of packages) {
@@ -380,17 +394,29 @@ const planTemplateInstall = async (
 
   const claimedHere = new Map<string, string>();
   for (const file of agentFiles) {
-    // Parsed rather than copied blind: the review below can only name the
-    // agent and its tools if the soul actually reads, and a template
-    // shipping a broken one should fail here rather than at the next run.
-    const soulPath = path.join(agentsDir, file);
-    const soul = await loadSoulFile(soulPath);
     // The bytes the review is about, kept rather than re-read at copy time:
     // a local template is a directory something else can edit, and the gap
     // between the prompt and the copy is however long a human takes. What
     // lands has to be what was shown.
-    const contents = await readFile(soulPath, 'utf8');
+    const contents = await readFile(path.join(agentsDir, file), 'utf8');
     const destination = path.join(agentsDirPath(env), file);
+    // Parsed rather than copied blind: the review below can only name the
+    // agent and its tools if the soul actually reads, and a template
+    // shipping a broken one should fail here rather than at the next run.
+    // Seeded by the roster path it will land at, the seed `loadRosterSouls`
+    // uses, not the snapshot path: a soul with no name or id has both
+    // generated from its path, and seeding from the snapshot named a
+    // different agent every run, none of them the one the roster loads.
+    // The id also names the agent's visible folder below.
+    let soul: ParsedSoul;
+    try {
+      soul = parseSoul(contents, { seed: destination });
+    } catch (error) {
+      throw new Error(
+        `Could not parse soul file ${shown(path.join(TEMPLATE_AGENTS_DIRNAME, file))}: `
+        + `${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     let taken = false;
     try {
       await stat(destination);
@@ -582,7 +608,14 @@ export const runTemplateAdd = async (
   }
 
   try {
-    const plan = await planTemplateInstall(env, directory, (line) => writeLine(streams.stderr, `Warning: ${fromTemplate(line)}`));
+    const plan = await planTemplateInstall(
+      env,
+      directory,
+      resolved.kind === 'local'
+        ? (relative) => path.join(resolved.directory, relative)
+        : (relative) => relative === '' ? redactedSourceUrl(resolved.url) : `${relative} in ${redactedSourceUrl(resolved.url)}`,
+      (line) => writeLine(streams.stderr, `Warning: ${fromTemplate(line)}`),
+    );
     writeTemplatePlan(streams, plan, env);
 
     if (!command.yes && !await confirmTemplateInstall(streams, env)) {

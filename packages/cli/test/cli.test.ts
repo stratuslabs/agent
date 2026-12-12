@@ -15673,6 +15673,67 @@ test('template add installs the souls, skills, and plugin config a template carr
   assert.deepEqual(config.plugins, { '@stratusagent/tool-fs': { enabled: true, roots: ['~/notes'] } });
 });
 
+test('template add reviews and installs an unnamed soul as the agent the roster loads', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  // No name and no id: both are generated from the soul's path, so the
+  // review is only right if it seeds them the way the roster will.
+  const source = await writeTemplateDir({
+    'template.json': EXAMPLE_MANIFEST,
+    'agents/helper.md': '---\ntools:\n  - fs.read\n---\n\nYou help.\n',
+  });
+  const { loadRosterSouls } = await import('@stratusagent/state');
+
+  for (const argv of [['template', 'add', source, '--yes'], ['template', 'add', source, '--yes', '--force']]) {
+    const { streams, output } = createStreams();
+    assert.equal(await runCli({ argv, streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 0, output.stderr);
+
+    const roster = await loadRosterSouls({ homeDir: home });
+    assert.equal(roster.length, 1);
+    const { id, name } = roster[0]!.soul.agent;
+    assert.ok(output.stdout.includes(`agent    ${name} (${id}) — fs.read`), output.stdout);
+    assert.ok(output.stdout.includes(`installed ${name} (${id})`), output.stdout);
+
+    // The visible soul sits in the folder named for that id, and a
+    // replace leaves no folder behind for an id nobody has.
+    const visible = await readlink(path.join(home, '.stratus', 'agents', 'helper.md'));
+    assert.equal(path.basename(path.dirname(visible)), id);
+    const folders = (await readdir(path.dirname(path.dirname(visible)))).filter((entry) => !entry.startsWith('.'));
+    assert.deepEqual(folders, [id]);
+  }
+});
+
+test('template add names the template it was given in errors, not its private copy', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const cases: Array<{ files: Record<string, string>; names: string; says: RegExp }> = [
+    { files: { 'README.md': 'Not a template.\n' }, names: '', says: /has no template\.json, so it is not a template/ },
+    { files: { 'template.json': '{ nope' }, names: 'template.json', says: /is not valid JSON/ },
+    { files: { 'template.json': '{}' }, names: 'template.json', says: /needs a "name" and a "description"/ },
+    {
+      files: { 'template.json': EXAMPLE_MANIFEST, 'config.json': '[]' },
+      names: 'config.json',
+      says: /must contain a JSON object/,
+    },
+    {
+      files: { 'template.json': EXAMPLE_MANIFEST, 'agents/broken.md': '---\nid: "*"\n---\n\nBroken.\n' },
+      names: path.join('agents', 'broken.md'),
+      says: /Could not parse soul file/,
+    },
+  ];
+  for (const { files, names, says } of cases) {
+    const source = await writeTemplateDir(files);
+    const { streams, output } = createStreams();
+    const code = await runCli({
+      argv: ['template', 'add', source, '--yes'],
+      streams,
+      env: { homeDir: home, cwd: home, processEnv: {} },
+    });
+    assert.notEqual(code, 0);
+    assert.match(output.stderr, says);
+    assert.ok(output.stderr.includes(path.join(await realpath(source), names)), output.stderr);
+    assert.doesNotMatch(output.stderr, /stratus-template-add-/);
+  }
+});
+
 test('template add merges the plugins block rather than replacing it', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });
