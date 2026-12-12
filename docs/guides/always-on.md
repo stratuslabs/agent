@@ -313,7 +313,9 @@ bounds.
   the same as data, with `stoppedEarly` on those rows. It asks the daemon the way
   `stratus health` does; `--gateway` and `--token` point it at another one.
 - `--idle-timeout <seconds>` — how long the watchdog lets a streaming
-  provider stay silent before aborting the turn (default 120). An aborted
+  provider stay silent before aborting the turn (default 120; 0 turns it
+  off, and anything past about 24.8 days, the longest timer Node can set,
+  is treated as 24.8 days with a warning in the log). An aborted
   turn's session comes back `failed` with a reason that says so — `Run
   aborted: no activity for 120000ms` — so it reads differently from a turn
   a person cancelled, whose reason is the bare `Run aborted`.

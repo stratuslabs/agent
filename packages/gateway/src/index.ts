@@ -349,7 +349,21 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
   const env = options.env ?? {};
   const log = options.log ?? (() => {});
   const warn = options.warn ?? (() => {});
-  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const requestedIdleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  // NaN would arm the watchdog with a 1ms timer (`NaN <= 0` is false), and
+  // a delay past Node's timer range becomes 1ms too: either one stops every
+  // streaming turn before its provider can answer. The first is refused,
+  // as `turnTimeLimitMs` is; the second clamped with a warning, like the
+  // approval timeout, since a number that large asked for "practically never".
+  if (Number.isNaN(requestedIdleTimeoutMs)) {
+    throw new Error('idleTimeoutMs must be a number of milliseconds (0 turns the watchdog off); received NaN.');
+  }
+  const idleTimeoutMs = Math.min(requestedIdleTimeoutMs, MAX_TIMER_DELAY_MS);
+  if (requestedIdleTimeoutMs > MAX_TIMER_DELAY_MS) {
+    warn(
+      `idle timeout ${requestedIdleTimeoutMs}ms is above Node's maximum timer delay; using ${MAX_TIMER_DELAY_MS}ms (~24.8 days)`,
+    );
+  }
   const turnTimeLimitMs = options.turnTimeLimitMs ?? DEFAULT_TURN_TIME_LIMIT_MS;
   // Refused, not absorbed, as `approvalTimeoutMs` is: a negative or NaN
   // limit would read as "no limit", the last thing a bad number meant.
