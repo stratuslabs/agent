@@ -658,10 +658,8 @@ submission; anyone else in the thread is told they cannot. What the form does:
   added or replaced, the approver's Slack id, form or link, and the variable
   when one was bound. It holds names only, never a value.
 
-An agent asks only in a conversation a channel started, and only in a
-channel that can show the form, which today is Slack; a scheduled or HTTP
-turn, or a conversation in another channel, is told to have the operator run
-`stratus credential set` instead. For Slack that means a turn the adapter
+An agent asks in the conversation it is in when that conversation's channel
+can show the form, which today is Slack. For Slack that means a turn the adapter
 started from a Slack message, and the form goes to that message's thread:
 session metadata saying `channel: slack` is not enough, since a control API
 caller can write it. The agent hears that its operator was asked
@@ -670,8 +668,21 @@ Slack refused, or a conversation no approver can see (a direct message with
 someone who is not one, or a private channel or group DM with none of them
 in it), nothing is posted or left pending, and the agent is told why,
 so it never says it is waiting on someone who cannot see the question.
-Where the daemon serves the control API, the agent is handed a one-time
-link to a form instead, and it can ask for one directly with `via: "link"`
+
+A conversation that can't show a form at all (a pager call, a scheduled or
+HTTP turn, a conversation in another channel) gets the form in Slack, where
+the agent's operator already gets asks: the agent's approval channel
+(`approvals.slackChannel`) when one is set, else a scheduled firing's Slack
+destination, else the agent's first home channel (`homeChannels`). Never a
+direct message, and never wherever session metadata points. The form adds
+a line saying where it was asked from ("Asked from a pager conversation, not
+here."), the same approver checks apply, and the agent is told which channel
+it went to, so it can tell the person to look there. A replacement works this
+way too. A Slack conversation that can show forms and refused one (the
+direct message above) is not moved: the agent tells the person why.
+
+With nowhere in Slack to put it, and where the daemon serves the control
+API, the agent is handed a one-time link to a form instead, and it can ask for one directly with `via: "link"`
 ([Remote access](./remote-access.md#adding-a-credential-from-a-link)). A
 key that is already stored, or supplied by the daemon's environment, but not
 granted is not asked for either: the agent is told to have it added to its

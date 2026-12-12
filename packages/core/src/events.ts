@@ -196,6 +196,12 @@ export type StratusEvent =
       reason?: string;
       /** How it was put to someone. Absent from hosts before links existed, which only had forms. */
       via?: CredentialDelivery;
+      /**
+       * The channel that showed the form, when it was not the asking
+       * conversation's own because that one cannot show one (a pager call,
+       * a scheduled turn). Absent for a form in the conversation and for a link.
+       */
+      askedIn?: string;
       /** A new value for a key the agent already holds, swapped in place. Always a form, never a link. */
       replace?: boolean;
       /** The variable the agent's shell commands will read the key from once it is added. */

@@ -1164,3 +1164,177 @@ test('a key stored whose grant failed picks the conversation up to say it cannot
     await gateway.stop();
   }
 });
+
+// ---- A conversation that cannot show a form: the form goes where the
+// operator is asked instead, through an adapter that says it can.
+
+const PAGER = { channel: 'pager', pagerCall: 'call-1' };
+
+/** A channel with no forms at all, the way the pager is. */
+const pagerChannel = (): GatewayChannelAdapter => ({ name: 'pager', start: async () => {}, stop: async () => {} });
+
+/**
+ * A `slack` channel that also shows forms for conversations that are not
+ * its own, in a place its config names, and says where.
+ */
+const createElsewhereChannel = (options: { refuse?: string; replaceForms?: boolean; envForms?: boolean } = {}) => {
+  const delivered: DeliveredRequest[] = [];
+  const adapter: GatewayChannelAdapter = {
+    name: 'slack',
+    start: async () => {},
+    stop: async () => {},
+    credentialFormsElsewhere: true,
+    ...(options.replaceForms === false ? {} : { credentialReplaceForms: true }),
+    ...(options.envForms === false ? {} : { credentialEnvForms: true }),
+    requestCredential: async (request) => {
+      delivered.push(request);
+      if (options.refuse !== undefined) {
+        throw new Error(options.refuse);
+      }
+      return request.askedFrom !== undefined ? { where: '#approvals in Slack' } : undefined;
+    },
+  };
+  return { adapter, delivered };
+};
+
+const toolOutput = (session: { messages: Array<{ role: string; toolResult?: { ok: boolean; output?: unknown } }> }) =>
+  session.messages.find((message) => message.role === 'tool')?.toolResult?.output as {
+    via?: string; note?: string; link?: string; askedIn?: string; where?: string;
+  } | undefined;
+
+test('a conversation that cannot show a form gets one where the operator is asked instead, and the agent is told where', async () => {
+  const links = createLinkIssuer();
+  const elsewhere = createElsewhereChannel();
+  const { home, gateway, events } = await startRequesting({ channel: elsewhere.adapter, also: [pagerChannel(), links.adapter] });
+  try {
+    const session = await gateway.dispatch({ sessionId: 'kai-p1', agentId: 'kai', userMessage: 'go', metadata: PAGER });
+    const output = toolOutput(session);
+    assert.equal(output?.via, 'form');
+    assert.match(output?.note ?? '', /^Your operator was asked in #approvals in Slack, since this conversation can't show a form\. Tell the person to look there\./);
+    assert.equal(links.issued.length, 0, 'no link when a form went up elsewhere');
+    assert.equal(elsewhere.delivered.length, 1);
+    const delivered = elsewhere.delivered[0]!;
+    assert.equal(delivered.askedFrom, 'pager');
+    // Where the form goes is the adapter's own config: it is never handed
+    // the conversation's metadata to route by.
+    assert.deepEqual(delivered.metadata, {});
+    assert.equal(delivered.scheduleDestination, undefined);
+    const requested = requestedIn(events);
+    assert.equal(requested?.via, 'form');
+    assert.equal(requested?.askedIn, 'slack');
+    // Answered there, it is stored and granted like any form, and the audit
+    // line says where it was asked.
+    assert.equal((await gateway.provideCredential({ requestId: delivered.requestId, value: 'ghp-1', actor: 'U-DYLAN' })).ok, true);
+    assert.equal((await readNamed(home)).agents?.kai?.['github.token'], 'ghp-1');
+    const line = JSON.parse((await readFile(path.join(home, '.stratus', 'credential-audit.log'), 'utf8')).trim()) as Record<string, string>;
+    assert.equal(line.via, 'form');
+    assert.equal(line.askedIn, 'slack');
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('a turn with no channel at all gets the form elsewhere too, marked as an API turn', async () => {
+  const elsewhere = createElsewhereChannel();
+  const { gateway } = await startRequesting({ channel: elsewhere.adapter });
+  try {
+    const session = await gateway.dispatch({ sessionId: 'kai-p2', agentId: 'kai', userMessage: 'go' });
+    assert.equal(toolOutput(session)?.via, 'form');
+    assert.equal(elsewhere.delivered[0]?.askedFrom, 'api');
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('a replace from the pager is asked for in a form elsewhere, and never handed to an adapter whose forms predate replace', async () => {
+  const elsewhere = createElsewhereChannel();
+  const { home, gateway } = await startRequesting({ soul: KAI_HOLDS, request: { name: 'github.token', replace: true }, channel: elsewhere.adapter, also: [pagerChannel()] });
+  try {
+    await storeNamed(home, { agents: { kai: { 'github.token': 'ghp-old' } } });
+    const session = await gateway.dispatch({ sessionId: 'kai-p3', agentId: 'kai', userMessage: 'go', metadata: PAGER });
+    assert.equal(toolOutput(session)?.via, 'form');
+    assert.equal(elsewhere.delivered[0]?.replace, true);
+    assert.equal(elsewhere.delivered[0]?.askedFrom, 'pager');
+    assert.equal((await gateway.provideCredential({ requestId: elsewhere.delivered[0]?.requestId ?? '', value: 'ghp-new', actor: 'U-DYLAN' })).ok, true);
+    assert.equal((await readNamed(home)).agents?.kai?.['github.token'], 'ghp-new');
+  } finally {
+    await gateway.stop();
+  }
+  const older = createElsewhereChannel({ replaceForms: false });
+  const second = await startRequesting({ soul: KAI_HOLDS, request: { name: 'github.token', replace: true }, channel: older.adapter });
+  try {
+    await storeNamed(second.home, { agents: { kai: { 'github.token': 'ghp-old' } } });
+    const session = await second.gateway.dispatch({ sessionId: 'kai-p4', agentId: 'kai', userMessage: 'go', metadata: PAGER });
+    assert.match(toolError(session), /A replacement needs a conversation that can show an approver a form/);
+    assert.equal(older.delivered.length, 0);
+  } finally {
+    await second.gateway.stop();
+  }
+});
+
+test('a request with a variable goes elsewhere only through a form that names it, and otherwise gets a link', async () => {
+  const links = createLinkIssuer();
+  const elsewhere = createElsewhereChannel({ envForms: false });
+  const { gateway } = await startRequesting({ request: { name: 'github.token', env: 'GH_TOKEN' }, channel: elsewhere.adapter, also: [links.adapter] });
+  try {
+    const session = await gateway.dispatch({ sessionId: 'kai-p5', agentId: 'kai', userMessage: 'go', metadata: PAGER });
+    assert.equal(toolOutput(session)?.via, 'link');
+    assert.equal(elsewhere.delivered.length, 0);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('a form elsewhere that could not go up falls back to a link, saying both reasons', async () => {
+  const links = createLinkIssuer();
+  const elsewhere = createElsewhereChannel({ refuse: 'No Slack approval channel or home channel is set for Kai.' });
+  const { gateway, events } = await startRequesting({ channel: elsewhere.adapter, also: [links.adapter] });
+  try {
+    const session = await gateway.dispatch({ sessionId: 'kai-p6', agentId: 'kai', userMessage: 'go', metadata: PAGER });
+    const output = toolOutput(session);
+    assert.equal(output?.via, 'link');
+    assert.match(output?.note ?? '', /^This conversation's channel \(pager\) cannot show your operator a credential form here\. The form could not be shown in slack either: No Slack approval channel or home channel is set for Kai\. Give this link/);
+    assert.equal(requestedIn(events)?.via, 'link');
+    assert.equal(requestedIn(events)?.askedIn, undefined);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('asking for a link skips the form elsewhere, and a refusal in the conversation\'s own channel does not move the form', async () => {
+  const links = createLinkIssuer();
+  const elsewhere = createElsewhereChannel();
+  const first = await startRequesting({ request: { name: 'github.token', via: 'link' }, channel: elsewhere.adapter, also: [links.adapter] });
+  try {
+    const session = await first.gateway.dispatch({ sessionId: 'kai-p7', agentId: 'kai', userMessage: 'go', metadata: PAGER });
+    assert.equal(toolOutput(session)?.via, 'link');
+    assert.equal(elsewhere.delivered.length, 0);
+  } finally {
+    await first.gateway.stop();
+  }
+  // Slack can show forms in its own conversations, and refused this one
+  // (a DM with someone who is not an approver): that stays a refusal, said
+  // to the agent, rather than a form in the approval channel.
+  const refusing = createElsewhereChannel({ refuse: 'Nobody who can add it can see this conversation.' });
+  const second = await startRequesting({ channel: refusing.adapter, also: [links.adapter] });
+  try {
+    const session = await second.gateway.dispatch({ sessionId: 'kai-p8', agentId: 'kai', userMessage: 'go', metadata: SLACK });
+    assert.equal(toolOutput(session)?.via, 'link');
+    assert.equal(refusing.delivered.length, 1, 'asked once, in its own conversation');
+    assert.equal(refusing.delivered[0]?.askedFrom, undefined);
+  } finally {
+    await second.gateway.stop();
+  }
+});
+
+test('an adapter that does not say it shows forms elsewhere is never handed a request from another conversation', async () => {
+  const links = createLinkIssuer();
+  const { gateway, delivered } = await startRequesting({ also: [pagerChannel(), links.adapter] });
+  try {
+    const session = await gateway.dispatch({ sessionId: 'kai-p9', agentId: 'kai', userMessage: 'go', metadata: PAGER });
+    assert.equal(toolOutput(session)?.via, 'link');
+    assert.equal(delivered.length, 0);
+  } finally {
+    await gateway.stop();
+  }
+});

@@ -318,6 +318,8 @@ export interface SlackWebLike {
         name?: string;
         is_member?: boolean;
         is_im?: boolean;
+        /** For a direct message, the person it is with. */
+        user?: string;
         is_private?: boolean;
         is_mpim?: boolean;
         /** A channel, public or private, as Slack states it. */

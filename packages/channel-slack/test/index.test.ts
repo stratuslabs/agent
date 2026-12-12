@@ -144,7 +144,7 @@ interface FakeWeb extends SlackWebLike {
   /** Held by chat.postMessage, so a test can act while a post is in flight. */
   postGate?: Promise<void>;
   /** What conversations.info answers for; anything else rejects channel_not_found. */
-  knownConversations: Map<string, { is_member?: boolean; is_im?: boolean; is_private?: boolean; is_mpim?: boolean; is_channel?: boolean; is_group?: boolean; name?: string; num_members?: number; is_ext_shared?: boolean; is_org_shared?: boolean; is_shared?: boolean; is_pending_ext_shared?: boolean; is_archived?: boolean; creator?: string }>;
+  knownConversations: Map<string, { is_member?: boolean; is_im?: boolean; user?: string; is_private?: boolean; is_mpim?: boolean; is_channel?: boolean; is_group?: boolean; name?: string; num_members?: number; is_ext_shared?: boolean; is_org_shared?: boolean; is_shared?: boolean; is_pending_ext_shared?: boolean; is_archived?: boolean; creator?: string }>;
   /** What conversations.members answers, one page per entry; unknown channels have no members. */
   conversationMembers: Map<string, string[][]>;
   /**
@@ -21086,4 +21086,125 @@ test('message.send and message.say address teammates the same way', async () => 
     'Done.',
     '<@B-BEA>, the morning report is up. Ask nova, or <@U-NOVA>, if it looks off.',
   ]);
+});
+
+// ---- A credential form for a conversation Slack does not carry (the
+// pager, a scheduled turn): only where Ava's config, or the firing's
+// schedule, names.
+
+const elsewhereAdapter = (config: { approvalChannel?: string; homeChannels?: string[]; approvers?: string[] } = {}) => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(async ({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  gateway.provideCredential = async () => ({ ok: true });
+  const adapter = createSlackChannelAdapter({
+    agents: [{
+      agentId: 'ava',
+      appToken: 'xapp-1',
+      botToken: 'xoxb-1',
+      approvers: config.approvers ?? ['U-DYLAN'],
+      ...(config.approvalChannel !== undefined ? { approvalChannel: config.approvalChannel } : {}),
+      ...(config.homeChannels !== undefined ? { homeChannels: config.homeChannels } : {}),
+    }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  const formPosts = () => web.posts.filter((post) => buttonIds(post.blocks).includes('stratus_credential_add'));
+  return { socket, web, gateway, adapter, formPosts };
+};
+
+/** The gateway's request from a pager call: no Slack turn, and no metadata to route by. */
+const fromPager = (overrides: Partial<ChannelCredentialRequest> = {}): ChannelCredentialRequest =>
+  credentialRequest({ sessionId: 'pager:ava:call-1', metadata: {}, askedFrom: 'pager', ...overrides });
+
+test('a credential form from a conversation Slack does not carry goes to the approval channel, says where it came from, and says where it went', async () => {
+  const { socket, web, gateway, adapter, formPosts } = elsewhereAdapter({ approvalChannel: 'C-APPROVALS', homeChannels: ['C-HOME'] });
+  assert.equal(adapter.credentialFormsElsewhere, true);
+  web.knownConversations.set('C-APPROVALS', { is_member: true, name: 'approvals' });
+  await adapter.start(gateway);
+  assert.ok(adapter.requestCredential);
+  // Metadata naming a Slack conversation changes nothing: a request from
+  // elsewhere goes only where the config says.
+  const placed = await adapter.requestCredential(fromPager({ metadata: { channel: 'slack', slackChannel: 'C1', slackThread: '100.1' } }));
+  assert.deepEqual(placed, { where: '#approvals in Slack' });
+  const posted = formPosts().at(-1);
+  assert.equal(posted?.channel, 'C-APPROVALS');
+  assert.equal(posted?.thread_ts, undefined);
+  const blocks = JSON.stringify(posted?.blocks);
+  assert.match(blocks, /\*Ava\* is asking for a credential: `github.token`, for Ava only\./);
+  assert.match(blocks, /Asked from a pager conversation, not here\./);
+
+  // The approver check on a press is the one every form has.
+  const click = (user: string) => ({ body: { ...credentialClick('cred-1', user, promptTs(web, 'cred-1')).body, channel: { id: 'C-APPROVALS' }, message: { ts: promptTs(web, 'cred-1') } } });
+  await socket.deliver('interactive', click('U-STRANGER'));
+  assert.equal(web.views_opened.length, 0);
+  await socket.deliver('interactive', click('U-DYLAN'));
+  assert.equal(web.views_opened.at(-1)?.view.private_metadata, 'cred-1');
+  await adapter.stop();
+});
+
+test('with no approval channel, a firing\'s form goes to its schedule\'s Slack destination, then the home channel, and with neither it is refused', async () => {
+  const scheduled = elsewhereAdapter({ homeChannels: ['C-HOME'] });
+  scheduled.web.knownConversations.set('C-ENG', { is_member: true, name: 'eng' });
+  scheduled.web.knownConversations.set('C-HOME', { is_member: true, name: 'ava' });
+  await scheduled.adapter.start(scheduled.gateway);
+  assert.deepEqual(
+    await scheduled.adapter.requestCredential!(fromPager({ askedFrom: 'schedule', scheduleDestination: { channel: 'slack', to: 'C-ENG', thread: '500.1' } })),
+    { where: '#eng in Slack' },
+  );
+  assert.equal(scheduled.formPosts().at(-1)?.channel, 'C-ENG');
+  assert.equal(scheduled.formPosts().at(-1)?.thread_ts, '500.1');
+  assert.match(JSON.stringify(scheduled.formPosts().at(-1)?.blocks), /Asked from a scheduled turn, not here\./);
+  // A destination on another channel is not a Slack conversation: the
+  // home channel it is.
+  assert.deepEqual(
+    await scheduled.adapter.requestCredential!(fromPager({ requestId: 'cred-2', askedFrom: 'schedule', scheduleDestination: { channel: 'discord', to: '123' } })),
+    { where: '#ava in Slack' },
+  );
+  assert.equal(scheduled.formPosts().at(-1)?.channel, 'C-HOME');
+  assert.equal(scheduled.formPosts().at(-1)?.thread_ts, undefined);
+  await scheduled.adapter.stop();
+
+  const nowhere = elsewhereAdapter();
+  await nowhere.adapter.start(nowhere.gateway);
+  await assert.rejects(
+    nowhere.adapter.requestCredential!(fromPager()),
+    /No Slack approval channel \(approvals\.slackChannel\) or home channel \(homeChannels\) is set for Ava, so there is nowhere in Slack to show the form\./,
+  );
+  assert.equal(nowhere.formPosts().length, 0);
+  await nowhere.adapter.stop();
+});
+
+test('a form from elsewhere goes to a direct message only when it is with an approver', async () => {
+  const dm = elsewhereAdapter();
+  // A schedule may report to a DM, which Slack calls neither private nor a
+  // group DM: whether anyone can answer there is who the DM is with.
+  dm.web.knownConversations.set('D-STRANGER', { is_member: true, is_im: true, user: 'U-STRANGER' });
+  dm.web.knownConversations.set('D-DYLAN', { is_member: true, is_im: true, user: 'U-DYLAN' });
+  await dm.adapter.start(dm.gateway);
+  await assert.rejects(
+    dm.adapter.requestCredential!(fromPager({ askedFrom: 'schedule', scheduleDestination: { channel: 'slack', to: 'D-STRANGER' } })),
+    /none of Ava's approvers is a member of the private conversation it would go to \(D-STRANGER\)/,
+  );
+  assert.equal(dm.formPosts().length, 0);
+  await dm.adapter.requestCredential!(fromPager({ requestId: 'cred-2', askedFrom: 'schedule', scheduleDestination: { channel: 'slack', to: 'D-DYLAN' } }));
+  assert.equal(dm.formPosts().at(-1)?.channel, 'D-DYLAN');
+  await dm.adapter.stop();
+});
+
+test('a form from elsewhere is refused in a private channel no approver is in, and with no approver at all', async () => {
+  const hidden = elsewhereAdapter({ approvalChannel: 'G-PRIVATE' });
+  hidden.web.knownConversations.set('G-PRIVATE', { is_member: true, is_private: true, name: 'secret' });
+  hidden.web.conversationMembers.set('G-PRIVATE', [['B-AVA', 'U-STRANGER']]);
+  await hidden.adapter.start(hidden.gateway);
+  await assert.rejects(hidden.adapter.requestCredential!(fromPager()), /none of Ava's approvers is a member of the private conversation it would go to/);
+  assert.equal(hidden.formPosts().length, 0);
+  await hidden.adapter.stop();
+
+  const unapproved = elsewhereAdapter({ approvalChannel: 'C-APPROVALS', approvers: [] });
+  unapproved.web.knownConversations.set('C-APPROVALS', { is_member: true, name: 'approvals' });
+  await unapproved.adapter.start(unapproved.gateway);
+  await assert.rejects(unapproved.adapter.requestCredential!(fromPager()), /no approver is configured for Ava/);
+  await unapproved.adapter.stop();
 });

@@ -905,6 +905,8 @@ export const appendCredentialAudit = async (
     agentId?: string;
     actor?: string;
     via: string;
+    /** The channel that showed the form, when it was not the asking conversation's own. */
+    askedIn?: string;
     /** The agent that asked, for a change made from a chat or a link. */
     requestedBy?: string;
     /** The variable the key was bound to (or unbound from), and for which agent. */
@@ -921,6 +923,7 @@ export const appendCredentialAudit = async (
     store: entry.agentId === undefined ? 'shared' : `agent:${entry.agentId}`,
     ...(entry.actor !== undefined ? { actor: entry.actor } : {}),
     via: entry.via,
+    ...(entry.askedIn !== undefined ? { askedIn: entry.askedIn } : {}),
     ...(entry.requestedBy !== undefined ? { requestedBy: entry.requestedBy } : {}),
     ...(entry.env !== undefined ? { env: entry.env } : {}),
     ...(entry.bindingFor !== undefined ? { bindingFor: entry.bindingFor } : {}),

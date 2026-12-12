@@ -1,6 +1,7 @@
 import type {
   AgentDefinition,
   ApprovalAnswer,
+  ApprovalScheduleDestination,
   CredentialScope,
   EventBus,
   ImageAttachment,
@@ -624,8 +625,36 @@ export interface ChannelCredentialRequest {
    * because answering it is the approval for that too.
    */
   env?: string;
-  /** The session's routing metadata: where the conversation is. */
+  /**
+   * The session's routing metadata: where the conversation is. Empty on a
+   * request with `askedFrom`, since that one is not shown in the
+   * conversation at all.
+   */
   metadata: JsonObject;
+  /**
+   * Set only on a request handed to an adapter declaring
+   * `credentialFormsElsewhere`, because the conversation that asked cannot
+   * show a form: the channel kind it is in (`pager`, `discord`), or
+   * `schedule` / `api` for a turn with no channel. The adapter posts the
+   * form only where its own config, or `scheduleDestination`, says, never
+   * anywhere `metadata` names, and shows this on the form so an approver can
+   * tell where the request came from.
+   */
+  askedFrom?: string;
+  /**
+   * The asking turn's schedule destination, when it is a live firing of a
+   * schedule approved with one: the same place `tool.approval-requested`
+   * names for that turn. Only on a request with `askedFrom`.
+   */
+  scheduleDestination?: ApprovalScheduleDestination;
+}
+
+/**
+ * Where an adapter put a credential form that is not in the asking
+ * conversation, for the agent to tell the person: "#ops-approvals in Slack".
+ */
+export interface ChannelCredentialFormPlace {
+  where: string;
 }
 
 /**
@@ -713,7 +742,7 @@ export interface ChannelAdapter {
    * a request nobody can see would otherwise wait forever while the agent
    * tells its user the operator was asked.
    */
-  requestCredential?(request: ChannelCredentialRequest): Promise<void>;
+  requestCredential?(request: ChannelCredentialRequest): Promise<void | ChannelCredentialFormPlace>;
   /**
    * True when this adapter's `requestCredential` form honors `replace`:
    * it tells the approver the stored key will be overwritten. Absent on an
@@ -729,6 +758,17 @@ export interface ChannelAdapter {
    * the agent without saying so.
    */
   credentialEnvForms?: boolean;
+  /**
+   * True when this adapter's `requestCredential` can show a form for a
+   * conversation that is not its own (a pager call, a scheduled turn) in a
+   * place its operator named, such as an approvals channel. The gateway
+   * hands it a request with `askedFrom` only when no adapter can show the
+   * form in the asking conversation, and before falling back to a one-time
+   * link. It should resolve to where the form went. Absent on an adapter
+   * written before this, which the gateway never hands such a request,
+   * since it might post wherever `metadata` points.
+   */
+  credentialFormsElsewhere?: boolean;
   /**
    * Posts one message from the agent into the conversation `sessionId` is
    * replying in, while its turn is still running: what `message.say` asks
