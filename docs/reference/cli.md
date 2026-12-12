@@ -54,6 +54,7 @@ stratus sessions --status stopped-early           # runs whose message ran out o
 printf %s "$KEY" | stratus credential set search.apiKey   # store a named credential (value from stdin, never a flag)
 stratus credential set search.apiKey --agent blair       # one agent's own key, over the shared one
 stratus credentials                    # stored names and what each agent's shell reads, never values (also: stratus credential list)
+stratus credentials --format json      # the same names as one JSON document: shared, agents, shellEnv — still never values
 stratus credential remove search.apiKey
 stratus credential env twilio.authToken TWILIO_AUTH_TOKEN --agent blair   # blair's shell reads it as $TWILIO_AUTH_TOKEN, from the next command
 printf %s "$KEY" | stratus credential set gh.token --agent blair --env GH_TOKEN   # store and bind in one step
@@ -137,7 +138,7 @@ stratus dashboard                      # local browser dashboard
 | `--config <file>` | Load settings from a specific config file |
 | `--approvals` | `run`/`chat`: tool approval mode — `always`, `open` (gated tools run, dangerous ones ask), `ask` (a y/N on every call), `gated` (`safe` tools run, the rest ask), or `never`. Default: `open`, from `approvals.posture`; when stdin is not a terminal, nobody can answer, so a call that would ask (a dangerous one, or a gated one after external content under `externalContent: "gate"`) is refused instead, said once on stderr. With posture `guarded` (or a config that can't be read): `gated` at a terminal, and `never` when stdin is not one (a pipe, a script, `--stdin`), so gated calls are refused, said once on stderr. An explicit `open`, `ask` or `gated` cannot be combined with `--stdin`, since each may need a y/N from stdin. `serve`: how the daemon reaches a human for a call that needs approval (a dangerous one under posture `open`, any uncovered gated one under `guarded`) — `headless` (refuse it) or `remote` (ask in Slack); overrides the config's `approvals.mode` |
 | `--max-turns` | Max tool turns per run before it wraps up with a summary (default 40). `stratus serve` has no flag for it — the daemon reads [`maxTurns`](./config.md#how-many-turns-one-message-may-spend) from a trusted config |
-| `--format` | `text` or `json`; `agent new` also accepts `soul` — a ready-to-edit soul file |
+| `--format` | `text` or `json`; `agent new` also accepts `soul` — a ready-to-edit soul file. `credentials` / `credential list` take `text` or `json` too, with the JSON shape in [Tools](../guides/tools.md#searching-the-web) |
 | `--name` | `agent new`: the agent's name (omit to have one generated) |
 | `--instructions` | `agent new`: the agent's persona/instructions |
 | `--idle-timeout` | `stratus serve`: seconds of provider silence before the watchdog aborts a turn (default 120) |

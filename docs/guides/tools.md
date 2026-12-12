@@ -405,6 +405,8 @@ npm install -g stratus-plugin-somesearch
 printf %s "$SEARCH_KEY" | stratus credential set search.apiKey
 ```
 
+To check whether the key is stored, without reading a value, run `stratus credentials --format json`. It prints `{"shared": [...], "agents": {...}, "shellEnv": {...}}` with the names only; a script can test for `"search.apiKey"` in `shared`.
+
 ```jsonc
 // ~/.stratus/config.json
 {

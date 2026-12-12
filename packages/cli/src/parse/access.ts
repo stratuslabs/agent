@@ -26,6 +26,11 @@ export interface ParsedCredentialCommand {
   env?: string;
   /** `env --remove`: drop the binding instead of making it. */
   remove?: boolean;
+  /**
+   * `list` only: `json` prints the names as one document a script can read.
+   * Absent means text, the default; the field is only set when it is json.
+   */
+  format?: 'json';
 }
 
 export interface ParsedSignInCommand {
@@ -90,6 +95,7 @@ export const parseCredentialCommand = (command: 'credentials' | 'credential', re
   let agentId: string | undefined;
   let variable: string | undefined;
   let remove = false;
+  let format: 'text' | 'json' = 'text';
   for (let index = 0; index < credentialRest.length; index += 1) {
     const token = credentialRest[index];
     if (!token) {
@@ -101,6 +107,13 @@ export const parseCredentialCommand = (command: 'credentials' | 'credential', re
     // The list shows every agent's names, so --agent would filter nothing.
     if (token === '--agent' && subcommand !== 'list') {
       agentId = readOptionValue(credentialRest, index, '--agent');
+      index += 1;
+      continue;
+    }
+    // Only the listing has a format. On set, remove and env it falls through
+    // to the unknown-option refusal below, like any other flag they don't take.
+    if (token === '--format' && subcommand === 'list') {
+      format = readFormatValue(credentialRest, index, ['text', 'json']);
       index += 1;
       continue;
     }
@@ -175,6 +188,7 @@ export const parseCredentialCommand = (command: 'credentials' | 'credential', re
     ...(agentId !== undefined ? { agentId } : {}),
     ...(variable !== undefined ? { env: variable } : {}),
     ...(remove ? { remove } : {}),
+    ...(format === 'json' ? { format } : {}),
   };
 };
 

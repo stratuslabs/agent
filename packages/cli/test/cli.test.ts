@@ -14354,6 +14354,51 @@ test('stratus credential set reads the value from stdin, stores it 0600, and nev
   assert.ok(!list.output.stdout.includes('brave-secret-value'), 'listing printed a secret');
 });
 
+test('stratus credentials --format json prints names and bindings as JSON, never a stored value', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cred-json-'));
+  const env = { homeDir: home, cwd: home, processEnv: {} };
+  const secret = 'json-secret-value-7f3a';
+  assert.equal(await runCli({
+    argv: ['credential', 'set', 'search.apiKey'],
+    streams: createStreams().streams,
+    env: { ...env, stdin: secret },
+  }), 0);
+  assert.equal(await runCli({
+    argv: ['credential', 'set', 'gh.token', '--agent', 'blair', '--env', 'GH_TOKEN'],
+    streams: createStreams().streams,
+    env: { ...env, stdin: secret },
+  }), 0);
+
+  const list = createStreams();
+  assert.equal(await runCli({ argv: ['credentials', '--format', 'json'], streams: list.streams, env }), 0);
+  assert.ok(!list.output.stdout.includes(secret), 'json listing printed a stored value');
+  assert.deepEqual(JSON.parse(list.output.stdout), {
+    shared: ['search.apiKey'],
+    agents: { blair: ['gh.token'] },
+    shellEnv: { blair: { GH_TOKEN: 'gh.token' } },
+  });
+
+  const alias = createStreams();
+  assert.equal(await runCli({ argv: ['credential', 'list', '--format', 'json'], streams: alias.streams, env }), 0);
+  assert.equal(alias.output.stdout, list.output.stdout);
+});
+
+test('stratus credentials --format json is still parseable with nothing stored', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cred-json-empty-'));
+  const list = createStreams();
+  assert.equal(await runCli({ argv: ['credentials', '--format', 'json'], streams: list.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 0);
+  assert.deepEqual(JSON.parse(list.output.stdout), { shared: [], agents: {}, shellEnv: {} });
+});
+
+test('--format is refused for credentials other than the listing, and for formats other than text or json', () => {
+  assert.deepEqual(parseCommand(['credentials', '--format', 'json']), { command: 'credential', action: 'list', format: 'json' });
+  assert.deepEqual(parseCommand(['credential', 'list', '--format', 'text']), { command: 'credential', action: 'list' });
+  assert.throws(() => parseCommand(['credentials', '--format', 'yaml']), /Unsupported --format: yaml\. Use text or json\./);
+  assert.throws(() => parseCommand(['credential', 'set', 'search.apiKey', '--format', 'json']), /Unknown option: --format/);
+  assert.throws(() => parseCommand(['credential', 'remove', 'search.apiKey', '--format', 'json']), /Unknown option: --format/);
+  assert.throws(() => parseCommand(['credential', 'env', 'db.url', 'DATABASE_URL', '--agent', 'ava', '--format', 'json']), /Unknown option: --format/);
+});
+
 test('a per-agent credential is stored under that agent and listed apart from the shared one', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cred-agent-'));
   const env = { homeDir: home, cwd: home, processEnv: {} };
