@@ -23,7 +23,7 @@ import {
   readGatewayInfo,
 } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine, writeWarning } from '../io.ts';
+import { writeError, writeLine, writeWarning } from '../io.ts';
 import type {
   ParsedSkillAddCommand,
   ParsedSkillValidateCommand,
@@ -259,15 +259,15 @@ export const runSkillReload = async (
 ): Promise<number> => {
   const base = await runningGatewayBase(env, command);
   if (!base) {
-    writeLine(streams.stderr, `Error: ${noRunningDaemonMessage(
+    writeError(streams.stderr, noRunningDaemonMessage(
       env,
       `A daemon loads the skills in ${skillsDirPath(env)} when it starts, so there is nothing to reload.`,
-    )}`);
+    ));
     return 1;
   }
   const response = await callRunningGateway(env, command, base, '/api/v1/skills/reload');
   if (!response.ok) {
-    writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+    writeError(streams.stderr, await gatewayErrorMessage(response));
     return 1;
   }
   const { skills } = await response.json() as { skills?: Array<{ id: string }> };

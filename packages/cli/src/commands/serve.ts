@@ -57,7 +57,7 @@ import { createOperatorCommands } from '../operator-commands.ts';
 import { HomeHeldError, legacyDaemonServing, describeHeldHome, exposedApiWarning } from '../daemon.ts';
 import type { CliStreams, CliEnvironment, DashboardSession } from '../environment.ts';
 import { createTurnClock, formatEvent, eventDetail } from '../events.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine } from '../io.ts';
 import { hostChannelClaimsFor, loadSlackAdapter, type GatewayFactory, loadControlApi, loadEventListener } from '../loaders.ts';
 import { companionsBehindMessage, readCompanions } from '../companions.ts';
 import { providerPackagesMissingMessage, missingProviderPackages } from '../provider-packages.ts';
@@ -245,7 +245,7 @@ export const runServe = async (
   // worse failure there.
   const configError = await trustedConfigError(env, command.configPath);
   if (configError) {
-    writeLine(streams.stderr, `Error: ${configError.message}`);
+    writeError(streams.stderr, configError.message);
     writeLine(
       streams.stderr,
       'stratusd will not start on a config it cannot read: every agent would come up without its soul, plugins, '

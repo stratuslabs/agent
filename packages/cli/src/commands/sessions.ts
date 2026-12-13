@@ -7,7 +7,7 @@ import {
   runningGatewayBase,
 } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine } from '../io.ts';
 import { STOPPED_EARLY_FILTER, type ParsedSessionsCommand } from '../parse.ts';
 
 /** How many sessions a listing shows when no --limit is given. */
@@ -50,7 +50,7 @@ export const runSessions = async (
 ): Promise<number> => {
   const base = await runningGatewayBase(env, command);
   if (!base) {
-    writeLine(streams.stderr, `Error: ${noRunningDaemonMessage(env)}`);
+    writeError(streams.stderr, noRunningDaemonMessage(env));
     return 1;
   }
 
@@ -68,12 +68,12 @@ export const runSessions = async (
   try {
     const response = await callRunningGateway(env, command, base, `/api/v1/sessions${search ? `?${search}` : ''}`, undefined, 'GET');
     if (!response.ok) {
-      writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+      writeError(streams.stderr, await gatewayErrorMessage(response));
       return 1;
     }
     rows = ((await response.json()) as { sessions?: SessionRow[] }).sessions ?? [];
   } catch (error) {
-    writeLine(streams.stderr, `Error: ${error instanceof Error ? error.message : String(error)}`);
+    writeError(streams.stderr, error instanceof Error ? error.message : String(error));
     return 1;
   }
 
