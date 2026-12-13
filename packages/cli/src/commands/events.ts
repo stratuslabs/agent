@@ -3,7 +3,7 @@ import { gatewayInfoPath } from '@stratusagent/state';
 import { callRunningGateway, gatewayErrorMessage, runningGatewayBase, unreachableDaemonMessage } from '../daemon.ts';
 import { docsUrl } from '../docs-url.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { asSentence, writeLine } from '../io.ts';
+import { asSentence, writeError, writeLine } from '../io.ts';
 import type { ParsedEventsCommand } from '../parse.ts';
 
 /** A daemon that doesn't answer in this long is reported, not waited on. */
@@ -64,7 +64,7 @@ export const runEvents = async (
   env: CliEnvironment = {},
 ): Promise<number> => {
   const fail = (message: string): number => {
-    writeLine(streams.stderr, `Error: ${message}`);
+    writeError(streams.stderr, message);
     return 1;
   };
 

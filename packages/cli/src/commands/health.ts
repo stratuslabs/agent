@@ -1,7 +1,7 @@
 import { gatewayInfoPath } from '@stratusagent/state';
 import { callRunningGateway, gatewayErrorMessage, runningGatewayBase, unpublishedDaemon, UPDATING_MESSAGE, withoutApiMessage } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { asSentence, writeLine } from '../io.ts';
+import { asSentence, writeError, writeLine } from '../io.ts';
 import type { ParsedHealthCommand } from '../parse.ts';
 
 /**
@@ -66,7 +66,7 @@ export const runHealth = async (
     if (command.format === 'json') {
       writeLine(streams.stdout, JSON.stringify({ ok: false, error: message }));
     } else {
-      writeLine(streams.stderr, `Error: ${message}`);
+      writeError(streams.stderr, message);
     }
     return 1;
   };

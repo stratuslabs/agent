@@ -22,7 +22,7 @@ import { configCovers, createOperatorCommands } from '../operator-commands.ts';
 import { loadServeApprovals } from '../trusted-config.ts';
 import { callRunningGateway, gatewayErrorMessage, readGatewayInfo } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine, writeWarning } from '../io.ts';
+import { writeError, writeLine, writeWarning } from '../io.ts';
 import type { ParsedGrantsCommand } from '../parse.ts';
 import { offRosterLine, offRosterNote } from '../roster.ts';
 
@@ -333,7 +333,7 @@ export const runGrants = async (
     return reportRevocation(false);
   }
   if (!response.ok) {
-    writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+    writeError(streams.stderr, await gatewayErrorMessage(response));
     return 1;
   }
   if (revocation) {

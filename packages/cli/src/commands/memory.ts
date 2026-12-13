@@ -26,7 +26,7 @@ import {
   type MemoryPassSummary,
 } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine, writeWarning } from '../io.ts';
+import { writeError, writeLine, writeWarning } from '../io.ts';
 import { memoryCommandWritesState, type ParsedMemoryCommand } from '../parse.ts';
 import { offRosterNote } from '../roster.ts';
 import { loadServeRuntimeSelection } from '../trusted-config.ts';
@@ -490,7 +490,7 @@ export const runMemory = async (
     try {
       raw = await readFile(command.file!, 'utf8');
     } catch (error) {
-      writeLine(streams.stderr, `Error: cannot read ${command.file}: ${(error as Error).message}`);
+      writeError(streams.stderr, `cannot read ${command.file}: ${(error as Error).message}`);
       return 1;
     }
     const entries: MemoryEntry[] = [];

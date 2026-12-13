@@ -6,7 +6,7 @@ import {
   noRunningDaemonMessage,
 } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine } from '../io.ts';
 import type { ParsedRestartCommand } from '../parse.ts';
 
 /**
@@ -25,7 +25,7 @@ export const runRestart = async (
 ): Promise<number> => {
   const base = await runningGatewayBase(env, command);
   if (!base) {
-    writeLine(streams.stderr, `Error: ${noRunningDaemonMessage(env)}`);
+    writeError(streams.stderr, noRunningDaemonMessage(env));
     return 1;
   }
   let response: Response;
@@ -51,7 +51,7 @@ export const runRestart = async (
     return 1;
   }
   if (!response.ok) {
-    writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+    writeError(streams.stderr, await gatewayErrorMessage(response));
     return 1;
   }
   const status = await response.json() as { inflight?: number; drainTimeoutMs?: number; stop?: boolean };

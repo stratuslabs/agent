@@ -38,7 +38,7 @@ import { runUpdate } from './commands/update.ts';
 import type { CliStreams, CliEnvironment } from './environment.ts';
 import { HELP_TEXT, commandHelp, helpTopic, usagePointer } from './help.ts';
 import { jsonRecordStreams, wantsJsonLog } from './logs.ts';
-import { writeLine, writeWarning, readPromptFromStdin } from './io.ts';
+import { writeError, writeLine, writeWarning, readPromptFromStdin } from './io.ts';
 import { CLI_VERSION } from './npm.ts';
 import { parseCommand, defaultApprovalMode, memoryCommandWritesState } from './parse.ts';
 import {
@@ -344,7 +344,14 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    writeLine(streams.stderr, `Error: ${message}`);
+    if (parsingArguments) {
+      // As the parser wrote it: its messages end in what was typed or in
+      // the usage to type next (`Unknown option: --bogus`, `Try: stratus
+      // skills`), and a full stop there would read as part of either.
+      writeLine(streams.stderr, `Error: ${message}`);
+    } else {
+      writeError(streams.stderr, message);
+    }
     // One line pointing at the help, not the help itself: four hundred
     // lines under the error scroll the error off the screen, and the
     // person who mistyped `doctor` wants the doctor's options, not every

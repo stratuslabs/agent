@@ -19781,6 +19781,38 @@ test('stratus health and stratus events quote a daemon error as one sentence wit
   }
 });
 
+test('error lines passed on from elsewhere end in exactly one full stop', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-error-sentence-'));
+  // Something in front of the daemon answering with no sentence at all:
+  // gatewayErrorMessage words that as `HTTP 500`, with no stop of its own.
+  const bare = (async () => new Response('Internal Server Error', { status: 500 })) as typeof fetch;
+  const gateway = 'http://127.0.0.1:9';
+  for (const argv of [['sessions'], ['tasks'], ['restart'], ['grants', 'ava'], ['session', 'rollover', 'ava'], ['skill', 'reload']]) {
+    const streams = createStreams();
+    const env = { homeDir: home, cwd: home, processEnv: {}, fetch: bare };
+    assert.equal(await runCli({ argv: [...argv, '--gateway', gateway, '--token', 't'], streams: streams.streams, env }), 1, argv.join(' '));
+    assert.equal(streams.output.stderr, 'Error: HTTP 500.\n', argv.join(' '));
+  }
+
+  // An exception that reaches the top-level handler after parsing, in
+  // Node's words, which end in the quoted path and no stop.
+  const missing = path.join(home, 'missing', 'ava.jsonl');
+  const thrown = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'export', 'ava', '--file', missing], streams: thrown.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
+  assert.equal(thrown.output.stderr, `Error: ENOENT: no such file or directory, open '${missing}'.\n`);
+
+  // A parser error stays as the parser wrote it: it ends in what was
+  // typed, and a stop there would read as part of the option.
+  const parse = createStreams();
+  assert.equal(await runCli({ argv: ['skills', '--wat'], streams: parse.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
+  assert.equal(parse.output.stderr.split('\n')[0], 'Error: Unknown option: --wat');
+
+  // A message that already ends in one keeps exactly one.
+  const down = createStreams();
+  assert.equal(await runCli({ argv: ['sessions'], streams: down.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
+  assert.match(down.output.stderr, /^Error: no running daemon found — .*`stratus service start`\.\n$/);
+});
+
 test('stratus health fails in one sentence when no daemon is serving, and migrates nothing', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-health-down-'));
   // A credentials file looser than 0600 is what migration 0001 tightens, so

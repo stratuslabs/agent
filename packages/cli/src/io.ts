@@ -25,6 +25,15 @@ export const writeWarning = (stream: Pick<typeof process.stdout, 'write'>, messa
   writeLine(stream, `Warning: ${asSentence(message)}`);
 };
 
+/**
+ * The `Error:` line for the same kind of message: a daemon's answer, an
+ * exception's text, a config reader's complaint. Ends in one full stop
+ * whichever of them it came from, like a warning.
+ */
+export const writeError = (stream: Pick<typeof process.stdout, 'write'>, message: string): void => {
+  writeLine(stream, `Error: ${asSentence(message)}`);
+};
+
 /** The part of a stdio stream `watchOutputReader` needs: its error events. */
 export interface OutputErrorSource {
   on(event: 'error', listener: (error: NodeJS.ErrnoException) => void): unknown;
