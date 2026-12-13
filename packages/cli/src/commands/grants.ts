@@ -24,6 +24,7 @@ import { callRunningGateway, gatewayErrorMessage, readGatewayInfo } from '../dae
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
 import type { ParsedGrantsCommand } from '../parse.ts';
+import { offRosterNote } from '../roster.ts';
 
 /** What `GET /agents/:id/grants` answers, and what the files answer when no daemon is serving. */
 interface GrantsListing extends AgentGrantsListing {
@@ -97,18 +98,19 @@ export const runGrants = async (
         }
         throw error;
       }
+      let revoked: boolean;
       try {
-        const revoked = revocation.tool !== undefined
+        revoked = revocation.tool !== undefined
           ? await store.forgetTool(agentId, revocation.tool)
           : revocation.scope !== undefined
             ? await store.forgetScope(agentId, revocation.scope)
             : revocation.destination !== undefined
               ? await store.forgetDestination(agentId, revocation.destination)
               : await store.forgetOrigin(agentId, revocation.origin ?? '');
-        return reportRevocation(revoked);
       } finally {
         lock.release();
       }
+      return reportRevocation(revoked);
     }
     const listing: GrantsListing = { agentId, ...describeAgentGrants(await store.grantsFor(agentId)) };
     // The file that was actually read, which during an upgrade is the old
@@ -121,7 +123,22 @@ export const runGrants = async (
 
   const coveredByConfig = (scope: string): boolean => configCovers(declared, scope);
 
-  const reportRevocation = (revoked: boolean): number => {
+  /**
+   * After an answer that found nothing for this id: say so if no agent has
+   * it, or a typo reads like an agent with no grants. Not for `--gateway`,
+   * whose daemon serves a roster this machine cannot see.
+   */
+  const noteIfOffRoster = async (): Promise<void> => {
+    if (command.gateway) {
+      return;
+    }
+    const note = await offRosterNote(env, agentId, command.configPath ? { configPath: command.configPath } : {});
+    if (note !== undefined) {
+      writeLine(streams.stderr, note);
+    }
+  };
+
+  const reportRevocation = async (revoked: boolean): Promise<number> => {
     if (revoked && revocation?.scope !== undefined && coveredByConfig(revocation.scope)) {
       // The stored grant is gone, but the command still runs: config says so
       // too, and saying only "Revoked" would leave the operator believing it
@@ -142,6 +159,7 @@ export const runGrants = async (
     }
     if (!revoked) {
       writeLine(streams.stderr, `${agentId} has no such grant. \`stratus grants ${agentId}\` lists what exists.`);
+      await noteIfOffRoster();
       return 1;
     }
     writeLine(streams.stdout, `Revoked ${named} for ${agentId}.`);
@@ -167,7 +185,7 @@ export const runGrants = async (
     return createOperatorCommands(await loadServeApprovals(env, command.configPath, warn), warn).declaredFor(agentId);
   };
 
-  const render = (answered: GrantsListing, source: string): number => {
+  const render = async (answered: GrantsListing, source: string): Promise<number> => {
     // A daemon older than destination grants answers without the key. Filled
     // in before either format, so JSON keeps one schema through an upgrade.
     const listing: GrantsListing = { ...answered, destinations: answered.destinations ?? [], commands: answered.commands ?? [] };
@@ -191,6 +209,7 @@ export const runGrants = async (
     if (total === 0) {
       writeLine(streams.stdout, `${agentId} has no standing grants beyond the built-in safe list (${source}).`);
       writeLine(streams.stdout, 'An "always allow" answered on one of its gated calls creates one.');
+      await noteIfOffRoster();
       return 0;
     }
     writeLine(streams.stdout, `${agentId} may do this unattended, beyond the built-in safe list (${source}):`);
