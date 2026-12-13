@@ -392,6 +392,12 @@ const planTemplateInstall = async (
   if (declared.unread.length > 0) {
     warn(`could not read ${declared.unread.join(' or ')}, so ids were not checked against what it declares.`);
   }
+  if (declared.unusableConfig) {
+    // The one line naming this fault when the template carries no config,
+    // so it says why.
+    const { configPath, reason } = declared.unusableConfig;
+    warn(`${configPath} can't be used (${reason}), so ids were not checked against the default soul it names.`);
+  }
 
   const claimedHere = new Map<string, string>();
   for (const file of agentFiles) {
