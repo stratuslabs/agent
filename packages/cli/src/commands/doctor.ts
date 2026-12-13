@@ -398,7 +398,7 @@ const inspectDaemon = async (env: CliEnvironment, problems: string[], agentsOnDi
     // The token this machine's daemon wrote, never STRATUS_GATEWAY_TOKEN:
     // that names a remote gateway, and the address here is the local one.
     const token = (await readFile(gatewayTokenPath(env), 'utf8')).trim();
-    const response = await callRunningGateway(env, { token }, url, '/api/v1/health', undefined, 'GET', AbortSignal.timeout(DAEMON_TIMEOUT_MS));
+    const response = await callRunningGateway(env, { token }, url, '/api/v1/health', undefined, 'GET', DAEMON_TIMEOUT_MS);
     if (!response.ok) {
       throw new Error(await gatewayErrorMessage(response));
     }

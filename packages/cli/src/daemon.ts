@@ -93,6 +93,13 @@ export const runningGatewayBase = async (env: CliEnvironment, target: RunningGat
   return info ? withoutTrailingSlashes(info.url) : undefined;
 };
 
+/**
+ * How long a read from a daemon may take when its caller sets no limit.
+ * A daemon that took the connection and never answers would otherwise
+ * hold the command until fetch's own five-minute limit, saying nothing.
+ */
+const GATEWAY_READ_TIMEOUT_MS = 10_000;
+
 /** One authenticated call to a daemon's control API, with the network and auth failures said plainly. */
 export const callRunningGateway = async (
   env: CliEnvironment,
@@ -101,8 +108,12 @@ export const callRunningGateway = async (
   pathname: string,
   body?: Record<string, unknown>,
   method: 'GET' | 'POST' = 'POST',
-  /** Gives up on the call — a probe must answer in bounded time even when the daemon cannot. */
-  signal?: AbortSignal,
+  /**
+   * Gives up on the call after this long. A GET gets
+   * GATEWAY_READ_TIMEOUT_MS when none is given; a POST gets none, since
+   * one that runs out of time may still have done what it asked.
+   */
+  timeoutMs: number | undefined = method === 'GET' ? GATEWAY_READ_TIMEOUT_MS : undefined,
 ): Promise<Response> => {
   const token = await gatewayToken(env, target.token);
   const fetchImpl = env.fetch ?? globalThis.fetch;
@@ -118,9 +129,15 @@ export const callRunningGateway = async (
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
-      ...(signal !== undefined ? { signal } : {}),
+      ...(timeoutMs !== undefined ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
   } catch (error) {
+    if (timeoutMs !== undefined && error instanceof Error && error.name === 'TimeoutError') {
+      throw new Error(
+        `The gateway at ${base} did not answer within ${timeoutMs / 1000}s. `
+        + 'If stratusd is running there, it may be stuck or busy: `stratus logs` shows what it is doing.',
+      );
+    }
     throw new Error(
       `Could not reach the gateway at ${base} (${error instanceof Error ? error.message : String(error)}). `
       + 'Is stratusd running, and does it have @stratusagent/control-api installed?',

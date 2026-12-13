@@ -282,7 +282,7 @@ const drainBeforeStop = async (
     return usual('Could not ask stratusd to drain: no running daemon published its control API address.');
   }
   try {
-    const health = await callRunningGateway(env, {}, base, '/api/v1/health', undefined, 'GET', AbortSignal.timeout(DRAIN_REQUEST_TIMEOUT_MS));
+    const health = await callRunningGateway(env, {}, base, '/api/v1/health', undefined, 'GET', DRAIN_REQUEST_TIMEOUT_MS);
     const version = health.ok ? (await health.json() as { version?: unknown }).version : undefined;
     if (version !== CLI_VERSION) {
       return usual(typeof version === 'string'
@@ -296,7 +296,7 @@ const drainBeforeStop = async (
       '/api/v1/restart',
       { reason: 'stratus update', drainTimeoutMs, stop: true },
       'POST',
-      AbortSignal.timeout(DRAIN_REQUEST_TIMEOUT_MS),
+      DRAIN_REQUEST_TIMEOUT_MS,
     );
     if (!response.ok) {
       return usual(`stratusd at ${base} did not take the drain: ${await gatewayErrorMessage(response)}`);
