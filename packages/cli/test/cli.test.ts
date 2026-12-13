@@ -19740,6 +19740,47 @@ test('a daemon that refuses the name it was reached by says so, not that the tok
   assert.match(bare.output.stderr, /rejected this token\. Check --token/);
 });
 
+test('stratus health and stratus events quote a daemon error as one sentence with one full stop', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-gateway-error-'));
+  const answering = (status: number, body: string): typeof fetch => (
+    async () => new Response(body, { status, headers: { 'content-type': 'application/json' } })
+  ) as typeof fetch;
+  // The control API's own sentence, as a daemon still binding sends it,
+  // and an answer with no sentence at all, from something in front of it.
+  const starting = answering(503, JSON.stringify({ error: { code: 'not_ready', message: 'The control API is not serving yet.' } }));
+  const bare = answering(500, 'Internal Server Error');
+  const gateway = 'http://127.0.0.1:9';
+  const cases: Array<{ argv: string[]; fetch: typeof fetch; stderr: string }> = [
+    {
+      argv: ['health'],
+      fetch: starting,
+      stderr: `Error: The gateway at ${gateway} answered /health with an error: The control API is not serving yet. Check \`stratus logs\` for why.\n`,
+    },
+    {
+      argv: ['health'],
+      fetch: bare,
+      stderr: `Error: The gateway at ${gateway} answered /health with an error: HTTP 500. Check \`stratus logs\` for why.\n`,
+    },
+    {
+      argv: ['events'],
+      fetch: starting,
+      stderr: `Error: The gateway at ${gateway} answered /api/v1/events/sources with an error: The control API is not serving yet.\n`,
+    },
+    {
+      argv: ['events'],
+      fetch: bare,
+      stderr: `Error: The gateway at ${gateway} answered /api/v1/events/sources with an error: HTTP 500.\n`,
+    },
+  ];
+  for (const { argv, fetch, stderr } of cases) {
+    const streams = createStreams();
+    const env = { homeDir: home, cwd: home, processEnv: {}, fetch };
+    assert.equal(await runCli({ argv: [...argv, '--gateway', gateway, '--token', 't'], streams: streams.streams, env }), 1, argv.join(' '));
+    assert.equal(streams.output.stderr, stderr, argv.join(' '));
+    assert.equal(streams.output.stdout, '', argv.join(' '));
+  }
+});
+
 test('stratus health fails in one sentence when no daemon is serving, and migrates nothing', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-health-down-'));
   // A credentials file looser than 0600 is what migration 0001 tightens, so
