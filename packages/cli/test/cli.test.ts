@@ -2835,6 +2835,69 @@ test('setup signs into Claude with a pasted API key, verifies it, and saves cred
   assert.match(output.stdout, /signed in with an API key — ready to go/);
 });
 
+test('setup leaves a config it cannot use untouched instead of starting over without its settings', async () => {
+  // One bad value used to read as "starting fresh", and Save then replaced
+  // the whole file: who may talk to each agent, the approvers and every
+  // plugin's settings went with it.
+  const kept = {
+    principals: { people: ['U0KEEPME'] },
+    approvals: { mode: 'remote', slackApprovers: ['U0APPROVER'] },
+    plugins: { '@acme/plugin-x': { enabled: true } },
+  };
+  const cases: Array<{ name: string; body: string | undefined; reason: RegExp; flag?: boolean }> = [
+    { name: 'a bad setting', body: `${JSON.stringify({ ...kept, maxTurns: 0 }, null, 2)}\n`, reason: /\(Invalid maxTurns: 0\. [^()]*\)/ },
+    { name: 'broken JSON', body: `${JSON.stringify(kept).slice(0, -1)}\n`, reason: /can't be used \(.*JSON.*\), so setup/ },
+    { name: 'a bad setting named with --config', body: `${JSON.stringify({ ...kept, maxTurns: 0 })}\n`, reason: /\(Invalid maxTurns: 0\. [^()]*\)/, flag: true },
+    { name: 'a directory', body: undefined, reason: /\(illegal operation on a directory\)/ },
+  ];
+  for (const { name, body, reason, flag } of cases) {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+    const configPath = flag
+      ? path.join(home, 'elsewhere', 'stratus.json')
+      : path.join(home, '.stratus', 'config.json');
+    if (body === undefined) {
+      await mkdir(configPath, { recursive: true });
+    } else {
+      await mkdir(path.dirname(configPath), { recursive: true });
+      await writeFile(configPath, body);
+    }
+    const { streams, output } = createStreams();
+    const serviceCalls: string[] = [];
+
+    const exitCode = await runCli({
+      argv: flag ? ['setup', '--config', configPath] : ['setup'],
+      streams,
+      env: {
+        cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
+        homeDir: home,
+        processEnv: { ANTHROPIC_API_KEY: 'env-key' },
+        serviceRunner: async (command: string, args: string[]) => {
+          serviceCalls.push([command, ...args].join(' '));
+          return stubServiceRunner(command, args);
+        },
+        serviceSleep: noServiceWait,
+        packageResolver: () => true,
+        setupInput: Readable.from(['9\n']),
+      },
+    });
+
+    assert.equal(exitCode, 1, name);
+    if (body === undefined) {
+      assert.equal((await stat(configPath)).isDirectory(), true, name);
+    } else {
+      assert.equal(await readFile(configPath, 'utf8'), body, `${name}: the file is left exactly as it was`);
+    }
+    assert.deepEqual(serviceCalls, [], `${name}: nothing is installed or started`);
+    const lines = output.stderr.trim().split('\n');
+    assert.equal(lines.length, 1, `${name}: ${output.stderr}`);
+    assert.ok(lines[0]!.startsWith(`${configPath} can't be used (`), `${name}: ${lines[0]}`);
+    assert.match(lines[0]!, reason, name);
+    assert.ok(lines[0]!.endsWith(', so setup left it untouched. Fix it or move it aside, then run setup again.'), `${name}: ${lines[0]}`);
+    assert.equal(lines[0]!.split(configPath).length - 1, 1, `${name}: the file is named once`);
+    assert.doesNotMatch(output.stdout, /Wrote /, name);
+  }
+});
+
 test('setup reads the saved settings back and does not call a run that cannot start ready', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const { streams, output } = createStreams();
