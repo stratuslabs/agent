@@ -110,6 +110,20 @@ export const resolveConfiguredSoul = async (
   return { soul: await loadSoulFile(soulPath), path: soulPath };
 };
 
+/**
+ * A soul file that would not load. The message names the file, for a caller
+ * that shows it on its own; `reason` leaves the path out, for one that names
+ * the file already (the roster's skip warning), so it isn't said twice.
+ */
+class SoulFileError extends Error {
+  readonly reason: string;
+
+  constructor(message: string, reason: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 /** Reads and parses one soul file, with identity seeded by its path. */
 export const loadSoulFile = async (resolvedPath: string): Promise<ParsedSoul> => {
   let raw: string;
@@ -120,9 +134,11 @@ export const loadSoulFile = async (resolvedPath: string): Promise<ParsedSoul> =>
       // A link whose target is gone reads as a missing file; say it is one,
       // and where it points, since that is what has to be put back.
       const target = await readlink(resolvedPath).catch(() => undefined);
-      throw new Error(target === undefined
-        ? `Soul file not found: ${resolvedPath}`
-        : `Soul file not found: ${resolvedPath} is a link to ${path.resolve(path.dirname(resolvedPath), target)}, which does not exist`);
+      if (target === undefined) {
+        throw new SoulFileError(`Soul file not found: ${resolvedPath}`, 'file not found');
+      }
+      const missing = `a link to ${path.resolve(path.dirname(resolvedPath), target)}, which does not exist`;
+      throw new SoulFileError(`Soul file not found: ${resolvedPath} is ${missing}`, `it is ${missing}`);
     }
     throw error;
   }
@@ -133,9 +149,8 @@ export const loadSoulFile = async (resolvedPath: string): Promise<ParsedSoul> =>
     // keyed by that id, so it must not change between invocations.
     return parseSoul(raw, { seed: resolvedPath });
   } catch (error) {
-    throw new Error(
-      `Could not parse soul file ${resolvedPath}: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new SoulFileError(`Could not parse soul file ${resolvedPath}: ${reason}`, reason);
   }
 };
 
@@ -298,7 +313,10 @@ export const loadRosterSouls = async (
     try {
       entry = { soul: await loadSoulFile(soulPath), path: soulPath };
     } catch (error) {
-      warn(`skipping ${soulPath}: ${error instanceof Error ? error.message : String(error)}`);
+      const reason = error instanceof SoulFileError
+        ? error.reason
+        : error instanceof Error ? error.message : String(error);
+      warn(`skipping ${soulPath}: ${reason}`);
       continue;
     }
     const claimed = byId.get(foldedAgentId(entry.soul.agent.id));
