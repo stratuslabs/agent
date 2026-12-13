@@ -11,6 +11,7 @@ import {
   createFileMemoryStore,
   DuplicateAgentIdError,
   globalConfigPath,
+  listAgentSummaries,
   loadConfigFile,
   loadRosterSouls,
   loadSoulFile,
@@ -1248,6 +1249,30 @@ test('a skipped soul is named once in its warning, with the reason it failed', a
   assert.match(danglingLine, /gone\.txt, which does not exist/);
   // Every other caller of the loader still gets the full message.
   await assert.rejects(loadSoulFile(broken), new RegExp(`Could not parse soul file ${broken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: `));
+});
+
+test('the roster listing words a soul it cannot find the way the loader does', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-summaries-skip-'));
+  const dir = agentsDirPath({ homeDir: home });
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'good.md'), '---\nname: Good\nid: good\n---\n\nYou are Good.\n');
+  const dangling = path.join(dir, 'moved.md');
+  await symlink(path.join(dir, 'gone.txt'), dangling);
+  // A default soul named outside the agents directory that isn't there.
+  const missing = path.join(home, 'nowhere.md');
+
+  const warnings: string[] = [];
+  const summaries = await listAgentSummaries(
+    { homeDir: home, cwd: home, processEnv: { STRATUS_SOUL: missing } },
+    (line) => warnings.push(line),
+  );
+
+  assert.deepEqual(summaries.map((summary) => summary.id), ['good']);
+  const danglingLine = warnings.find((line) => line.includes(dangling));
+  const missingLine = warnings.find((line) => line.includes(missing));
+  assert.ok(danglingLine && missingLine, JSON.stringify(warnings));
+  assert.equal(danglingLine, `skipping ${dangling}: it is a link to ${path.join(dir, 'gone.txt')}, which does not exist`);
+  assert.equal(missingLine, `skipping ${missing}: file not found`);
 });
 
 test('two souls claiming stratus collide like any other pair', async () => {
