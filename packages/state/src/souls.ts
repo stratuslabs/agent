@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, readFile, readlink, realpath, rename, rm, stat } from 'node:fs/promises';
+import { chmod, readdir, readFile, readlink, realpath, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { formatSoul, parseSoul, type ParsedSoul } from '@stratusagent/agents';
 import { loadConfigFile } from './config-file.ts';
@@ -170,14 +170,19 @@ export const loadSoulFile = async (resolvedPath: string): Promise<ParsedSoul> =>
  * fails partway (a full disk) or a crash leaves the old soul whole.
  *
  * A symlinked soul keeps its link: the rename lands on the file the link
- * points at. The file keeps its permission bits. It does not lock: a
- * read-modify-write in the daemon runs it under {@link withSoulFileLock}.
+ * points at. The file keeps its permission bits, umask or not. It does not
+ * lock: a read-modify-write in the daemon runs it under
+ * {@link withSoulFileLock}.
  */
 export const replaceSoulFile = async (soulPath: string, contents: string): Promise<void> => {
   const target = await realpath(soulPath);
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
-    await writeFileSynced(temporary, contents, { mode: (await stat(target)).mode & 0o777 });
+    const mode = (await stat(target)).mode & 0o777;
+    await writeFileSynced(temporary, contents, { mode });
+    // The mode above passes through the umask, which would take a shared
+    // soul's group bits away: set it back before the soul is replaced.
+    await chmod(temporary, mode);
     await rename(temporary, target);
     await syncDirectory(path.dirname(target));
   } catch (error) {

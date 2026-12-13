@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -185,4 +185,20 @@ test('a soul edit whose write fails leaves the soul as it was and no temporary b
   await assert.rejects(replaceSoulFile(soul, '---\nid: ava\n---\nYou are Ava, edited.\n'), /disk on fire/);
   assert.equal(await readFile(soul, 'utf8'), '---\nid: ava\n---\nYou are Ava.\n');
   assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
+});
+
+test('a soul edit keeps permission bits the writer\'s umask would drop', async (t) => {
+  // A soul shared with a group (0660) must stay editable by that group: the
+  // temporary is created through the umask, so its mode is set back before
+  // it replaces the soul.
+  const dir = await realpath(await newDir());
+  const soul = path.join(dir, 'ava.md');
+  await writeFile(soul, '---\nid: ava\n---\nYou are Ava.\n');
+  await chmod(soul, 0o660);
+  const previous = process.umask(0o077);
+  t.after(() => process.umask(previous));
+  await replaceSoulFile(soul, '---\nid: ava\n---\nYou are Ava, edited.\n');
+  process.umask(previous);
+  assert.equal((await stat(soul)).mode & 0o777, 0o660);
+  assert.equal(await readFile(soul, 'utf8'), '---\nid: ava\n---\nYou are Ava, edited.\n');
 });
