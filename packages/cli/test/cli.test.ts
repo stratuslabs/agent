@@ -12693,6 +12693,82 @@ test('doctor does not advise clearing tokens it cannot prove are orphaned', asyn
   assert.doesNotMatch(output.stdout, /Slack tokens are stored for ava/);
 });
 
+test('doctor makes no orphan or no-agents claim while the config or soul naming the default agent is unknown', async () => {
+  // Ava lives outside the agents directory, so only the config's `soul`
+  // says she is an agent. Each case leaves doctor unable to read that.
+  const setUp = async (config: string, soulFile: 'present' | 'missing' = 'present') => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-doctor-unknown-soul-'));
+    await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+    const elsewhere = path.join(home, 'elsewhere');
+    await mkdir(elsewhere, { recursive: true });
+    const soulPath = path.join(elsewhere, 'ava.md');
+    if (soulFile === 'present') {
+      await writeFile(soulPath, '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+    }
+    await writeFile(path.join(home, '.stratus', 'config.json'), config.replace('SOUL', JSON.stringify(soulPath)));
+    await writeFile(
+      path.join(home, '.stratus', 'credentials.json'),
+      JSON.stringify({ channels: { slack: { ava: { appToken: 'xapp-a', botToken: 'xoxb-a' } } } }),
+    );
+    return home;
+  };
+  const doctor = async (home: string, cwd: string = home) => {
+    const { streams, output } = createStreams();
+    const exitCode = await runCli({ argv: ['doctor'], streams, env: { cwd, homeDir: home, processEnv: {} } });
+    return { exitCode, stdout: output.stdout };
+  };
+
+  const cases: Array<{ name: string; config: string; soulFile?: 'missing'; finding: RegExp; projectConfig?: true }> = [
+    { name: 'a bad setting', config: '{"provider": "demo", "soul": SOUL, "maxTurns": 0}', finding: /config\.json can't be used \(Invalid maxTurns/ },
+    { name: 'broken JSON', config: '{"provider": "demo", "soul": SOUL,}', finding: /config\.json can't be used \(/ },
+    { name: 'a soul file that is gone', config: '{"provider": "demo", "soul": SOUL}', soulFile: 'missing', finding: /Soul file not found/ },
+    {
+      name: 'a global config serve reads behind a project config',
+      config: '{"provider": "demo", "soul": SOUL, "maxTurns": 0}',
+      projectConfig: true,
+      finding: /`stratus serve` won't start: .*config\.json can't be used/,
+    },
+  ];
+  for (const entry of cases) {
+    const home = await setUp(entry.config, entry.soulFile);
+    let cwd = home;
+    if (entry.projectConfig) {
+      cwd = path.join(home, 'project');
+      await mkdir(cwd, { recursive: true });
+      await writeFile(path.join(cwd, 'stratus.config.json'), JSON.stringify({ provider: 'demo' }));
+    }
+    const result = await doctor(home, cwd);
+    assert.equal(result.exitCode, 1, entry.name);
+    assert.match(result.stdout, entry.finding, entry.name);
+    // Ava is the configured agent: clearing her tokens is the wrong fix,
+    // and creating a first agent is no fix at all.
+    assert.doesNotMatch(result.stdout, /Slack tokens are stored for ava/, entry.name);
+    assert.doesNotMatch(result.stdout, /No agents yet/, entry.name);
+  }
+
+  // Once doctor can read both, a token no agent matches is still named,
+  // and the configured agent's is not.
+  const healthy = await setUp('{"provider": "demo", "soul": SOUL}');
+  const credentials = path.join(healthy, '.stratus', 'credentials.json');
+  await writeFile(credentials, JSON.stringify({
+    channels: { slack: { ava: { appToken: 'xapp-a', botToken: 'xoxb-a' }, zed: { appToken: 'xapp-z', botToken: 'xoxb-z' } } },
+  }));
+  const result = await doctor(healthy);
+  assert.match(result.stdout, /Slack tokens are stored for zed, which no agent matches/);
+  assert.doesNotMatch(result.stdout, /Slack tokens are stored for ava/);
+
+  // And with no config naming a soul and an empty roster, there are no agents.
+  const empty = await mkdtemp(path.join(os.tmpdir(), 'stratus-doctor-unknown-soul-'));
+  await mkdir(path.join(empty, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(empty, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo' }));
+  await writeFile(path.join(empty, '.stratus', 'credentials.json'), JSON.stringify({
+    channels: { slack: { zed: { appToken: 'xapp-z', botToken: 'xoxb-z' } } },
+  }));
+  const bare = await doctor(empty);
+  assert.match(bare.stdout, /Slack tokens are stored for zed, which no agent matches/);
+  assert.match(bare.stdout, /No agents yet, so no run can start/);
+});
+
 // ---- control API ----------------------------------------------------------
 
 test('parseCommand accepts the control-API and remote-gateway flags', () => {
