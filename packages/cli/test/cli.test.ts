@@ -13235,6 +13235,98 @@ test('stratus grants reads and revokes from the whitelist file when no daemon is
   await rm(home, { recursive: true, force: true });
 });
 
+test('stratus grants for an id no agent has says it is not on the roster when there is nothing to show', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-grants-roster-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+  const note = 'No agent avaa is on the roster. If the id is mistyped, `stratus agents` lists who is.\n';
+
+  // A typo reads exactly like an agent with no grants yet unless it is said.
+  const typo = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'avaa'], streams: typo.streams, env }), 0);
+  assert.match(typo.output.stdout, /avaa has no standing grants beyond the built-in safe list/);
+  assert.equal(typo.output.stderr, note);
+  // A refused revoke points at that listing, so it says it too.
+  const revoke = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'revoke', 'avaa', '--tool', 'shell.run'], streams: revoke.streams, env }), 1);
+  assert.equal(revoke.output.stderr, `avaa has no such grant. \`stratus grants avaa\` lists what exists.\n${note}`);
+  // JSON keeps its shape and adds nothing.
+  const json = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'avaa', '--format', 'json'], streams: json.streams, env }), 0);
+  assert.equal((JSON.parse(json.output.stdout) as { agentId: string }).agentId, 'avaa');
+  assert.equal(json.output.stderr, '');
+
+  // An agent on the roster with no grants yet: the empty answer alone.
+  const empty = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'ava'], streams: empty.streams, env }), 0);
+  assert.equal(empty.output.stderr, '');
+  const refused = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'revoke', 'ava', '--tool', 'shell.run'], streams: refused.streams, env }), 1);
+  assert.equal(refused.output.stderr, 'ava has no such grant. `stratus grants ava` lists what exists.\n');
+
+  // A grant can outlive its agent, and listing it is how an operator finds it.
+  const { createFileCommandWhitelist } = await import('@stratusagent/permissions');
+  await createFileCommandWhitelist({ directory: path.join(home, '.stratus', 'agents'), stateHome: path.join(home, '.stratus') })
+    .rememberTool('bea', { tool: 'web.fetch', grantedAt: '2026-09-07T01:00:00.000Z' });
+  const kept = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'bea'], streams: kept.streams, env }), 0);
+  assert.match(kept.output.stdout, /bea may do this unattended/);
+  assert.equal(kept.output.stderr, '');
+
+  // The configured soul counts, read from the config the command was given.
+  const elsewhere = path.join(home, 'elsewhere');
+  await mkdir(elsewhere, { recursive: true });
+  await writeFile(path.join(elsewhere, 'cora.md'), '---\nname: Cora\nid: cora\n---\n\nYou are Cora.\n');
+  await writeFile(path.join(elsewhere, 'config.json'), `${JSON.stringify({ soul: path.join(elsewhere, 'cora.md') })}\n`);
+  const configured = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'cora', '--config', path.join(elsewhere, 'config.json')], streams: configured.streams, env }), 0);
+  assert.equal(configured.output.stderr, '');
+  const unconfigured = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'cora'], streams: unconfigured.streams, env }), 0);
+  assert.match(unconfigured.output.stderr, /No agent cora is on the roster/);
+
+  // A daemon's answer is checked against the roster that daemon serves: one
+  // started with another --config serves cora, whom the files above miss.
+  await publishGateway(home, 'http://127.0.0.1:4123');
+  const daemon = (roster: () => Response) => fakeGateway((call) => {
+    if (call.url.endsWith('/api/v1/agents')) {
+      return roster();
+    }
+    if (call.url.endsWith('/grants/revoke')) {
+      return new Response(JSON.stringify({ error: { code: 'grant_not_found', message: 'no such grant.' } }), { status: 404 });
+    }
+    const id = decodeURIComponent(call.url.split('/agents/')[1]?.split('/')[0] ?? '');
+    return new Response(JSON.stringify({ agentId: id, scopes: [], origins: [], tools: [], destinations: [], commands: [], configCommands: [] }), { status: 200 });
+  });
+  const none = daemon(() => new Response(JSON.stringify({ agents: [{ id: 'ava' }, { id: 'cora' }] }), { status: 200 }));
+  const local = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'avaa'], streams: local.streams, env: { ...env, fetch: none.fetchImpl } }), 0);
+  assert.match(local.output.stdout, /from the daemon at http:\/\/127\.0\.0\.1:4123/);
+  // (The first command after publishing also reports tightening those files.)
+  assert.ok(local.output.stderr.endsWith(note), local.output.stderr);
+  const localRevoke = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'revoke', 'avaa', '--tool', 'shell.run'], streams: localRevoke.streams, env: { ...env, fetch: none.fetchImpl } }), 1);
+  assert.equal(localRevoke.output.stderr, `avaa has no such grant. \`stratus grants avaa\` lists what exists.\n${note}`);
+  for (const argv of [['grants', 'cora'], ['grants', 'revoke', 'cora', '--tool', 'shell.run']]) {
+    const served = createStreams();
+    await runCli({ argv, streams: served.streams, env: { ...env, fetch: none.fetchImpl } });
+    assert.doesNotMatch(served.output.stderr, /on the roster/, argv.join(' '));
+  }
+  // A daemon that can't say who it serves: no claim either way.
+  const unsure = daemon(() => new Response(JSON.stringify({ error: { code: 'internal', message: 'boom.' } }), { status: 500 }));
+  const unknown = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'avaa'], streams: unknown.streams, env: { ...env, fetch: unsure.fetchImpl } }), 0);
+  assert.equal(unknown.output.stderr, '');
+  // --gateway: the hint's `stratus agents` would list this machine's roster, not that daemon's.
+  for (const argv of [['grants', 'avaa'], ['grants', 'revoke', 'avaa', '--tool', 'shell.run']]) {
+    const remote = createStreams();
+    await runCli({ argv: [...argv, '--gateway', 'http://10.0.0.5:4123', '--token', 't'], streams: remote.streams, env: { ...env, fetch: none.fetchImpl } });
+    assert.doesNotMatch(remote.output.stderr, /on the roster/, argv.join(' '));
+  }
+  await rm(home, { recursive: true, force: true });
+});
+
 test('stratus grants lists config commands from the file it names, and says when that file could not be read', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-grants-config-'));
   const env = { cwd: home, homeDir: home, processEnv: {} };

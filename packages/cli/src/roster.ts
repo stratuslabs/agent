@@ -113,14 +113,19 @@ export const rosterSoulsWithConfigured = async (
  * that id is on the roster: otherwise the empty answer for a mistyped id
  * reads exactly like one for a real agent with nothing yet. Undefined when
  * the id is on the roster, and when the roster was not read whole, since a
- * soul that did not parse could be this agent's.
+ * soul that did not parse could be this agent's. `configPath` is the
+ * `--config` a command was given, which decides the configured soul.
  */
-export const offRosterNote = async (env: CliEnvironment, agentId: string): Promise<string | undefined> => {
+export const offRosterNote = async (
+  env: CliEnvironment,
+  agentId: string,
+  options: { configPath?: string } = {},
+): Promise<string | undefined> => {
   let warned = false;
   try {
     const { entries, complete } = await rosterSoulsWithConfigured(env, () => {
       warned = true;
-    });
+    }, options);
     if (!complete || warned || entries.some((entry) => entry.soul.agent.id === agentId)) {
       return undefined;
     }
@@ -128,5 +133,9 @@ export const offRosterNote = async (env: CliEnvironment, agentId: string): Promi
     // Two souls claiming one id, or an agents directory that cannot be listed.
     return undefined;
   }
-  return `No agent ${agentId} is on the roster. If the id is mistyped, \`stratus agents\` lists who is.`;
+  return offRosterLine(agentId);
 };
+
+/** What `offRosterNote` says, for a caller that asked a daemon's roster instead. */
+export const offRosterLine = (agentId: string): string =>
+  `No agent ${agentId} is on the roster. If the id is mistyped, \`stratus agents\` lists who is.`;
