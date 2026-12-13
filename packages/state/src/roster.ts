@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { type AgentDefinition, type AvatarTheme } from '@stratusagent/core';
-import { agentIdWithSuffix, defineAgent, parseSoul, type ParsedSoul, type SoulFront } from '@stratusagent/agents';
+import { agentIdWithSuffix, defineAgent, type ParsedSoul, type SoulFront } from '@stratusagent/agents';
 import { assertDerivedStatePath } from '@stratusagent/permissions';
 import { createHomeMemoryStore } from './home-memory.ts';
 import { ConfigFileError } from './config-file.ts';
@@ -23,7 +23,7 @@ import {
 } from './provider-names.ts';
 import { type SoulPinContext, applySoulPins } from './served.ts';
 import { signedInProviders } from './runtime.ts';
-import { EVERY_TOOL, resolveConfiguredSoul, loadRosterSouls } from './souls.ts';
+import { EVERY_TOOL, resolveConfiguredSoul, loadRosterSouls, loadSoulFile, soulSkipReason } from './souls.ts';
 
 // ---------------------------------------------------------------------------
 // Creating a soul under an id nothing else holds
@@ -325,9 +325,11 @@ export const listAgentSummaries = async (
   const addSoul = async (soulPath: string): Promise<void> => {
     let parsed: ParsedSoul;
     try {
-      parsed = parseSoul(await readFile(soulPath, 'utf8'), { seed: soulPath });
+      // The same read the daemon makes, so a soul that won't load is worded
+      // here as it is in doctor and the startup log.
+      parsed = await loadSoulFile(soulPath);
     } catch (error) {
-      warn(`skipping ${soulPath}: ${error instanceof Error ? error.message : String(error)}`);
+      warn(`skipping ${soulPath}: ${soulSkipReason(error)}`);
       return;
     }
     const { agent } = parsed;

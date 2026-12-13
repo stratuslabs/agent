@@ -124,6 +124,14 @@ class SoulFileError extends Error {
   }
 }
 
+/**
+ * Why a soul file was skipped, for a warning that names the file already:
+ * a `loadSoulFile` failure's reason without its path, any other error as is.
+ */
+export const soulSkipReason = (error: unknown): string => (error instanceof SoulFileError
+  ? error.reason
+  : error instanceof Error ? error.message : String(error));
+
 /** Reads and parses one soul file, with identity seeded by its path. */
 export const loadSoulFile = async (resolvedPath: string): Promise<ParsedSoul> => {
   let raw: string;
@@ -313,10 +321,7 @@ export const loadRosterSouls = async (
     try {
       entry = { soul: await loadSoulFile(soulPath), path: soulPath };
     } catch (error) {
-      const reason = error instanceof SoulFileError
-        ? error.reason
-        : error instanceof Error ? error.message : String(error);
-      warn(`skipping ${soulPath}: ${reason}`);
+      warn(`skipping ${soulPath}: ${soulSkipReason(error)}`);
       continue;
     }
     const claimed = byId.get(foldedAgentId(entry.soul.agent.id));
