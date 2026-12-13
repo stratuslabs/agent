@@ -2,7 +2,7 @@ import type { AvatarTheme } from '@stratusagent/core';
 import { listAgentSummaries, migrateLegacyMemory, withoutTrailingSlashes, type AgentSummary } from '@stratusagent/state';
 import { callRunningGateway } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { asSentence, writeLine } from '../io.ts';
 import type { ParsedAgentsCommand } from '../parse.ts';
 
 /**
@@ -39,7 +39,7 @@ export const runAgents = async (
     // reflect everything each agent actually remembers.
     await migrateLegacyMemory(env);
     listings = await listAgentSummaries(env, (message) => {
-      writeLine(streams.stderr, `Warning: ${message}.`);
+      writeLine(streams.stderr, `Warning: ${asSentence(message)}`);
     });
   }
 

@@ -5,6 +5,16 @@ export const writeLine = (stream: Pick<typeof process.stdout, 'write'>, line = '
   stream.write(`${line}\n`);
 };
 
+/**
+ * `text` ending in a full stop, so a sentence that follows it does not run
+ * into it, and a warning that adds its own stop to a message that already
+ * has one does not end in two.
+ */
+export const asSentence = (text: string): string => {
+  const trimmed = text.trimEnd();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+};
+
 /** The part of a stdio stream `watchOutputReader` needs: its error events. */
 export interface OutputErrorSource {
   on(event: 'error', listener: (error: NodeJS.ErrnoException) => void): unknown;
