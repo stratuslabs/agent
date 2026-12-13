@@ -333,7 +333,7 @@ else from ~/.stratus/agents/<id>/whitelist.json; --format
 json. "stratus grants revoke <agent> --tool <name> |
 --scope "<command>" | --origin <origin> | --destination
 <channel:id>" takes one back, and a running daemon stops
-honouring it at once. Also
+honoring it at once. Also
 lists approvals.commands from config: the daemon's own
 when one is serving, else the file --config names (or
 the one stratus serve would find)`,
