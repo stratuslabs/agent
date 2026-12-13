@@ -185,6 +185,12 @@ export interface DoctorReport {
   provider: DoctorSetting;
   model?: DoctorSetting;
   soul?: DoctorSetting;
+  /**
+   * Set instead of `soul` when the config in use can't be used and nothing
+   * that outranks it names a soul: which default soul a run would use is
+   * unknown, not unset. Says which file and what is wrong with it.
+   */
+  soulUnknown?: string;
   agent?: string;
   /** The model a failing run retries on, when one is configured. */
   fallback?: { provider: string; model: string };
@@ -788,6 +794,16 @@ export const collectDoctorReport = async (
   // explains a provider nobody wrote in a config file. Whether a run works
   // is still the resolver's verdict below.
   const soul = soulPath ? await loadSoulFile(soulPath).catch(() => undefined) : undefined;
+  // A config doctor can't use is not an empty one: what it sets stays
+  // unknown, and fileConfig's empty stand-in must not be reported as its
+  // settings. Only what outranks the file can still be attributed. A
+  // project-local file names no soul in any case.
+  const unusableConfig = configFatal && winner
+    ? { path: winner.path, state: winner === missingNamed ? 'does not exist' : "can't be used" }
+    : undefined;
+  const soulUnknown = unusableConfig && envSoul === undefined && winner?.label !== 'project'
+    ? `${unusableConfig.path} ${unusableConfig.state}`
+    : undefined;
 
   let resolved: RuntimeConfig | undefined;
   if (!configFatal) {
@@ -831,8 +847,9 @@ export const collectDoctorReport = async (
   // Worked out here too, so a run that picked it and then failed still
   // reports it rather than "none".
   const namedProvider = envProviderPick?.value ?? soul?.provider ?? fileConfig.provider;
+  const providerUnknown = namedProvider === undefined ? unusableConfig : undefined;
   const soleSignIn = resolved?.inferredProvider
-    ?? (!resolved && namedProvider === undefined
+    ?? (!resolved && namedProvider === undefined && !providerUnknown
       ? await signedInProviders(env).then((names) => (names.length === 1 ? names[0] : undefined)).catch(() => undefined)
       : undefined);
   const providerSource = envProviderPick
@@ -841,13 +858,15 @@ export const collectDoctorReport = async (
       ? `${soulPath} (soul frontmatter)`
       : fileConfig.provider
         ? (winner?.path ?? 'config')
-        : soleSignIn !== undefined
-          ? 'the only provider signed in — nothing set one'
-          : 'nothing set a provider';
+        : providerUnknown
+          ? `${providerUnknown.path}, which ${providerUnknown.state}`
+          : soleSignIn !== undefined
+            ? 'the only provider signed in — nothing set one'
+            : 'nothing set a provider';
   // When resolution fails the intended provider is still worth reporting:
   // "why is it anthropic" is exactly the question, and the problems below
   // already say no run can start.
-  const intendedProvider = namedProvider ?? soleSignIn ?? 'none';
+  const intendedProvider = namedProvider ?? soleSignIn ?? (providerUnknown ? 'unknown' : 'none');
   const provider: DoctorSetting = resolved
     ? { value: resolved.provider, source: providerSource }
     : { value: `${intendedProvider} (unreachable)`, source: providerSource };
@@ -1239,6 +1258,7 @@ export const collectDoctorReport = async (
     provider,
     ...(model ? { model } : {}),
     ...(soulPath ? { soul: { value: soulPath, source: soulSource } } : {}),
+    ...(soulUnknown ? { soulUnknown } : {}),
     ...(soul ? { agent: `${soul.agent.name} (${soul.agent.id})` } : {}),
     ...(fallback ? { fallback: { provider: fallback.provider, model: fallback.model } } : {}),
     signIns,
@@ -1285,6 +1305,10 @@ export const runDoctor = async (
     // A soul is configured but did not load — saying "built-in" here would
     // describe a run that cannot happen.
     writeLine(streams.stdout, `  ${'agent'.padEnd(10)}unresolved — the configured soul could not be read`);
+  } else if (report.soulUnknown !== undefined) {
+    // Neither "none" line: the config may name one, so setting or creating
+    // one is not the fix. The config's own finding below is.
+    writeLine(streams.stdout, `  ${'agent'.padEnd(10)}unknown — ${report.soulUnknown}, so its default soul isn't known`);
   } else if (report.rosterCount > 0) {
     // Agents exist, just none is the default: making another would not help.
     writeLine(streams.stdout, `  ${'agent'.padEnd(10)}none — no default soul is set, so \`stratus run\` and \`stratus chat\` need --soul. \`stratus setup\` → Agent picks one`);
