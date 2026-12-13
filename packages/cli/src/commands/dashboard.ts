@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { gatewayInfoPath, withoutTrailingSlashes } from '@stratusagent/state';
-import { gatewayToken, readGatewayInfo, gatewayAnswering, HomeHeldError } from '../daemon.ts';
+import { gatewayToken, GatewayTokenMissingError, readGatewayInfo, gatewayAnswering, HomeHeldError } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
 import { packageInstalled } from '../loaders.ts';
@@ -197,6 +197,16 @@ export const runDashboard = async (
   }
 
   const existing = await readGatewayInfo(env);
+  // A daemon holding this home without its token file answers nothing this
+  // command can ask, and a second one would be refused: say so now, as the
+  // other commands do, rather than try to start one.
+  if (existing) {
+    await gatewayToken(env, undefined).catch((error: unknown) => {
+      if (error instanceof GatewayTokenMissingError && error.daemonRunning) {
+        throw error;
+      }
+    });
+  }
   let base = existing && await gatewayAnswering(env, existing.url, fetchImpl) ? existing.url : undefined;
   // The published address when it did not answer: a stuck daemon, or a file
   // left over from one that did not stop cleanly. Named below, so neither

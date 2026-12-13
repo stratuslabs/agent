@@ -32,6 +32,29 @@ export const exposedApiWarning = (host: string): string =>
 import type { CliEnvironment } from './environment.ts';
 
 /**
+ * What brings back the token file of a daemon running without one. A
+ * daemon reads its token, and writes one if there is none, only when it
+ * starts, so only starting it again makes a new one.
+ */
+export const RESTART_FOR_TOKEN_ADVICE = 'A daemon writes its token when it starts, so start it again: '
+  + '`stratus service stop` then `stratus service start`, or Ctrl+C where it runs and `stratus serve`. '
+  + '`stratus restart` needs the token too.';
+
+/**
+ * No token was given and the home has no token file. `daemonRunning` when
+ * a daemon holds this home all the same: the file went missing after it
+ * started, and `stratus serve` would be refused.
+ */
+export class GatewayTokenMissingError extends Error {
+  readonly daemonRunning: boolean;
+
+  constructor(message: string, daemonRunning: boolean) {
+    super(message);
+    this.daemonRunning = daemonRunning;
+  }
+}
+
+/**
  * The bearer token for a gateway: an explicit flag, the environment, or the
  * token file this machine's daemon wrote.
  *
@@ -47,15 +70,27 @@ export const gatewayToken = async (
   if (explicit || fromEnv) {
     return String(explicit ?? fromEnv);
   }
+  const tokenPath = gatewayTokenPath(env);
   try {
-    return (await readFile(gatewayTokenPath(env), 'utf8')).trim();
+    return (await readFile(tokenPath, 'utf8')).trim();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw error;
     }
-    throw new Error(
-      `No gateway token: ${gatewayTokenPath(env)} does not exist, and neither --token nor STRATUS_GATEWAY_TOKEN was set. `
+    // The home lock, not the update's: `stratus update` holds both while
+    // the daemon is stopped.
+    if (fileLockHeld(homeLockPath(env)) === true && fileLockHeld(updateLockPath(env)) !== true) {
+      throw new GatewayTokenMissingError(
+        `No gateway token: stratusd is running for this home, but ${tokenPath} is missing, `
+        + `and neither --token nor STRATUS_GATEWAY_TOKEN was set. ${RESTART_FOR_TOKEN_ADVICE} `
+        + 'For a remote gateway, pass its token instead.',
+        true,
+      );
+    }
+    throw new GatewayTokenMissingError(
+      `No gateway token: ${tokenPath} does not exist, and neither --token nor STRATUS_GATEWAY_TOKEN was set. `
       + 'Start the daemon with `stratus serve` (or `stratus service install`) to create one, or pass the remote gateway\'s token.',
+      false,
     );
   }
 };
