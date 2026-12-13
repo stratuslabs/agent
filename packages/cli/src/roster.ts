@@ -107,3 +107,26 @@ export const rosterSoulsWithConfigured = async (
   }
   return { entries, complete };
 };
+
+/**
+ * The line a read that found nothing under `agentId` adds when no agent by
+ * that id is on the roster: otherwise the empty answer for a mistyped id
+ * reads exactly like one for a real agent with nothing yet. Undefined when
+ * the id is on the roster, and when the roster was not read whole, since a
+ * soul that did not parse could be this agent's.
+ */
+export const offRosterNote = async (env: CliEnvironment, agentId: string): Promise<string | undefined> => {
+  let warned = false;
+  try {
+    const { entries, complete } = await rosterSoulsWithConfigured(env, () => {
+      warned = true;
+    });
+    if (!complete || warned || entries.some((entry) => entry.soul.agent.id === agentId)) {
+      return undefined;
+    }
+  } catch {
+    // Two souls claiming one id, or an agents directory that cannot be listed.
+    return undefined;
+  }
+  return `No agent ${agentId} is on the roster. If the id is mistyped, \`stratus agents\` lists who is.`;
+};
