@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { HELP_TEXT, parseCommand, runCli } from '../src/index.ts';
+import { assertDocsLinks } from './docs-links.ts';
 
 // A usage error prints the error and one line pointing at the help for the
 // command that was typed, and `stratus <command> --help` prints only that
@@ -61,6 +62,12 @@ test('stratus --help, -h, help and no command still print the whole help', async
 // who installed it rather than cloned it.
 test('the help names no file from the repository, which an npm install does not have', () => {
   assert.deepEqual(HELP_TEXT.split('\n').filter((line) => /examples\//.test(line)), []);
+});
+
+// A docs page the same way: the help links it rather than naming its
+// path in the repository.
+test('the help links the docs pages it points at, and each one is there', async () => {
+  assert.deepEqual(await assertDocsLinks(HELP_TEXT), ['docs/guides/templates.md']);
 });
 
 test('the help\'s soul examples run in order on a fresh home: agent new writes the file they read', async () => {
