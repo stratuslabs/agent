@@ -256,6 +256,25 @@ test('a search of a record never written finds nothing and creates nothing', asy
   await stat(path.join(agentsDir, 'ghost', 'memory.jsonl.index'));
 });
 
+test('a pin or re-assert on a record never written is refused and creates nothing', async () => {
+  // `stratus memory pin <agent> <id>` with a mistyped agent id: the refusal
+  // is the whole answer, so it must not leave a directory and a lock file
+  // behind, as `forget` and `unpin` already do not.
+  const home = await tempDir();
+  const agentsDir = path.join(home, 'agents');
+  const sharded = createShardedFileMemoryStore((agentId) => path.join(agentsDir, agentId, 'memory.jsonl'), home);
+  await assert.rejects(() => sharded.pin!('ghost', 'm1'), /No live memory entry with id m1/);
+  assert.equal(await sharded.reassertTrust!('ghost', 'm1', 'user'), false);
+  await assert.rejects(async () => stat(agentsDir), (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+
+  // Once there is a record, both lock, check and write as before.
+  const entry = await sharded.append('ghost', 'the deploy password hint lives in the vault');
+  assert.equal((await sharded.pin!('ghost', entry.id)).pinned, true);
+  assert.equal(await sharded.reassertTrust!('ghost', entry.id, 'user'), true);
+  await assert.rejects(() => sharded.pin!('ghost', 'm1'), /No live memory entry with id m1/);
+  assert.equal(await sharded.reassertTrust!('ghost', 'm1', 'user'), false);
+});
+
 test('the file store refuses an over-cap fact and the record stays clean', async () => {
   const filePath = path.join(await tempDir(), 'memory.jsonl');
   const store = createFileMemoryStore(filePath);
