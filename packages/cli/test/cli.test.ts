@@ -12769,6 +12769,84 @@ test('doctor makes no orphan or no-agents claim while the config or soul naming 
   assert.match(bare.stdout, /No agents yet, so no run can start/);
 });
 
+test('doctor calls the provider and default soul of a config it can not use unknown, not unset', async () => {
+  const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The config names both, so "nothing set a provider" or "no default soul
+  // is set" would be false, and `stratus setup` refuses a config it can't
+  // use, so it can't be the fix either.
+  const setUp = async (config: string, roster: 'ava' | 'empty', signIn?: 'openai') => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-doctor-unknown-'));
+    const agentsDir = path.join(home, '.stratus', 'agents');
+    await mkdir(agentsDir, { recursive: true });
+    const soulPath = path.join(roster === 'ava' ? agentsDir : home, 'ava.md');
+    await writeFile(soulPath, '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+    const configPath = path.join(home, '.stratus', 'config.json');
+    await writeFile(configPath, config.replace('SOUL', JSON.stringify(soulPath)), { mode: 0o600 });
+    if (signIn) {
+      // Synthetic value only.
+      await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({ openai: { type: 'api_key', value: 'synthetic-key' } }), { mode: 0o600 });
+    }
+    return { home, configPath, soulPath };
+  };
+  const doctor = async (home: string, extra: { argv?: string[]; processEnv?: Record<string, string> } = {}) => {
+    const { streams, output } = createStreams();
+    const exitCode = await runCli({ argv: ['doctor', ...(extra.argv ?? [])], streams, env: { cwd: home, homeDir: home, processEnv: extra.processEnv ?? {} } });
+    return { exitCode, stdout: output.stdout };
+  };
+
+  const cases: Array<{ name: string; config: string; roster: 'ava' | 'empty'; signIn?: 'openai' }> = [
+    { name: 'a bad setting, agents on disk', config: '{"provider": "anthropic", "soul": SOUL, "maxTurns": 0}', roster: 'ava' },
+    { name: 'broken JSON, no agents on disk, one sign-in', config: '{"provider": "anthropic", "soul": SOUL,', roster: 'empty', signIn: 'openai' },
+  ];
+  for (const entry of cases) {
+    const { home, configPath } = await setUp(entry.config, entry.roster, entry.signIn);
+    const result = await doctor(home);
+    assert.equal(result.exitCode, 1, entry.name);
+    assert.match(result.stdout, new RegExp(`provider {2}unknown \\(unreachable\\)\n {12}from ${escaped(configPath)}, which can't be used\n`), `${entry.name}\n${result.stdout}`);
+    assert.match(result.stdout, new RegExp(`^ {2}agent {5}unknown — ${escaped(configPath)} can't be used, so its default soul isn't known$`, 'm'), `${entry.name}\n${result.stdout}`);
+    assert.doesNotMatch(result.stdout, /nothing set|no default soul is set|creates your first agent|Agent picks one/, entry.name);
+
+    const json = createStreams();
+    await runCli({ argv: ['doctor', '--format', 'json'], streams: json.streams, env: { cwd: home, homeDir: home, processEnv: {} } });
+    const report = JSON.parse(json.output.stdout) as { provider: { value: string; source: string }; soul?: unknown; soulUnknown?: string };
+    assert.deepEqual(report.provider, { value: 'unknown (unreachable)', source: `${configPath}, which can't be used` }, entry.name);
+    assert.equal(report.soul, undefined, entry.name);
+    assert.equal(report.soulUnknown, `${configPath} can't be used`, entry.name);
+  }
+
+  // A named config that is not there: unknown too, in its own words.
+  {
+    const { home } = await setUp('{"provider": "anthropic", "soul": SOUL}', 'ava');
+    const missing = path.join(home, 'nope.json');
+    const result = await doctor(home, { argv: ['--config', missing] });
+    assert.match(result.stdout, new RegExp(`provider {2}unknown \\(unreachable\\)\n {12}from ${escaped(missing)}, which does not exist\n`), result.stdout);
+    assert.match(result.stdout, new RegExp(`^ {2}agent {5}unknown — ${escaped(missing)} does not exist, so its default soul isn't known$`, 'm'), result.stdout);
+    assert.doesNotMatch(result.stdout, /nothing set|no default soul is set|can't be used/);
+  }
+
+  // What outranks the config is still known, and still shown.
+  {
+    const { home, soulPath } = await setUp('{"provider": "openai", "soul": "elsewhere.md", "maxTurns": 0}', 'ava');
+    const result = await doctor(home, { processEnv: { STRATUS_PROVIDER: 'anthropic', STRATUS_SOUL: soulPath } });
+    assert.match(result.stdout, /provider {2}anthropic \(unreachable\)\n {12}from STRATUS_PROVIDER\n/, result.stdout);
+    assert.match(result.stdout, new RegExp(`soul {6}${escaped(soulPath)}\n {12}from STRATUS_SOUL\n`), result.stdout);
+    assert.match(result.stdout, /^ {2}agent {5}Ava \(ava\)$/m, result.stdout);
+    assert.doesNotMatch(result.stdout, /unknown \(unreachable\)|agent {5}unknown/);
+    const json = createStreams();
+    await runCli({ argv: ['doctor', '--format', 'json'], streams: json.streams, env: { cwd: home, homeDir: home, processEnv: { STRATUS_PROVIDER: 'anthropic', STRATUS_SOUL: soulPath } } });
+    assert.equal((JSON.parse(json.output.stdout) as { soulUnknown?: string }).soulUnknown, undefined);
+  }
+
+  // And a config doctor can use still speaks for itself.
+  {
+    const { home, configPath } = await setUp('{"provider": "anthropic"}', 'ava');
+    const result = await doctor(home);
+    assert.match(result.stdout, new RegExp(`provider {2}anthropic \\(unreachable\\)\n {12}from ${escaped(configPath)}\n`), result.stdout);
+    assert.match(result.stdout, /^ {2}agent {5}none — no default soul is set, so `stratus run` and `stratus chat` need --soul/m, result.stdout);
+    assert.doesNotMatch(result.stdout, /unknown \(unreachable\)|agent {5}unknown/);
+  }
+});
+
 // ---- control API ----------------------------------------------------------
 
 test('parseCommand accepts the control-API and remote-gateway flags', () => {
