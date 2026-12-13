@@ -38,7 +38,7 @@ import { runUpdate } from './commands/update.ts';
 import type { CliStreams, CliEnvironment } from './environment.ts';
 import { HELP_TEXT, commandHelp, helpTopic, usagePointer } from './help.ts';
 import { jsonRecordStreams, wantsJsonLog } from './logs.ts';
-import { writeLine, readPromptFromStdin } from './io.ts';
+import { writeLine, writeWarning, readPromptFromStdin } from './io.ts';
 import { CLI_VERSION } from './npm.ts';
 import { parseCommand, defaultApprovalMode, memoryCommandWritesState } from './parse.ts';
 import {
@@ -145,7 +145,7 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
           writeLine(streams.stderr, `Refusing \`stratus ${command.command}\` — it writes state the newer format owns. Read-only commands (logs, agents, doctor, service status/stop) still work.`);
           return 1;
         }
-        writeLine(streams.stderr, `Warning: ${newerStateMessage(stamp.schemaVersion)}`);
+        writeWarning(streams.stderr, newerStateMessage(stamp.schemaVersion));
       } else {
         try {
           const onBackup = (backup: StateBackup): void => writeLine(streams.stderr, describeStateBackup(backup));

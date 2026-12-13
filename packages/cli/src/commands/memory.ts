@@ -26,7 +26,7 @@ import {
   type MemoryPassSummary,
 } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import { memoryCommandWritesState, type ParsedMemoryCommand } from '../parse.ts';
 import { offRosterNote } from '../roster.ts';
 import { loadServeRuntimeSelection } from '../trusted-config.ts';
@@ -140,7 +140,7 @@ export const runMemory = async (
   // entirely, and answering from the JSONL anyway would report a store the
   // agent does not use and write pins and tombstones nothing reads.
   const configured = await loadServeRuntimeSelection('memoryStore', env, undefined, (line) =>
-    writeLine(streams.stderr, `Warning: ${line}`));
+    writeWarning(streams.stderr, line));
   if (configured !== undefined && configured !== BUILTIN_MEMORY_STORE_NAME) {
     writeLine(
       streams.stderr,

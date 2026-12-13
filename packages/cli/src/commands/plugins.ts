@@ -15,7 +15,7 @@ import {
 import { loadRosterSouls, unlistedToolsFor } from '@stratusagent/state';
 import { describeUnattendedReach } from '../approvals.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import { packageInstalled } from '../loaders.ts';
 import type { ParsedPluginsCommand } from '../parse.ts';
 import {
@@ -451,7 +451,7 @@ export const runPlugins = async (
   env: CliEnvironment = {},
 ): Promise<number> => {
   const report = await collectPluginsReport(command, env, (line) => {
-    writeLine(streams.stderr, `Warning: ${line}`);
+    writeWarning(streams.stderr, line);
   });
 
   if (command.format === 'json') {

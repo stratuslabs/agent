@@ -15,6 +15,16 @@ export const asSentence = (text: string): string => {
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 };
 
+/**
+ * A `Warning:` line for a message another part of Stratus wrote: a loader,
+ * a config reader, a daemon's reply. Some of those end in a full stop and
+ * some do not, so every command that passes one on goes through here, and
+ * the same warning reads the same whichever command printed it.
+ */
+export const writeWarning = (stream: Pick<typeof process.stdout, 'write'>, message: string): void => {
+  writeLine(stream, `Warning: ${asSentence(message)}`);
+};
+
 /** The part of a stdio stream `watchOutputReader` needs: its error events. */
 export interface OutputErrorSource {
   on(event: 'error', listener: (error: NodeJS.ErrnoException) => void): unknown;

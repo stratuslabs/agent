@@ -15766,6 +15766,41 @@ test('CLI warnings end in one full stop, whether or not the message brought its 
   }
 });
 
+test('a warning a command passes on ends in one full stop, the same line whichever command printed it', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-forwarded-warning-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  // Skipped souls: one whose reason ends in a full stop, one whose reason has none.
+  await writeFile(path.join(agentsDir, 'bad.md'), '---\nname: Bad\nid: ../bad\n---\n\nYou are Bad.\n');
+  await symlink(path.join(agentsDir, 'gone.txt'), path.join(agentsDir, 'moved.md'));
+  // Config readers each warn with no full stop of their own.
+  await writeFile(path.join(home, '.stratus', 'config.json'), '{ nope');
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+
+  const warningsOf = async (argv: string[]): Promise<string[]> => {
+    const run = createStreams();
+    await runCli({ argv, streams: run.streams, env });
+    const warnings = run.output.stderr.split('\n').filter((line) => line.startsWith('Warning: '));
+    assert.ok(warnings.length > 0, `${argv.join(' ')} warned about nothing: ${run.output.stderr}`);
+    for (const line of warnings) {
+      assert.match(line, /[^.]\.$/, `${argv.join(' ')}: ${line}`);
+    }
+    return warnings;
+  };
+  const skipLines = (warnings: string[]): string[] => warnings.filter((line) => line.startsWith('Warning: skipping '));
+
+  const fromAgents = skipLines(await warningsOf(['agents']));
+  assert.equal(fromAgents.length, 2, fromAgents.join('\n'));
+  assert.ok(fromAgents.some((line) => line.endsWith('which does not exist.')), fromAgents.join('\n'));
+  for (const argv of [['people'], ['plugins'], ['memory', 'list', 'ava']]) {
+    const warnings = await warningsOf(argv);
+    if (argv[0] !== 'memory') {
+      assert.deepEqual(skipLines(warnings), fromAgents, argv.join(' '));
+    }
+  }
+});
+
 test('stratus memory search, pin, forget, and audit work the record the way the agent’s own tools do', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-memory-quality-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });

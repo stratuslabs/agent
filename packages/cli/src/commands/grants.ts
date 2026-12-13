@@ -22,7 +22,7 @@ import { configCovers, createOperatorCommands } from '../operator-commands.ts';
 import { loadServeApprovals } from '../trusted-config.ts';
 import { callRunningGateway, gatewayErrorMessage, readGatewayInfo } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import type { ParsedGrantsCommand } from '../parse.ts';
 import { offRosterLine, offRosterNote } from '../roster.ts';
 
@@ -75,7 +75,7 @@ export const runGrants = async (
     const store = createFileCommandWhitelist({
       directory: agentsDirPath(env),
       stateHome: stratusHomePath(env),
-      warn: (line) => writeLine(streams.stderr, `Warning: ${line}`),
+      warn: (line) => writeWarning(streams.stderr, line),
     });
     if (revocation) {
       // Held from the read this revoke decides on until its bytes land. A
@@ -204,7 +204,7 @@ export const runGrants = async (
     // could not be read must not look like a file that allows nothing.
     const location = await resolveConfigLocation(command.configPath ? { configPath: command.configPath } : {}, env);
     configSource = location?.path ?? globalConfigPath(env);
-    const warn = (line: string): void => writeLine(streams.stderr, `Warning: ${line}`);
+    const warn = (line: string): void => writeWarning(streams.stderr, line);
     return createOperatorCommands(await loadServeApprovals(env, command.configPath, warn), warn).declaredFor(agentId);
   };
 

@@ -22,7 +22,7 @@ import {
 } from '@stratusagent/state';
 import { callRunningGateway, readGatewayInfo, reloadRunningDaemonChannels } from '../daemon.ts';
 import type { CliEnvironment, CliStreams } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import { compareVersions } from '../npm.ts';
 import type { ParsedPeopleCommand } from '../parse.ts';
 import { quoteShellArg } from '../prompter.ts';
@@ -288,7 +288,7 @@ const describeList = (list: string[] | undefined, source: string | undefined): s
   `${list === undefined || list.length === 0 ? 'nobody' : list.join(', ')}${source ? ` (${source})` : ''}`;
 
 const runPeopleList = async (command: ParsedPeopleCommand, streams: CliStreams, env: CliEnvironment): Promise<number> => {
-  const warn = (line: string): void => writeLine(streams.stderr, `Warning: ${line}`);
+  const warn = (line: string): void => writeWarning(streams.stderr, line);
   const configPath = trustedConfigPath(env, command.configPath);
   // The daemon's own readers, so this lists what it would use, a
   // project-local block refused and an unreadable one closed as it is there.
@@ -370,7 +370,7 @@ export const runPeople = async (command: ParsedPeopleCommand, streams: CliStream
   }
 
   if (agentId !== undefined) {
-    const known = await knownAgentIds(env, command.configPath, config, (line) => writeLine(streams.stderr, `Warning: ${line}`));
+    const known = await knownAgentIds(env, command.configPath, config, (line) => writeWarning(streams.stderr, line));
     if (!known.includes(agentId)) {
       writeLine(streams.stderr, `No agent ${agentId} here, so nothing changed. \`stratus agents\` lists them.`);
       return 1;

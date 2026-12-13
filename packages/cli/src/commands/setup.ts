@@ -33,7 +33,7 @@ import {
 } from '../service.ts';
 import { channelReloadLine, reloadRunningDaemonChannels, serviceEnvFor } from '../daemon.ts';
 import type { CliStreams, CliEnvironment, CliConfigFile } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import { packageInstalled } from '../loaders.ts';
 import { CLI_VERSION, defaultPackageInstaller } from '../npm.ts';
 import type { ParsedSetupCommand } from '../parse.ts';
@@ -649,7 +649,7 @@ export const runSetup = async (
         }
       }
       if (reload !== undefined && 'warning' in reload) {
-        writeLine(streams.stderr, `Warning: ${reload.warning}`);
+        writeWarning(streams.stderr, reload.warning);
       }
     }
 
