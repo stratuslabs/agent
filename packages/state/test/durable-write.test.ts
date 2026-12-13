@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, chown, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -200,5 +200,23 @@ test('a soul edit keeps permission bits the writer\'s umask would drop', async (
   await replaceSoulFile(soul, '---\nid: ava\n---\nYou are Ava, edited.\n');
   process.umask(previous);
   assert.equal((await stat(soul)).mode & 0o777, 0o660);
+  assert.equal(await readFile(soul, 'utf8'), '---\nid: ava\n---\nYou are Ava, edited.\n');
+});
+
+test('a soul edit keeps a group the soul is shared through', async (t) => {
+  // A new file takes this user's group or its directory's: without handing
+  // the soul's own group back, its other members would lose the soul.
+  const dir = await realpath(await newDir());
+  const soul = path.join(dir, 'ava.md');
+  await writeFile(soul, '---\nid: ava\n---\nYou are Ava.\n', { mode: 0o660 });
+  const { gid } = await stat(soul);
+  const shared = (process.getgroups?.() ?? []).find((group) => group !== gid && group !== process.getegid?.());
+  if (shared === undefined) {
+    t.skip('this user belongs to no second group to share the soul through');
+    return;
+  }
+  await chown(soul, process.getuid!(), shared);
+  await replaceSoulFile(soul, '---\nid: ava\n---\nYou are Ava, edited.\n');
+  assert.equal((await stat(soul)).gid, shared);
   assert.equal(await readFile(soul, 'utf8'), '---\nid: ava\n---\nYou are Ava, edited.\n');
 });

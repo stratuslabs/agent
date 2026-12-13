@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, readdir, readFile, readlink, realpath, rename, rm, stat } from 'node:fs/promises';
+import { chmod, chown, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { formatSoul, parseSoul, type ParsedSoul } from '@stratusagent/agents';
 import { loadConfigFile } from './config-file.ts';
@@ -169,20 +169,44 @@ export const loadSoulFile = async (resolvedPath: string): Promise<ParsedSoul> =>
  * the old soul or the new one and never part of either, and a write that
  * fails partway (a full disk) or a crash leaves the old soul whole.
  *
- * A symlinked soul keeps its link: the rename lands on the file the link
- * points at. The file keeps its permission bits, umask or not. It does not
- * lock: a read-modify-write in the daemon runs it under
+ * The soul keeps what a rename would otherwise reset: its link (the rename
+ * lands on the file a symlink points at), its permission bits, umask or
+ * not, and its owner and group. A soul this user can't hand back to its
+ * owner or group (another user's, or one in a group this user isn't in) is
+ * written in place, as it always was, rather than taken over.
+ *
+ * It does not lock: a read-modify-write in the daemon runs it under
  * {@link withSoulFileLock}.
  */
 export const replaceSoulFile = async (soulPath: string, contents: string): Promise<void> => {
   const target = await realpath(soulPath);
+  const { mode, uid, gid } = await stat(target);
+  const self = process.getuid?.();
+  if (self !== undefined && self !== 0 && self !== uid) {
+    await writeFile(target, contents);
+    return;
+  }
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
-    const mode = (await stat(target)).mode & 0o777;
-    await writeFileSynced(temporary, contents, { mode });
+    await writeFileSynced(temporary, contents, { mode: mode & 0o777 });
+    // A new file takes this user's group or its directory's, which can
+    // differ from the soul's (one shared through a group): hand it back.
+    const created = await stat(temporary);
+    if (created.uid !== uid || created.gid !== gid) {
+      try {
+        await chown(temporary, uid, gid);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EPERM') {
+          throw error;
+        }
+        await rm(temporary, { force: true });
+        await writeFile(target, contents);
+        return;
+      }
+    }
     // The mode above passes through the umask, which would take a shared
-    // soul's group bits away: set it back before the soul is replaced.
-    await chmod(temporary, mode);
+    // soul's group bits away: set it back too.
+    await chmod(temporary, mode & 0o777);
     await rename(temporary, target);
     await syncDirectory(path.dirname(target));
   } catch (error) {
