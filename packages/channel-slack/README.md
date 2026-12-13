@@ -162,7 +162,7 @@ text prompt, so there the agent is told the image's name and that it cannot
 see it.
 **Text files are read into the message.** Markdown, plain text, CSV, JSON,
 YAML, a log — anything Slack labels `text/*` (HTML aside), a few text
-`application/*` types, or an unlabelled file whose name says it is one of
+`application/*` types, or an unlabeled file whose name says it is one of
 those — is downloaded with the same `files:read` scope and set into the
 message after what was said, between `[Attached: plan.md. Its contents
 follow.]` and `[End of plan.md]`. A file whose type and name say nothing
@@ -187,7 +187,7 @@ Slack's sign-in page because the scope is missing, is treated as unreadable
 and the warning names the scope. Text files share the message's 30-second
 download deadline with its images.
 **Videos are saved, not read.** A file Slack labels `video/*`, or an
-unlabelled one named `.mp4`, `.m4v`, `.mov`, `.webm` or `.mkv`, is
+unlabeled one named `.mp4`, `.m4v`, `.mov`, `.webm` or `.mkv`, is
 downloaded after the text files, within the same deadline, and saved to the
 same `attachments/slack/` directory under the same ledger label and bounds,
 up to 100 MB a video. Its first bytes must be MP4, QuickTime, WebM or
@@ -564,7 +564,7 @@ An agent with `slack.agentMentions` on (see
 [the guide](../../docs/guides/slack.md#when-agents-tag-each-other)) makes
 one exception: a **team** agent that names it, meaning one of this daemon's
 agents or one listed in `slack.team`, narrowed by `agentMentionsFrom` if
-that's set. That message runs a turn in its thread, labelled `unknown`
+that's set. That message runs a turn in its thread, labeled `unknown`
 whatever `principals` says, since the other agent's words carry whatever its
 own session was exposed to. It can't stop a turn or answer an approval. It
 doesn't take the thread for the holder rule, and an untagged bot message

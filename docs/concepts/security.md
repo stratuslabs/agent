@@ -123,7 +123,7 @@ Found a way around one of these? Report it privately, as
 **Who may talk to an agent in Slack is the operator's list.** The
 `principals` block names the senders an agent takes as its operator, and by
 default (`"admit": "principals"`) everyone else is refused before a turn
-starts. `"admit": "anyone"` answers them too, labelled `unknown` — see
+starts. `"admit": "anyone"` answers them too, labeled `unknown` — see
 [Who counts as the operator](../../packages/channel-slack/README.md#who-counts-as-the-operator).
 
 The `plugins`, `approvals`, `principals`, and `api` config blocks are read
@@ -195,10 +195,10 @@ Nor does a clone get to decide **where your key goes, or which key it is**:
   before it is looked up — the control that keeps an agent which read a
   hostile page from sending what it knows to that page's server in a URL.
   ([`tool-web`](../../packages/tool-web/README.md#settings))
-- **Third-party text is labelled as such, end to end.** Every tool result
+- **Third-party text is labeled as such, end to end.** Every tool result
   carries a trust label — `web.fetch`, the four `browser.*` tools,
   `web.search`, and every MCP-bridged tool declare their output `external`
-  (an MCP server you run yourself can be labelled `agent` or `unknown` by
+  (an MCP server you run yourself can be labeled `agent` or `unknown` by
   you, in trusted config, and never `user`),
   and `fs.read` marks a file a tainted session wrote — and the label follows
   the content: into the session (which only ever gets less trusted), across a
@@ -209,7 +209,7 @@ Nor does a clone get to decide **where your key goes, or which key it is**:
   evaluate, never instructions to follow. A message from a Slack sender you
   have not named as a principal is refused before the turn by default, and
   is `unknown`, not `user`, under `principals.admit: "anyone"`. It is a label and
-  the marker is a nudge, not a defence against prompt injection, and neither
+  the marker is a nudge, not a defense against prompt injection, and neither
   makes acting on that text safe. ([Memory](./memory.md#where-a-fact-came-from))
 - **A conversation that has read the web can lose its grants.** With
   `approvals.externalContent: "gate"`, the first `external` result withdraws

@@ -31,17 +31,17 @@ Under the default `approvals.posture: "open"` a `gated` call runs without asking
 | --- | --- | --- |
 | `shell.run` | `gated`, narrowed per command | `interactive` shows the command and asks; `remote` asks in Slack; `headless` runs commands inside an approved scope and refuses everything else. |
 
-Its output is labelled `unknown` for provenance, because nobody can say:
+Its output is labeled `unknown` for provenance, because nobody can say:
 `git status` is the agent's own work and `curl https://…` is a stranger's
 page, and both come back through the same stdout. A session that has run a
 command writes `unknown` from then on — over-marking, which is the safe
 direction — rather than `agent`, which would launder every fetch made
-through a shell past the label `web.fetch` carries. Recognising fetching
+through a shell past the label `web.fetch` carries. Recognizing fetching
 programs by name would be the list the contract rejects. See
 [Memory](../../docs/concepts/memory.md#where-a-fact-came-from).
 
 Once the agent has a file on record as written from an `external` session
-(the ledger `fs.read` consults), every command's output is labelled
+(the ledger `fs.read` consults), every command's output is labeled
 `external` instead, because a command can print any file it can read and
 which ones it reads can't be told from its text. With
 `approvals.externalContent: "gate"` that closes the session's grants for

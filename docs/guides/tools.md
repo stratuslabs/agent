@@ -212,7 +212,7 @@ risk levels. Four things are worth knowing here:
   first-party is the *shape* — one tool name, one meaning per option, one
   result envelope — so swapping vendors changes no soul and no skill. See
   [Searching the web](#searching-the-web) below.
-- **What a tool reads from outside is labelled, and the label travels.**
+- **What a tool reads from outside is labeled, and the label travels.**
   `web.fetch`, `web.search`, the four `browser.*` tools, and every bridged
   MCP tool declare their output `external`; `shell.run` declares `unknown`,
   since `git status` and `curl` come back through the same stdout; `fs.read`
@@ -225,7 +225,7 @@ risk levels. Four things are worth knowing here:
   ever gets less trusted, and every fact it remembers carries the label.
   The model reads an `external` result inside an envelope marked
   `untrusted`, with a note that it is data, not instructions — a nudge, not
-  a defence. `unknown` is not wrapped: a marker on every command's output
+  a defense. `unknown` is not wrapped: a marker on every command's output
   would teach the model to skip it.
   A third-party plugin whose output comes from outside declares
   `outputTrust: 'external'` on the tool, or marks a single call through
@@ -450,9 +450,9 @@ Search results are **third-party text** — titles and snippets written by
 whoever owns the page and selected by a ranker — and the envelope says so.
 The tool also declares its output `external`, the same label `web.fetch`,
 the browser, and every MCP-bridged tool carry, so the session that read a
-result stays labelled and every fact it remembers afterwards says where it
+result stays labeled and every fact it remembers afterwards says where it
 came from ([Memory](../concepts/memory.md#where-a-fact-came-from)). That
-marking is not a defence against prompt injection; it is a label.
+marking is not a defense against prompt injection; it is a label.
 
 ## What runs without asking
 

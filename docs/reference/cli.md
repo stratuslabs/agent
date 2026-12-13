@@ -70,7 +70,7 @@ stratus schedules cancel <id>          # stop the next firing, revoke its destin
 stratus tasks                          # the daemon's background tasks: status, agent, steps, id, whether the outcome is in the conversation
 stratus tasks cancel <id>              # stop one; its conversation gets a notice that it was cancelled
 stratus grants blair                   # what blair may do unattended: standing tool grants, command scopes, sites
-stratus grants revoke blair --tool web.fetch            # take a standing grant back — a running daemon stops honouring it at once
+stratus grants revoke blair --tool web.fetch            # take a standing grant back — a running daemon stops honoring it at once
 stratus grants revoke blair --scope "git push"          # or a command scope, by the line the listing shows
 stratus grants revoke blair --origin https://app.example.com
 stratus grants revoke blair --destination slack:C0123ABCD  # a conversation granted for message.read or message.send

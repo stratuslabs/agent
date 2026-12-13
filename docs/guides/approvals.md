@@ -452,7 +452,7 @@ warning naming the file.
 - **A delegated call is asked where the work was asked for.** When Nova
   delegates to Quinn and Quinn reaches a gated call, the request goes to
   the conversation at the root of the delegation, through Nova's Slack app
-  and Nova's approvers, labelled "Quinn (for Nova)". Quinn needs no Slack
+  and Nova's approvers, labeled "Quinn (for Nova)". Quinn needs no Slack
   app of his own for this. Work done for another agent is allowed one call
   at a time: there is no **Always allow**, and an `always` sent through the
   control API runs the call once. A standing grant for Quinn comes from
@@ -929,7 +929,7 @@ A grant is your answer about calls the agent chooses. Once it has read a web
 page, a search result, or an MCP server's reply, a call may be one the page
 chose instead: text written by a stranger, telling the agent to send your
 files somewhere or to fetch a URL with a secret in its query string. Nothing
-can reliably tell those instructions apart from content, so the defence is
+can reliably tell those instructions apart from content, so the defense is
 not to filter the text but to stop treating your old answers as covering
 what comes after it.
 
