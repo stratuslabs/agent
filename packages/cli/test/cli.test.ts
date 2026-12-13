@@ -12604,6 +12604,28 @@ test('stratus agents --gateway renders the same roster a running daemon serves',
   });
 });
 
+test('stratus agents --gateway asks with the token and says which status a failing daemon answered', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-api-remote-'));
+  const requests: Array<{ url: string; method: string; authorization: string | null }> = [];
+  const { streams, output } = createStreams();
+  const code = await runCli({
+    argv: ['agents', '--gateway', 'http://127.0.0.1:7600/', '--token', 't'],
+    streams,
+    env: {
+      homeDir: home,
+      cwd: home,
+      processEnv: {},
+      fetch: async (input, init) => {
+        requests.push({ url: String(input), method: init?.method ?? 'GET', authorization: new Headers(init?.headers).get('authorization') });
+        return new Response('{}', { status: 500 });
+      },
+    },
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(requests, [{ url: 'http://127.0.0.1:7600/api/v1/agents', method: 'GET', authorization: 'Bearer t' }]);
+  assert.match(output.stderr, /^Error: The gateway at http:\/\/127\.0\.0\.1:7600 answered HTTP 500 for the roster\./m);
+});
+
 test('serve --no-api leaves the port closed', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-api-off-'));
   const { streams, output } = createStreams();

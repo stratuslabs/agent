@@ -1,36 +1,21 @@
 import type { AvatarTheme } from '@stratusagent/core';
 import { listAgentSummaries, migrateLegacyMemory, withoutTrailingSlashes, type AgentSummary } from '@stratusagent/state';
-import { gatewayToken } from '../daemon.ts';
+import { callRunningGateway } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
 import type { ParsedAgentsCommand } from '../parse.ts';
 
-/** Ask a running gateway for its roster, as data. */
+/**
+ * Ask a running gateway for its roster, as data. Reaching the daemon and
+ * the token check go through the shared call, like every other command
+ * that talks to one.
+ */
 const remoteAgentSummaries = async (
   command: ParsedAgentsCommand,
   env: CliEnvironment,
 ): Promise<AgentSummary[]> => {
-  const token = await gatewayToken(env, command.token);
   const base = withoutTrailingSlashes(String(command.gateway));
-  const fetchImpl = env.fetch ?? globalThis.fetch;
-  if (typeof fetchImpl !== 'function') {
-    throw new Error('fetch is unavailable, so --gateway cannot reach a daemon from this runtime.');
-  }
-
-  let response: Response;
-  try {
-    response = await fetchImpl(`${base}/api/v1/agents`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
-  } catch (error) {
-    throw new Error(
-      `Could not reach the gateway at ${base} (${error instanceof Error ? error.message : String(error)}). `
-      + 'Is stratusd running, and does it have @stratusagent/control-api installed?',
-    );
-  }
-  if (response.status === 401 || response.status === 403) {
-    throw new Error(`The gateway at ${base} rejected this token. Check --token, STRATUS_GATEWAY_TOKEN, or ~/.stratus/gateway-token.`);
-  }
+  const response = await callRunningGateway(env, command, base, '/api/v1/agents', undefined, 'GET');
   if (!response.ok) {
     throw new Error(`The gateway at ${base} answered HTTP ${response.status} for the roster.`);
   }
