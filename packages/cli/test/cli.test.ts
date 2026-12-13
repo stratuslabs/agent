@@ -1064,6 +1064,39 @@ test('runCli skill commands handle configured-soul edges: unreadable, shadowed, 
   assert.ok((await lstat(path.join(home, '.stratus', 'skills', 'hn-search'))).isDirectory(), 'installed a link, not a directory');
 });
 
+test('a config that can\'t be used is named as the fault, not the configured soul', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-soulblame-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  const configPath = path.join(home, '.stratus', 'config.json');
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+  const stderrOf = async (argv: string[]): Promise<string> => {
+    const run = createStreams();
+    await runCli({ argv, streams: run.streams, env });
+    return run.output.stderr;
+  };
+
+  // A bad setting in valid JSON, and JSON that won't parse: the config is
+  // the fault either way, and the soul it might name was never reached.
+  for (const contents of ['{ "maxTurns": 0 }\n', '{ nope']) {
+    await writeFile(configPath, contents);
+    for (const argv of [['people'], ['plugins']]) {
+      const stderr = await stderrOf(argv);
+      const label = `${argv.join(' ')} on ${JSON.stringify(contents)}`;
+      assert.ok(!stderr.includes('could not read the configured soul'), `${label}: ${stderr}`);
+      const line = stderr.split('\n').find((candidate) => candidate.includes('configured default soul'));
+      assert.ok(line !== undefined, `${label} said nothing about the configured soul: ${stderr}`);
+      assert.ok(line.startsWith(`Warning: ${configPath} can't be used (`), `${label}: ${line}`);
+      assert.equal(line.split(configPath).length - 1, 1, `${label} named the config more than once: ${line}`);
+    }
+  }
+
+  // A soul that won't load is still the soul's fault.
+  await writeFile(configPath, `${JSON.stringify({ soul: path.join(home, 'gone.md') })}\n`);
+  assert.match(await stderrOf(['people']), /could not read the configured soul: Soul file not found/);
+});
+
 test('runCli skills withholds enablement claims when the roster cannot load', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skillroster-'));
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-skillroster-cwd-'));

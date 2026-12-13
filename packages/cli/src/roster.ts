@@ -1,5 +1,5 @@
 import { matchesToolAllowlist, toolScopesOverlap, type ToolRisk, type UnlistedTools } from '@stratusagent/core';
-import { foldedAgentId, loadRosterSouls, resolveConfiguredSoul } from '@stratusagent/state';
+import { ConfigFileError, foldedAgentId, loadRosterSouls, resolveConfiguredSoul } from '@stratusagent/state';
 import type { CliEnvironment } from './environment.ts';
 
 /**
@@ -103,7 +103,13 @@ export const rosterSoulsWithConfigured = async (
     // The configured agent's allowlist was not read, so the set is not
     // the roster — callers making enablement claims must withhold them.
     complete = false;
-    warn(`could not read the configured soul: ${error instanceof Error ? error.message : String(error)}`);
+    // The config is read before the soul it names, so a config that can't
+    // be used fails here too. Said as the config's fault, in the words
+    // every other reader uses for one, or a person goes looking for a
+    // broken soul file that was never opened.
+    warn(error instanceof ConfigFileError
+      ? `${error.configPath} can't be used (${error.reason}), so the configured default soul is left out`
+      : `could not read the configured soul: ${error instanceof Error ? error.message : String(error)}`);
   }
   return { entries, complete };
 };
