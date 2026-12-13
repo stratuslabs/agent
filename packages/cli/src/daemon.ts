@@ -137,7 +137,7 @@ const GATEWAY_READ_TIMEOUT_MS = 10_000;
 
 /**
  * A control-API call that got no usable answer: no connection, no answer
- * in time, or the token refused.
+ * in time, the token refused, or the request refused with the API's reason.
  * `message` is the whole sentence for a command that prints it on its own;
  * `reason` is only the cause, for a caller that writes its own sentence
  * around it, so the address and the advice are not said twice.
@@ -205,6 +205,16 @@ export const callRunningGateway = async (
       detail,
     );
   }
+  if (response.status === 403) {
+    // A wrong token is a 401. The control API's own 403s are about the
+    // request instead, like a Host it does not answer to (a tunnel with no
+    // api.publicUrl), and its sentence says what to change. A 403 without
+    // one came from something in front of it, and is read as before.
+    const said = await apiErrorSentence(response);
+    if (said !== undefined) {
+      throw new GatewayCallError(`The gateway at ${base} refused this request: ${asSentence(said)}`, said);
+    }
+  }
   if (response.status === 401 || response.status === 403) {
     throw new GatewayCallError(
       `The gateway at ${base} rejected this token. Check --token, STRATUS_GATEWAY_TOKEN, or ~/.stratus/gateway-token.`,
@@ -232,18 +242,22 @@ export const gatewayFailureReason = (error: unknown): string => asSentence(
   error instanceof GatewayCallError ? error.reason : error instanceof Error ? error.message : String(error),
 );
 
-/** The API's own sentence for a failure, or the status when it sent none. */
-export const gatewayErrorMessage = async (response: Response): Promise<string> => {
+/** The control API's own sentence for a failure, if the answer carries one. */
+const apiErrorSentence = async (response: Response): Promise<string | undefined> => {
   try {
-    const payload = await response.json() as { error?: { message?: string } };
-    if (payload.error?.message) {
-      return payload.error.message;
-    }
+    const payload = await response.json() as { error?: { message?: unknown } };
+    const message = payload?.error?.message;
+    return typeof message === 'string' && message.trim() !== '' ? message : undefined;
   } catch {
-    // Not JSON; the status is all there is to say.
+    // Not JSON: not the control API's answer.
+    return undefined;
   }
-  return `HTTP ${response.status}`;
 };
+
+/** The API's own sentence for a failure, or the status when it sent none. */
+export const gatewayErrorMessage = async (response: Response): Promise<string> => (
+  await apiErrorSentence(response) ?? `HTTP ${response.status}`
+);
 
 const CONTROL_API_PACKAGE = '@stratusagent/control-api';
 
