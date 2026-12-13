@@ -302,18 +302,17 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
     const runtime = await resolveRuntimeConfig(command, resolvedEnv);
     warnOnUntrustedConfig(runtime, streams);
     if (runtime.soul === undefined) {
-      writeLine(streams.stderr, await noAgentToRun(resolvedEnv));
+      writeError(streams.stderr, await noAgentToRun(resolvedEnv));
       return 1;
     }
     await warnOnCredentialOverride(runtime, streams, resolvedEnv);
 
-    if (command.format === 'text') {
-      writeLine(streams.stdout, formatRuntimeBanner(runtime));
-    }
-
     const session = await runSingleLoop(command.prompt, streams, {
       events: command.events && command.format === 'text',
       runtime,
+      // Once the runtime is built: a provider or plugin refused while it
+      // is built would otherwise follow a line saying the run had started.
+      ...(command.format === 'text' ? { onReady: () => writeLine(streams.stdout, formatRuntimeBanner(runtime)) } : {}),
       // `--stdin` has already read the terminal, so nothing could take a
       // y/N there — what the parser refuses for an explicit `ask`.
       // Unflagged, the trusted config's posture decides: open runs gated

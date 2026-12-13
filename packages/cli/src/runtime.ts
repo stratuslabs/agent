@@ -621,10 +621,13 @@ export const runSingleLoop = async (
     maxTurns?: number;
     env?: CliEnvironment;
     configPath?: string;
+    /** Called once the runtime is built, just before the run starts. */
+    onReady?: () => void;
   },
 ): Promise<Session> => {
   const { runner, agent, metadata, runtimeContext, disposePlugins } = await createAgentRuntime(streams, options);
   try {
+    options.onReady?.();
     return await runner.run({
       sessionId: randomUUID(),
       agent,

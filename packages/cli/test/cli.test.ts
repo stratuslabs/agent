@@ -662,7 +662,8 @@ test('run and chat with no agent exit 1 and say how to make one, before any prov
       env: { homeDir: home, cwd: home, processEnv: { ANTHROPIC_API_KEY: 'sk-test' }, fetch: fetchSpy, stdinStream: Readable.from(['hi\n']) },
     });
     assert.equal(exitCode, 1, argv.join(' '));
-    assert.match(output.stderr, /^No agent to run: no soul is set\. Create your first agent with `stratus setup` or `stratus agent new`, or pass --soul <path>\.$/m);
+    // A refusal like every other on this path, which says "Error:".
+    assert.match(output.stderr, /^Error: No agent to run: no soul is set\. Create your first agent with `stratus setup` or `stratus agent new`, or pass --soul <path>\.$/m);
     assert.doesNotMatch(output.stdout, /Demo provider ready/);
   }
   assert.equal(called, false);
@@ -682,7 +683,7 @@ test('run and chat with agents but no default name them and how to pick one', as
     });
     assert.equal(exitCode, 1, argv.join(' '));
     assert.ok(
-      output.stderr.includes(`No default agent is set. Pass --soul with one of yours (blair: ${path.join(agents, 'blair.md')}), or pick a default with \`stratus setup\` → Agent.`),
+      output.stderr.includes(`Error: No default agent is set. Pass --soul with one of yours (blair: ${path.join(agents, 'blair.md')}), or pick a default with \`stratus setup\` → Agent.`),
       output.stderr,
     );
     assert.doesNotMatch(output.stdout, /Demo provider ready/);
@@ -19933,6 +19934,33 @@ test('a provider nobody registered is refused by name, with what is registered',
 
   assert.notEqual(exitCode, 0);
   assert.match(output.stderr, /No provider named ollama is registered \(plugins registered: fixture\)/);
+});
+
+test('run prints its start line only once the runtime is built, so a refused provider gets no start line', async () => {
+  // The provider is refused while the runtime is built. Saying "Starting
+  // ... provider=ollama" first announced a run that never began; chat
+  // already refused before it said anything.
+  const home = await seamHome({ plugins: { 'stratus-plugin-fixture-provider': { reply: 'hello from the fixture' } } });
+  const refused = createStreams();
+  const refusedExit = await runCli({
+    argv: ['run', '--provider', 'ollama', '--prompt', 'hi'],
+    streams: refused.streams,
+    env: { homeDir: home, cwd: home, processEnv: {} },
+  });
+  assert.equal(refusedExit, 1);
+  assert.match(refused.output.stderr, /^Error: No provider named ollama is registered/m);
+  assert.equal(refused.output.stdout, '');
+
+  // A run that starts still says so first.
+  const started = createStreams();
+  const startedExit = await runCli({
+    argv: ['run', '--provider', 'fixture', '--prompt', 'hi'],
+    streams: started.streams,
+    env: { homeDir: home, cwd: home, processEnv: {} },
+  });
+  assert.equal(startedExit, 0, started.output.stderr);
+  assert.match(started.output.stdout.split('\n')[0] ?? '', /^Starting Stratus Agent local loop with provider=plugin:fixture as \S/);
+  assert.match(started.output.stdout, /hello from the fixture/);
 });
 
 test('a plugin memory store selected by a trusted config backs remember and recall, per agent, with nothing written to the file store', async () => {

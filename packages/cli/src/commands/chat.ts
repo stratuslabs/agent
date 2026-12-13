@@ -46,7 +46,7 @@ export const runChat = async (
   }, env);
   warnOnUntrustedConfig(runtime, streams);
   if (runtime.soul === undefined) {
-    writeLine(streams.stderr, await noAgentToRun(env));
+    writeError(streams.stderr, await noAgentToRun(env));
     return 1;
   }
   const soul = runtime.soul;
