@@ -100,6 +100,22 @@ export const runningGatewayBase = async (env: CliEnvironment, target: RunningGat
  */
 const GATEWAY_READ_TIMEOUT_MS = 10_000;
 
+/**
+ * A control-API call that got no usable answer: no connection, no answer
+ * in time, or the token refused.
+ * `message` is the whole sentence for a command that prints it on its own;
+ * `reason` is only the cause, for a caller that writes its own sentence
+ * around it, so the address and the advice are not said twice.
+ */
+export class GatewayCallError extends Error {
+  readonly reason: string;
+
+  constructor(message: string, reason: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 /** One authenticated call to a daemon's control API, with the network and auth failures said plainly. */
 export const callRunningGateway = async (
   env: CliEnvironment,
@@ -133,18 +149,24 @@ export const callRunningGateway = async (
     });
   } catch (error) {
     if (timeoutMs !== undefined && error instanceof Error && error.name === 'TimeoutError') {
-      throw new Error(
+      throw new GatewayCallError(
         `The gateway at ${base} did not answer within ${timeoutMs / 1000}s. `
         + 'If stratusd is running there, it may be stuck or busy: `stratus logs` shows what it is doing.',
+        `timed out after ${timeoutMs / 1000}s`,
       );
     }
-    throw new Error(
-      `Could not reach the gateway at ${base} (${error instanceof Error ? error.message : String(error)}). `
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new GatewayCallError(
+      `Could not reach the gateway at ${base} (${detail}). `
       + 'Is stratusd running, and does it have @stratusagent/control-api installed?',
+      detail,
     );
   }
   if (response.status === 401 || response.status === 403) {
-    throw new Error(`The gateway at ${base} rejected this token. Check --token, STRATUS_GATEWAY_TOKEN, or ~/.stratus/gateway-token.`);
+    throw new GatewayCallError(
+      `The gateway at ${base} rejected this token. Check --token, STRATUS_GATEWAY_TOKEN, or ~/.stratus/gateway-token.`,
+      'it refused the token',
+    );
   }
   return response;
 };

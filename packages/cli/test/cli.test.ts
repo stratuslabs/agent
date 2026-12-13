@@ -6353,7 +6353,7 @@ test('doctor with agents but no default says run and chat need --soul, and is no
 // /health through `env.fetch` — what the daemon says it met at start is the
 // part a reading of the files cannot see.
 const doctorAgainstDaemon = async (
-  daemon: 'none' | 'unreachable' | ((configPath: string, configSha: string) => Record<string, unknown>),
+  daemon: 'none' | 'unreachable' | 'wedged' | 'rejects-token' | ((configPath: string, configSha: string) => Record<string, unknown>),
   options: { gatewayInfo?: string; processEnv?: Record<string, string>; argv?: string[]; agent?: true } = {},
 ) => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
@@ -6380,6 +6380,13 @@ const doctorAgainstDaemon = async (
     authorizations.push(String((init?.headers as Record<string, string> | undefined)?.authorization));
     if (daemon === 'unreachable' || daemon === 'none') {
       throw new TypeError('fetch failed');
+    }
+    if (daemon === 'wedged') {
+      // What fetch throws when the call's time limit runs out.
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    if (daemon === 'rejects-token') {
+      return new Response(JSON.stringify({ error: { message: 'unauthorized' } }), { status: 401 });
     }
     return new Response(JSON.stringify({ ok: true, version: '9.9.9', startedAt: '2026-10-12T08:00:00.000Z', ...daemon(configPath, configSha) }), { status: 200 });
   }) as typeof fetch;
@@ -6543,6 +6550,26 @@ test('doctor reports a daemon that published its address but does not answer', a
   const { exitCode, output } = await doctorAgainstDaemon('unreachable');
   assert.equal(exitCode, 1, output.stdout);
   assert.match(output.stdout, /did not answer/);
+});
+
+test('doctor says once, in its own sentence, why a published daemon did not answer', async () => {
+  const reasons = {
+    unreachable: '(fetch failed)',
+    wedged: '(timed out after 3s)',
+    'rejects-token': '(it refused the token)',
+  } as const;
+  for (const [daemon, reason] of Object.entries(reasons) as Array<[keyof typeof reasons, string]>) {
+    const { exitCode, output } = await doctorAgainstDaemon(daemon, { argv: ['doctor', '--format', 'json'] });
+    assert.equal(exitCode, 1, output.stdout);
+    const problem = (JSON.parse(output.stdout) as { problems: string[] }).problems
+      .find((line) => line.includes('did not answer /health')) ?? '';
+    assert.ok(problem.includes(`did not answer /health ${reason}.`), `${daemon}: ${problem}`);
+    // The address, the advice and the remedy each appear once, and none of
+    // it is advice for another command (doctor reads only the token file).
+    assert.equal(problem.split('http://127.0.0.1:9').length - 1, 1, `${daemon}: ${problem}`);
+    assert.equal(problem.split('`stratus logs`').length - 1, 1, `${daemon}: ${problem}`);
+    assert.doesNotMatch(problem, /control-api|--token|STRATUS_GATEWAY_TOKEN|Is stratusd running/, `${daemon}: ${problem}`);
+  }
 });
 
 test('doctor against a real daemon: what it warned at start stays a problem after the file is fixed', async () => {
