@@ -650,7 +650,9 @@ export const loadPlugins = async (options: LoadPluginsOptions): Promise<LoadPlug
       const module = (await options.host.import(specifier)) as { createPlugin?: CreatePlugin };
       if (typeof module.createPlugin !== 'function') {
         throw new PluginManifestError(
-          `Plugin ${manifest.packageName} does not export createPlugin(config). See docs/architecture/plugins.md.`,
+          // A link rather than docs/..., which an npm install does not have.
+          `Plugin ${manifest.packageName} does not export createPlugin(config). `
+            + 'The plugin contract: https://github.com/stratuslabs/agent/blob/main/docs/architecture/plugins.md',
         );
       }
 

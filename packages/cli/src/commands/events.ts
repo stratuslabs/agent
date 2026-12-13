@@ -1,6 +1,7 @@
 import { escapeControlCharacters } from '@stratusagent/core';
 import { gatewayInfoPath } from '@stratusagent/state';
 import { callRunningGateway, gatewayErrorMessage, runningGatewayBase, unreachableDaemonMessage } from '../daemon.ts';
+import { docsUrl } from '../docs-url.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
 import type { ParsedEventsCommand } from '../parse.ts';
@@ -99,7 +100,8 @@ export const runEvents = async (
   if (sources.length === 0) {
     writeLine(
       streams.stdout,
-      'No event sources are configured. A source is an entry in the "events" block of ~/.stratus/config.json, or one a loaded plugin feeds; see docs/guides/events.md.',
+      'No event sources are configured. A source is an entry in the "events" block of ~/.stratus/config.json, or one a loaded plugin feeds. '
+        + `Guide: ${docsUrl('guides/events.md')}`,
     );
     return 0;
   }

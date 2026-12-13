@@ -9,6 +9,7 @@
 import type { JsonObject } from '@stratusagent/core';
 import { preflightPlugin, readPluginManifest, PluginConfigError, PluginManifestError } from '@stratusagent/plugins';
 import { type PluginConfigBlock, unlistedToolsFor } from '@stratusagent/state';
+import { docsUrl } from '../../docs-url.ts';
 import { writeLine } from '../../io.ts';
 import { packageInstalled } from '../../loaders.ts';
 import { isPackageName, isInstallableSpecifier, defaultPackageInstaller } from '../../npm.ts';
@@ -63,11 +64,12 @@ export const createPluginSetup = ({
      */
     note?: string;
     /**
-     * A setting setup cannot invent, and the reason. The refusal is about
-     * the setting being absent, never about the package: a block that
-     * already has it is enabled and disabled like any other.
+     * A setting setup cannot invent, the reason, and the page that shows
+     * how to write it. The refusal is about the setting being absent,
+     * never about the package: a block that already has it is enabled and
+     * disabled like any other.
      */
-    byHand?: { key: string; reason: string };
+    byHand?: { key: string; reason: string; guide: string };
   }> = {
     '@stratusagent/tool-fs': {
       label: 'Files',
@@ -112,7 +114,8 @@ export const createPluginSetup = ({
         + 'at startup, and `stratus serve` shows that directly.',
       byHand: {
         key: 'servers',
-        reason: 'it needs a servers block naming each MCP server — see docs/reference/config.md',
+        reason: 'it needs a servers block naming each MCP server',
+        guide: docsUrl('guides/mcp.md'),
       },
     },
   };
@@ -610,6 +613,7 @@ export const createPluginSetup = ({
       writeLine(streams.stdout);
       writeLine(streams.stdout, `${name} contributes ${setup.grants}.`);
       writeLine(streams.stdout, `Setup does not enable it: ${setup.byHand.reason}.`);
+      writeLine(streams.stdout, `How to write one: ${setup.byHand.guide}`);
       if (byHandProblem !== undefined) {
         // Present, and not what the loader will take. Without this the
         // refusal reads as "you have not set it", which sends an operator

@@ -33,6 +33,7 @@ import {
   writeNewSoulFile,
 } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment, CliConfigFile } from '../environment.ts';
+import { docsUrl } from '../docs-url.ts';
 import { writeLine } from '../io.ts';
 import { defaultPackageInstaller } from '../npm.ts';
 import type { ParsedTemplateAddCommand } from '../parse.ts';
@@ -322,7 +323,7 @@ const planTemplateInstall = async (
   if (!manifest) {
     throw new Error(
       `${shown('')} has no ${TEMPLATE_MANIFEST_FILENAME}, so it is not a template. `
-      + 'A template is a directory with template.json in it; see docs/guides/templates.md.',
+      + `A template is a directory with template.json in it. Guide: ${docsUrl('guides/templates.md')}`,
     );
   }
   const name = typeof manifest.name === 'string' ? manifest.name.trim() : '';

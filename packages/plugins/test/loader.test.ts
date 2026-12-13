@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   EnvCredentialResolver,
@@ -287,6 +287,11 @@ test('a plugin without the createPlugin ABI is refused by name', async () => {
     bus: new EventBus(),
   });
   assert.match(result.failures[0]?.reason ?? '', /does not export createPlugin\(config\)/);
+  // A link, not a repository path: the package ships only dist, so a
+  // plugin author reading this on an npm install has no docs folder.
+  const link = /https:\/\/github\.com\/stratuslabs\/agent\/blob\/main\/(docs\/architecture\/plugins\.md)$/.exec(result.failures[0]?.reason ?? '');
+  assert.ok(link, result.failures[0]?.reason);
+  await access(fileURLToPath(new URL(`../../../${link[1]}`, import.meta.url)));
 });
 
 test('ledgerRoot is stripped, so an operator cannot give one writer its own ledger', async () => {

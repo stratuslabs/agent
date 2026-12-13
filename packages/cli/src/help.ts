@@ -1,5 +1,7 @@
 import { defaultModelFor } from '@stratusagent/state';
 
+import { docsUrl } from './docs-url.ts';
+
 /*
  * The help, held as entries rather than one block of text, so `stratus
  * --help` and `stratus <command> --help` come from the same words: the
@@ -146,7 +148,8 @@ replaces an agent or skill already installed under the same
 name. Plugin packages the template's config.json names are
 installed with npm install -g and enabled in
 ~/.stratus/config.json, which needs a restart to take
-effect. See docs/guides/templates.md for the layout`,
+effect. The layout is in
+${docsUrl('guides/templates.md')}`,
   },
   {
     name: 'skill add',

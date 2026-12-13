@@ -101,6 +101,7 @@ import { memoryCommandWritesState } from '../src/parse.ts';
 import { reloadRunningDaemonChannels } from '../src/daemon.ts';
 import { resolveSource } from '../src/source.ts';
 import { addDefaultAgent, agentHome, STRATUS_SOUL } from './default-agent.ts';
+import { assertDocsLinks } from './docs-links.ts';
 
 const packageDir = path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)));
 // Isolated HOME so tests never read or write the real ~/.stratus.
@@ -9070,6 +9071,7 @@ test('setup does not offer to enable a plugin whose required settings it cannot 
   // `servers` is a set of endpoints only the operator knows, and a block
   // written without it is refused at load — so there is no one-key enable.
   assert.match(output.stdout, /Setup does not enable it: it needs a servers block/);
+  assert.deepEqual(await assertDocsLinks(output.stdout), ['docs/guides/mcp.md']);
   const config = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8'));
   assert.equal(config.plugins, undefined);
 });
@@ -12480,6 +12482,7 @@ test('stratus events renders each source from the daemon: last delivery, last re
     const none = createStreams();
     assert.equal(await runCli({ argv: ['events', '--gateway', gateway, '--token', 't0k'], streams: none.streams, env }), 0);
     assert.match(none.output.stdout, /^No event sources are configured\. .*"events" block/);
+    assert.deepEqual(await assertDocsLinks(none.output.stdout), ['docs/guides/events.md']);
   } finally {
     server.close();
   }
@@ -15900,8 +15903,13 @@ test('template add reviews and installs an unnamed soul as the agent the roster 
 
 test('template add names the template it was given in errors, not its private copy', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
-  const cases: Array<{ files: Record<string, string>; names: string; says: RegExp }> = [
-    { files: { 'README.md': 'Not a template.\n' }, names: '', says: /has no template\.json, so it is not a template/ },
+  const cases: Array<{ files: Record<string, string>; names: string; says: RegExp; docs?: string[] }> = [
+    {
+      files: { 'README.md': 'Not a template.\n' },
+      names: '',
+      says: /has no template\.json, so it is not a template/,
+      docs: ['docs/guides/templates.md'],
+    },
     { files: { 'template.json': '{ nope' }, names: 'template.json', says: /is not valid JSON/ },
     { files: { 'template.json': '{}' }, names: 'template.json', says: /needs a "name" and a "description"/ },
     {
@@ -15915,7 +15923,7 @@ test('template add names the template it was given in errors, not its private co
       says: /Could not parse soul file/,
     },
   ];
-  for (const { files, names, says } of cases) {
+  for (const { files, names, says, docs } of cases) {
     const source = await writeTemplateDir(files);
     const { streams, output } = createStreams();
     const code = await runCli({
@@ -15927,6 +15935,7 @@ test('template add names the template it was given in errors, not its private co
     assert.match(output.stderr, says);
     assert.ok(output.stderr.includes(path.join(await realpath(source), names)), output.stderr);
     assert.doesNotMatch(output.stderr, /stratus-template-add-/);
+    assert.deepEqual(await assertDocsLinks(output.stderr), docs ?? []);
   }
 });
 
