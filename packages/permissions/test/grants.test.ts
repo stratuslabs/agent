@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chown, mkdir, mkdtemp, open, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -526,4 +526,88 @@ test('a whitelist.json that is a symlink is refused, even inside a real director
     ['web.fetch'],
   );
   await rm(home, { recursive: true, force: true });
+});
+
+// A grant change replaces the file whole: written beside it, flushed, and
+// renamed into place. Rewritten in place, a write that failed partway (a
+// full disk, a file-size limit) cut the list short, and the next read
+// ignored every grant it held.
+type HandleProto = { sync: () => Promise<void>; stat: () => Promise<{ ino: number }> };
+
+const handleProto = async (): Promise<HandleProto> => {
+  const probe = await open(path.join(await newDirectory(), 'probe'), 'w');
+  const proto = Object.getPrototypeOf(probe) as HandleProto;
+  await probe.close();
+  return proto;
+};
+
+test('a grant change is flushed as its temporary, then renamed into place and its directory flushed', async (t) => {
+  const directory = await realpath(await newDirectory());
+  const store = createFileCommandWhitelist({ directory, stateHome: path.dirname(directory) });
+  await store.rememberTool('ava', { tool: 'web.fetch', package: 'p', grantedAt: '2026-09-07T01:00:00.000Z' });
+  const file = whitelistPathFor(directory, 'ava');
+  const before = (await stat(file)).ino;
+
+  const synced: Array<{ ino: number; named: boolean }> = [];
+  const proto = await handleProto();
+  const { sync } = proto;
+  t.mock.method(proto, 'sync', async function (this: HandleProto) {
+    const { ino } = await this.stat();
+    synced.push({ ino, named: (await stat(file).catch(() => undefined))?.ino === ino });
+    return sync.call(this);
+  });
+  await store.rememberTool('ava', { tool: 'web.search', package: 'p', grantedAt: '2026-09-07T02:00:00.000Z' });
+
+  const after = await stat(file);
+  assert.notEqual(after.ino, before, 'a new file replaced the old one, rather than the old one being rewritten');
+  assert.equal(after.mode & 0o777, 0o600);
+  const bytes = synced.findIndex((event) => event.ino === after.ino);
+  assert.ok(bytes !== -1, 'the new grants were flushed');
+  assert.equal(synced[bytes]!.named, false, 'while they were still the temporary');
+  const parent = (await stat(path.dirname(file))).ino;
+  assert.ok(synced.some((event, index) => index > bytes && event.ino === parent), 'then the directory they were renamed into');
+  assert.deepEqual((await readdir(path.dirname(file))).filter((name) => name.endsWith('.tmp')), []);
+  assert.deepEqual(
+    (await createFileCommandWhitelist({ directory, stateHome: path.dirname(directory) }).grantsFor('ava')).tools.map((grant) => grant.tool),
+    ['web.fetch', 'web.search'],
+  );
+});
+
+test('a grant change whose write fails leaves the grant file as it was, and no temporary behind', async (t) => {
+  const directory = await realpath(await newDirectory());
+  const store = createFileCommandWhitelist({ directory, stateHome: path.dirname(directory) });
+  await store.rememberTool('ava', { tool: 'web.fetch', package: 'p', grantedAt: '2026-09-07T01:00:00.000Z' });
+  await store.rememberTool('ava', { tool: 'web.search', package: 'p', grantedAt: '2026-09-07T02:00:00.000Z' });
+  const file = whitelistPathFor(directory, 'ava');
+  const before = await readFile(file, 'utf8');
+
+  const proto = await handleProto();
+  t.mock.method(proto, 'sync', async () => {
+    throw Object.assign(new Error('disk on fire'), { code: 'EIO' });
+  });
+  await assert.rejects(store.forgetTool('ava', 'web.fetch'), /disk on fire/);
+  t.mock.restoreAll();
+
+  assert.equal(await readFile(file, 'utf8'), before);
+  assert.deepEqual((await readdir(path.dirname(file))).filter((name) => name.endsWith('.tmp')), []);
+  assert.deepEqual((await store.grantsFor('ava')).tools.map((grant) => grant.tool), ['web.fetch', 'web.search'], 'the revoke did not happen, here or on disk');
+});
+
+test('a grant change keeps the file owner-only under any umask, and keeps its group', async (t) => {
+  const directory = await realpath(await newDirectory());
+  const store = createFileCommandWhitelist({ directory, stateHome: path.dirname(directory) });
+  await store.rememberTool('ava', { tool: 'web.fetch', package: 'p', grantedAt: '2026-09-07T01:00:00.000Z' });
+  const file = whitelistPathFor(directory, 'ava');
+  const { gid } = await stat(file);
+  const other = (process.getgroups?.() ?? []).find((group) => group !== gid);
+  if (other !== undefined) {
+    await chown(file, process.getuid!(), other);
+  }
+  const previous = process.umask(0o277);
+  t.after(() => process.umask(previous));
+  await store.rememberTool('ava', { tool: 'web.search', package: 'p', grantedAt: '2026-09-07T02:00:00.000Z' });
+  process.umask(previous);
+  const after = await stat(file);
+  assert.equal(after.mode & 0o777, 0o600);
+  assert.equal(after.gid, other ?? gid, 'the group the file had');
 });

@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { chmod, lstat, mkdir, open, readdir, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { assertDerivedStatePath } from './state-directory.ts';
+import { replaceGrantFile } from './grant-file.ts';
 
 import { describeCommandScope, parseCommandScope, sameScope, type CommandScope } from './commands.ts';
 import { parseCommandNameGrant, type CommandNameGrant } from './compound.ts';
@@ -341,13 +342,12 @@ class GrantReadDeferred extends Error {
  * grant, in one file per agent: command scopes, origins, and the standing
  * tool grants an operator's "always allow" answers with.
  *
- * Written `0600` with an explicit `chmod`, like every other file in
- * `~/.stratus` that decides something: this one lists commands that run,
- * and sites that get clicked on, with nobody watching — so another account
- * on the machine appending a line to it is the whole permission engine
- * defeated. `writeFile`'s mode only applies when it creates the file, so
- * an upgrade over a looser install would otherwise keep the old
- * permissions.
+ * Written `0600` and replaced whole (see `replaceGrantFile`), like every
+ * other file in `~/.stratus` that decides something: this one lists
+ * commands that run, and sites that get clicked on, with nobody watching —
+ * so another account on the machine appending a line to it is the whole
+ * permission engine defeated. Each write is a new file at that mode, so a
+ * looser one an older install left is not kept either.
  *
  * Scopes are cached in memory once read. A daemon therefore does not notice
  * a hand-edited file until it restarts — which is the right way round for a
@@ -586,8 +586,7 @@ export const createFileCommandWhitelist = (options: {
       // The memory and session stores tighten on the same reasoning; this
       // was the third site of that rule and the one it mattered most at.
       await chmod(directory, 0o700);
-      await writeFile(target, body, { mode: 0o600 });
-      await chmod(target, 0o600);
+      await replaceGrantFile(target, body);
     } else {
       await writeLegacy(target, current, body);
     }
@@ -621,6 +620,10 @@ export const createFileCommandWhitelist = (options: {
    * it fails with ENOENT because the move already happened, and the write
    * goes to where the grants now live. Neither outcome leaves a file behind
    * that nothing will read again.
+   *
+   * This is the one grant write still made in place. A legacy file lives
+   * only until the migration moves it, and replacing it whole means
+   * creating its name, which is exactly what this must not do.
    */
   const writeLegacy = async (legacy: string, current: string, body: string): Promise<void> => {
     let handle;
@@ -631,8 +634,7 @@ export const createFileCommandWhitelist = (options: {
         throw error;
       }
       await mkdir(path.dirname(current), { recursive: true, mode: 0o700 });
-      await writeFile(current, body, { mode: 0o600 });
-      await chmod(current, 0o600);
+      await replaceGrantFile(current, body);
       return;
     }
     try {
@@ -653,7 +655,7 @@ export const createFileCommandWhitelist = (options: {
    * It bites hardest across the two kinds now that one file holds both: a
    * shell "always" and a browser "always" resolved in the same moment, and
    * whichever landed second silently deleted the other agent's site grant.
-   * Serializing also means only one `writeFile` is ever open on the file,
+   * Serializing also means only one write is ever in flight on the file,
    * so two overlapping writes cannot leave a mixed one behind.
    *
    * A queue, like the browser pool's admission: the work is short, and the
