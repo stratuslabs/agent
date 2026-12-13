@@ -705,8 +705,8 @@ export const collectDoctorReport = async (
       const reason = error instanceof ConfigFileError
         ? error.reason
         : error instanceof Error ? error.message : String(error);
-      problems.push(`${winner.path} could not be parsed (${reason}). Every run fails until it is fixed or removed.`);
-      warn(`ignoring unreadable config ${winner.path}`);
+      problems.push(`${winner.path} can't be used (${reason}). Every run fails until it is fixed or removed.`);
+      warn(`ignoring ${winner.path}, which can't be used (${reason})`);
     }
   }
   if (winner && !configFatal) {
