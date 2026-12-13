@@ -1013,12 +1013,21 @@ export const collectDoctorReport = async (
   if (soul) {
     rosterIds.add(soul.agent.id);
   }
-  // Only against a roster that actually loaded. "No agent has this id" is
-  // a claim about the roster, and a refused one cannot support it — every
-  // stored token would be reported as orphaned, and this advises clearing
-  // them. Advice is not deletion, but an operator who follows it loses the
-  // same credentials by hand.
-  const orphans = rosterLoaded ? slackAgents.filter((id) => !rosterIds.has(id)) : [];
+  // Asked here, and reported below: see startRefusal's finding.
+  const startRefusal = await trustedConfigError(env, command.configPath);
+  // The configured default agent is the one the config's `soul` names, and
+  // it can live outside the agents directory. While the config can't be
+  // used (the one runs read here, or the one serve reads) or the soul it
+  // names didn't load, that agent's id is unknown, so the roster above may
+  // be missing it.
+  const configuredAgentUnknown = configFatal || startRefusal !== undefined || (soulPath !== undefined && soul === undefined);
+  // Only against a roster that actually loaded, with the configured agent
+  // known. "No agent has this id" is a claim about the roster, and a refused
+  // or partial one cannot support it — the configured agent's own tokens
+  // would be reported as orphaned, and this advises clearing them. Advice
+  // is not deletion, but an operator who follows it loses the same
+  // credentials by hand, when the fix was the config or the soul path.
+  const orphans = rosterLoaded && !configuredAgentUnknown ? slackAgents.filter((id) => !rosterIds.has(id)) : [];
   if (orphans.length > 0) {
     problems.push(
       `Slack tokens are stored for ${orphans.join(', ')}, which no agent matches — \`stratus serve\` skips them. `
@@ -1033,7 +1042,6 @@ export const collectDoctorReport = async (
   // a copy of its rules. A config already reported as fatal above needs
   // nothing more. The global file behind a project config that wins here
   // is the case only this names: runs here never read it, serve does.
-  const startRefusal = await trustedConfigError(env, command.configPath);
   if (startRefusal !== undefined && !configFatal) {
     problems.push(
       `\`stratus serve\` won't start: ${startRefusal.configPath} can't be used (${startRefusal.reason}). `
@@ -1202,9 +1210,11 @@ export const collectDoctorReport = async (
   // No soul to answer as and none on the roster: run and chat stop with "No
   // agent to run", and a daemon fails every turn it is handed. A running
   // daemon reports what it serves itself (above), so this speaks only
-  // without one, and a roster that would not load is its own finding.
+  // without one, and a roster that would not load is its own finding. Nor
+  // while the config naming the default agent can't be used: it may name
+  // one, and that finding is the fix.
   const noSoul = resolved ? resolved.soul === undefined : soulPath === undefined;
-  if (noSoul && rosterLoaded && rosterIds.size === 0 && daemon.state !== 'running') {
+  if (noSoul && rosterLoaded && !configuredAgentUnknown && rosterIds.size === 0 && daemon.state !== 'running') {
     problems.push(
       'No agents yet, so no run can start: `stratus run` and `stratus chat` have no soul to answer as, '
       + 'and a daemon would fail every turn it is handed. Create your first agent with `stratus setup` or '
