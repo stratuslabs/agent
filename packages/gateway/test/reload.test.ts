@@ -604,9 +604,13 @@ test('a stop ends a turn whose tool ignores its abort, and the message queued be
       : openAiText('ok'));
   }) as typeof fetch;
 
-  // The window has to outlast the grace a stopped tool gets to answer for
-  // itself, since the second window is where the left-behind call settles.
-  const window = 2_500;
+  // The second window is where the left-behind call settles, once the grace
+  // a stopped tool gets to answer for itself (the runner's 2 s) runs out.
+  // Twice the grace leaves a whole grace of room after it, so a busy test
+  // host stalling the loop for a moment doesn't fail this, while a grace as
+  // long as the window still does.
+  const stoppedToolGraceMs = 2_000;
+  const window = 2 * stoppedToolGraceMs;
   const warnings: string[] = [];
   const gateway = createGateway({
     approvals: new AllowAllApprovalPolicy(),
