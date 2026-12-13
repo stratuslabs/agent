@@ -171,6 +171,24 @@ export const callRunningGateway = async (
   return response;
 };
 
+/** `text` ending in a full stop, so a sentence that follows it does not run into it. */
+export const asSentence = (text: string): string => {
+  const trimmed = text.trimEnd();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+};
+
+/**
+ * Why a call to a running daemon failed, for a warning that already names
+ * the daemon and says what to do next: a GatewayCallError's bare reason, so
+ * the address and the call's own advice are not said twice, else the
+ * error's message, which may be the daemon's own sentence. Either way it
+ * ends in a full stop, so an answer like `HTTP 500` does not run into the
+ * caller's next sentence.
+ */
+export const gatewayFailureReason = (error: unknown): string => asSentence(
+  error instanceof GatewayCallError ? error.reason : error instanceof Error ? error.message : String(error),
+);
+
 /** The API's own sentence for a failure, or the status when it sent none. */
 export const gatewayErrorMessage = async (response: Response): Promise<string> => {
   try {
@@ -411,7 +429,7 @@ export const reloadRunningDaemonChannels = async (
   } catch (error) {
     return {
       warning: `${gatewayInfoPath(env)} names a daemon at ${base}, but it did not reload: `
-        + `${error instanceof Error ? error.message : String(error)} If it is running, apply this with: stratus restart`,
+        + `${gatewayFailureReason(error)} If it is running, apply this with: stratus restart`,
     };
   }
 };

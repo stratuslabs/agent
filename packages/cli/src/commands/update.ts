@@ -29,8 +29,10 @@ import {
   type ServiceActionResult,
 } from '../service.ts';
 import {
+  asSentence,
   callRunningGateway,
   gatewayErrorMessage,
+  gatewayFailureReason,
   legacyDaemonServing,
   runningGatewayBase,
   serviceEnvFor,
@@ -299,7 +301,7 @@ const drainBeforeStop = async (
       DRAIN_REQUEST_TIMEOUT_MS,
     );
     if (!response.ok) {
-      return usual(`stratusd at ${base} did not take the drain: ${await gatewayErrorMessage(response)}`);
+      return usual(`stratusd at ${base} did not take the drain: ${asSentence(await gatewayErrorMessage(response))}`);
     }
     const status = await response.json() as { inflight?: number; drainTimeoutMs?: number; stop?: unknown };
     if (status.stop !== true) {
@@ -330,7 +332,7 @@ const drainBeforeStop = async (
     }
     return usual(`stratusd was still running ${Math.round(bound / 1000)}s after it was asked to drain.`);
   } catch (error) {
-    return usual(`Could not ask stratusd at ${base} to drain: ${error instanceof Error ? error.message : String(error)}`);
+    return usual(`Could not ask stratusd at ${base} to drain: ${gatewayFailureReason(error)}`);
   }
 };
 
