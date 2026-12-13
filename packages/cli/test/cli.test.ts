@@ -15602,6 +15602,52 @@ test('stratus memory list shows each entry’s label, and reassert moves the unl
   assert.match(nothing.output.stdout, /nothing to re-assert/);
 });
 
+test('stratus memory reads that find nothing for an id no agent has say it is not on the roster', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-memory-roster-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+  const note = 'No agent avaa is on the roster. If the id is mistyped, `stratus agents` lists who is.\n';
+
+  // A typo reads exactly like an agent with nothing yet unless it is said.
+  for (const argv of [
+    ['memory', 'list', 'avaa'],
+    ['memory', 'list', 'avaa', '--trust', 'user'],
+    ['memory', 'search', 'avaa', 'jazz'],
+    ['memory', 'audit', 'avaa'],
+    ['memory', 'passes', 'avaa'],
+  ]) {
+    const typo = createStreams();
+    assert.equal(await runCli({ argv, streams: typo.streams, env }), 0, argv.join(' '));
+    assert.notEqual(typo.output.stdout, '', argv.join(' '));
+    assert.equal(typo.output.stderr, note, argv.join(' '));
+    // JSON keeps its shape and adds nothing.
+    const json = createStreams();
+    assert.equal(await runCli({ argv: [...argv, '--format', 'json'], streams: json.streams, env }), 0, argv.join(' '));
+    assert.equal(json.output.stderr, '', `${argv.join(' ')} --format json`);
+  }
+
+  // An agent on the roster with nothing saved yet: the empty answer alone.
+  for (const argv of [['memory', 'list', 'ava'], ['memory', 'search', 'ava', 'jazz'], ['memory', 'audit', 'ava'], ['memory', 'passes', 'ava']]) {
+    const empty = createStreams();
+    assert.equal(await runCli({ argv, streams: empty.streams, env }), 0, argv.join(' '));
+    assert.equal(empty.output.stderr, '', argv.join(' '));
+  }
+
+  // An agent whose soul is gone but whose memory is still on disk lists it as before.
+  await createHomeMemoryStore(env).append('bea', 'Bea likes jazz.');
+  const kept = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'list', 'bea'], streams: kept.streams, env }), 0);
+  assert.match(kept.output.stdout, /Bea likes jazz\./);
+  assert.equal(kept.output.stderr, '');
+
+  // A soul that does not parse could be the one asked about: no claim either way.
+  await writeFile(path.join(home, '.stratus', 'agents', 'avaa.md'), '---\nname: Avaa\nid: avaa\ntools: 5\n---\n');
+  const broken = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'list', 'avaa'], streams: broken.streams, env }), 0);
+  assert.equal(broken.output.stderr, '');
+});
+
 test('stratus memory search, pin, forget, and audit work the record the way the agent’s own tools do', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-memory-quality-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });

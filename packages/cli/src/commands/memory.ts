@@ -28,6 +28,7 @@ import {
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
 import { memoryCommandWritesState, type ParsedMemoryCommand } from '../parse.ts';
+import { offRosterNote } from '../roster.ts';
 import { loadServeRuntimeSelection } from '../trusted-config.ts';
 
 /**
@@ -79,6 +80,13 @@ export const runMemory = async (
   const passesFile = (): string => agentMemoryPassesFileIn(stateDir, command.agentId);
   const readPasses = async (): Promise<MemoryPassSummary[]> =>
     memoryPassSummaries(await createMemoryPassLedger(passesFile(), { stateHome: stateDir }).read());
+  /** After a text read that found nothing: say so if no agent has this id. */
+  const noteIfOffRoster = async (): Promise<void> => {
+    const note = await offRosterNote(env, command.agentId);
+    if (note !== undefined) {
+      writeLine(streams.stderr, note);
+    }
+  };
 
   /**
    * One pass, two lines: its id, kind, mode, status, counts and time, then
@@ -112,6 +120,7 @@ export const runMemory = async (
     }
     if (all.length === 0) {
       writeLine(streams.stdout, `${command.agentId} has no memory passes in ${passesFile()}.`);
+      await noteIfOffRoster();
       return 0;
     }
     for (const summary of shown) {
@@ -312,6 +321,7 @@ export const runMemory = async (
           ? `${command.agentId} has no live memory entries in ${agentMemoryFilePath(env, command.agentId)}.`
           : `${command.agentId} has no live memory entries at ${command.trust}.`,
       );
+      await noteIfOffRoster();
       return 0;
     }
     for (const entry of live) {
@@ -365,6 +375,7 @@ export const runMemory = async (
           ? `Nothing of ${command.agentId}'s matches ${command.query}. Every word has to appear in a fact, or in what the fact is about.`
           : `Nothing of ${command.agentId}'s matches ${command.query}.`,
       );
+      await noteIfOffRoster();
       return 0;
     }
     for (const entry of found.entries) {
@@ -397,6 +408,7 @@ export const runMemory = async (
     }
     if (entries.length === 0) {
       writeLine(streams.stdout, `${command.agentId} has never written to ${agentMemoryFilePath(env, command.agentId)}.`);
+      await noteIfOffRoster();
       return 0;
     }
     const replacedBy = new Map<string, string[]>();
