@@ -579,7 +579,9 @@ export const runMemory = async (
     }
     if (command.format === 'json') {
       writeLine(streams.stdout, JSON.stringify({ agentId: command.agentId, action: command.action, changed, failures }, null, 2));
-    } else {
+    } else if (changed > 0) {
+      // With nothing changed there is nothing for a daemon to read: the
+      // per-id lines below are the whole answer, as for forget.
       writeLine(
         streams.stdout,
         `${command.action === 'pin' ? 'Pinned' : 'Unpinned'} ${changed} entr${changed === 1 ? 'y' : 'ies'} of ${command.agentId}. A running daemon reads the change on its next turn.`,
@@ -615,7 +617,7 @@ export const runMemory = async (
   }
   if (command.format === 'json') {
     writeLine(streams.stdout, JSON.stringify({ agentId: command.agentId, trust, reasserted: changed, missing }, null, 2));
-  } else {
+  } else if (changed > 0) {
     writeLine(streams.stdout, `Re-asserted ${changed} entr${changed === 1 ? 'y' : 'ies'} of ${command.agentId} as ${trust}. A running daemon reads the change on its next turn.`);
   }
   for (const id of missing) {

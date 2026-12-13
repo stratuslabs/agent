@@ -15586,6 +15586,11 @@ test('stratus memory list shows each entry’s label, and reassert moves the unl
   const renamed = createStreams();
   assert.equal(await runCli({ argv: ['memory', 'list', 'ava'], streams: renamed.streams, env }), 0);
   assert.match(renamed.output.stdout, /ava:memory:3 {2}\[agent\]/);
+  // An id that names nothing re-asserts nothing, and says only that.
+  const noneReasserted = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'reassert', 'ava', '--trust', 'user', 'ava:memory:missing'], streams: noneReasserted.streams, env }), 1);
+  assert.equal(noneReasserted.output.stdout, '');
+  assert.match(noneReasserted.output.stderr, /No live memory entry with id ava:memory:missing belongs to ava/);
   // Bea's entry reads as it did: the record is a line appended for Ava's id only.
   const bea = createStreams();
   assert.equal(await runCli({ argv: ['memory', 'list', 'bea'], streams: bea.streams, env }), 0);
@@ -15653,7 +15658,17 @@ test('stratus memory search, pin, forget, and audit work the record the way the 
   assert.match(withPin.output.stdout, /ava:memory:2 {2}\[agent\] {2}\[pinned\]/);
   const unpinned = createStreams();
   assert.equal(await runCli({ argv: ['memory', 'unpin', 'ava', 'ava:memory:2'], streams: unpinned.streams, env }), 0);
-  assert.equal(await runCli({ argv: ['memory', 'unpin', 'ava', 'ava:memory:2'], streams: createStreams().streams, env }), 1);
+  // With nothing changed, there is no "Unpinned 0 entries ... A running
+  // daemon reads the change" line: only the per-id answer, and the non-zero
+  // exit. The same for a pin of an id that names nothing.
+  const noneUnpinned = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'unpin', 'ava', 'ava:memory:2'], streams: noneUnpinned.streams, env }), 1);
+  assert.equal(noneUnpinned.output.stdout, '');
+  assert.match(noneUnpinned.output.stderr, /No pin of ava's names id ava:memory:2/);
+  const nonePinned = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'pin', 'ava', 'ava:memory:missing'], streams: nonePinned.streams, env }), 1);
+  assert.equal(nonePinned.output.stdout, '');
+  assert.match(nonePinned.output.stderr, /ava:memory:missing/);
 
   // Forget names what it could not drop, and exits non-zero for it.
   const forgotten = createStreams();
