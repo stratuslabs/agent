@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, open, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { agentsDirPath, claimAgentsHome, runStateMigrations, saveCredentials, syncDirectory, writeFileSynced, writeNewSoulFile } from '../src/index.ts';
+import { agentsDirPath, claimAgentsHome, replaceSoulFile, runStateMigrations, saveCredentials, syncDirectory, writeFileSynced, writeNewSoulFile } from '../src/index.ts';
 
 const newDir = async (): Promise<string> => mkdtemp(path.join(os.tmpdir(), 'stratus-durable-'));
 
@@ -149,3 +149,40 @@ for (const replace of [false, true]) {
     }
   });
 }
+
+// Every edit of a soul that already exists (a dashboard edit, a credential
+// grant, `skill add --agent`) goes through replaceSoulFile: a soul cut short
+// by a failed write is an agent that silently lost its instructions.
+test('a soul edit is flushed as its temporary, then the directory it is renamed into; a link and the mode stay', async (t) => {
+  const dir = await realpath(await newDir());
+  const real = path.join(dir, 'dotfiles', 'ava.md');
+  const link = path.join(dir, 'ava.md');
+  await mkdir(path.dirname(real), { recursive: true });
+  await writeFile(real, '---\nid: ava\n---\nYou are Ava.\n', { mode: 0o600 });
+  await symlink(real, link);
+  const events = await recordSyncs(t, [real]);
+  await replaceSoulFile(link, '---\nid: ava\n---\nYou are Ava, edited.\n');
+  assert.equal(await readFile(real, 'utf8'), '---\nid: ava\n---\nYou are Ava, edited.\n');
+  assert.equal((await lstat(link)).isSymbolicLink(), true, 'the link is kept');
+  assert.equal((await stat(real)).mode & 0o777, 0o600, 'and the mode');
+  const ino = await inode(real);
+  const bytes = events.findIndex((event) => event.ino === ino);
+  assert.ok(bytes !== -1, 'the soul\'s bytes are synced');
+  assert.deepEqual(events[bytes]!.named, [], 'as the temporary, before it is renamed into place');
+  const dirIno = await inode(path.dirname(real));
+  assert.ok(events.some((event, index) => index > bytes && event.ino === dirIno), 'then the soul\'s directory is synced');
+  assert.deepEqual((await readdir(path.dirname(real))).filter((name) => name.endsWith('.tmp')), []);
+});
+
+test('a soul edit whose write fails leaves the soul as it was and no temporary behind', async (t) => {
+  const dir = await realpath(await newDir());
+  const soul = path.join(dir, 'ava.md');
+  await writeFile(soul, '---\nid: ava\n---\nYou are Ava.\n');
+  const proto = await handleProto();
+  t.mock.method(proto, 'sync', async () => {
+    throw Object.assign(new Error('disk on fire'), { code: 'EIO' });
+  });
+  await assert.rejects(replaceSoulFile(soul, '---\nid: ava\n---\nYou are Ava, edited.\n'), /disk on fire/);
+  assert.equal(await readFile(soul, 'utf8'), '---\nid: ava\n---\nYou are Ava.\n');
+  assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
+});

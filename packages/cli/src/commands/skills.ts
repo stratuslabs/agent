@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SkillRegistry, STRATUS_SKILL_ID, matchesSkillAllowlist, type Skill } from '@stratusagent/core';
@@ -9,6 +9,7 @@ import {
   installSkillsFromDirectory,
   loadOperatorSkills,
   loadRosterSouls,
+  replaceSoulFile,
   skillsDirPath,
   readWorkingDirectory,
   gatewayInfoPath,
@@ -136,12 +137,14 @@ export const runSkillAdd = async (
       return 0;
     }
     // A field edit renders through formatSoul, which canonicalizes the
-    // file — same trade the control API's field edits make.
+    // file — same trade the control API's field edits make — and replaces
+    // it whole, so a daemon reading it meanwhile, or a write that fails
+    // partway, never gets half a soul.
     const next: ParsedSoul = {
       ...entry.soul,
       agent: { ...entry.soul.agent, skills: [...existing, ...additions] },
     };
-    await writeFile(entry.path, formatSoul(next));
+    await replaceSoulFile(entry.path, formatSoul(next));
     writeLine(streams.stdout, `enabled for ${next.agent.name} (${entry.path}): ${additions.join(', ')}`);
     return 0;
   } finally {

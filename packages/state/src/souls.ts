@@ -163,6 +163,30 @@ export const loadSoulFile = async (resolvedPath: string): Promise<ParsedSoul> =>
 };
 
 /**
+ * Replaces an existing soul file's contents with `contents`: written to a
+ * flushed sibling, renamed over the file, then the directory flushed. Never
+ * truncated and refilled in place, so a dispatch re-reading the soul sees
+ * the old soul or the new one and never part of either, and a write that
+ * fails partway (a full disk) or a crash leaves the old soul whole.
+ *
+ * A symlinked soul keeps its link: the rename lands on the file the link
+ * points at. The file keeps its permission bits. It does not lock: a
+ * read-modify-write in the daemon runs it under {@link withSoulFileLock}.
+ */
+export const replaceSoulFile = async (soulPath: string, contents: string): Promise<void> => {
+  const target = await realpath(soulPath);
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFileSynced(temporary, contents, { mode: (await stat(target)).mode & 0o777 });
+    await rename(temporary, target);
+    await syncDirectory(path.dirname(target));
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+};
+
+/**
  * Add a credential name to a soul's `credentials:` list, reporting whether
  * the file changed.
  *
@@ -230,16 +254,7 @@ export const grantSoulCredential = async (
     const next: ParsedSoul = { ...soul, agent: { ...soul.agent, credentials: [...granted, name] } };
     const rendered = formatSoul(next);
     parseSoul(rendered, { seed: soulPath });
-    const target = await realpath(soulPath);
-    const temporary = `${target}.${randomUUID()}.tmp`;
-    try {
-      await writeFileSynced(temporary, rendered, { mode: (await stat(target)).mode & 0o777 });
-      await rename(temporary, target);
-      await syncDirectory(path.dirname(target));
-    } catch (error) {
-      await rm(temporary, { force: true });
-      throw error;
-    }
+    await replaceSoulFile(soulPath, rendered);
     return true;
   };
   return withSoulFileLock(grant);

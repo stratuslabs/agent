@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   formatSoul,
@@ -16,6 +16,7 @@ import {
   listAgentSummaries,
   loadSoulFile,
   parseProviderName,
+  replaceSoulFile,
   retireSoulFile,
   withSoulFileLock,
   type AgentSummary,
@@ -354,7 +355,9 @@ export const rosterRoutes: Route[] = [
           }
         }
 
-        await writeFile(soulPath, rendered);
+        // Replaced, never rewritten in place: a dispatch reading the soul
+        // meanwhile, or a write that fails partway, must not get half of it.
+        await replaceSoulFile(soulPath, rendered);
         return { next, soulPath };
       });
       await context.gateway.reloadRoster();

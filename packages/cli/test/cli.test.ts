@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
@@ -1019,6 +1019,35 @@ test('runCli skill add --agent reaches the configured soul outside the agents di
   const list = createStreams();
   await runCli({ argv: ['skills'], streams: list.streams, env });
   assert.match(list.output.stdout, /code-review\s+Use when reviewing\. — enabled by Ava/);
+});
+
+test('runCli skill add --agent replaces the soul whole, so a reader of the old soul never sees part of the new one', async () => {
+  // Written in place, the edit truncates the soul and then fills it: a
+  // daemon reading in between, or a write that fails partway (a full
+  // disk), gets a soul cut short. Renamed into place instead, whoever has
+  // the old file open reads the old file to the end.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skillwhole-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-skillwhole-cwd-'));
+  const source = await mkdtemp(path.join(os.tmpdir(), 'stratus-skillwhole-src-'));
+  await mkdir(path.join(source, 'code-review'), { recursive: true });
+  await writeFile(path.join(source, 'code-review', 'SKILL.md'), '---\nname: code-review\ndescription: Use when reviewing.\n---\n\nBody.\n');
+  const soulFile = path.join(home, '.stratus', 'agents', 'ava.md');
+  await mkdir(path.dirname(soulFile), { recursive: true });
+  const before = '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n';
+  await writeFile(soulFile, before, { mode: 0o600 });
+
+  const reader = await open(soulFile, 'r');
+  try {
+    const add = createStreams();
+    const addExit = await runCli({ argv: ['skill', 'add', source, '--agent', 'ava'], streams: add.streams, env: { cwd, homeDir: home, processEnv: {} } });
+    assert.equal(addExit, 0, add.output.stderr);
+    assert.equal(await reader.readFile('utf8'), before, 'the soul a reader already had open is untouched');
+  } finally {
+    await reader.close();
+  }
+  assert.match(await readFile(soulFile, 'utf8'), /skills:\n  - code-review/, 'and the edited soul is in its place');
+  assert.equal((await stat(soulFile)).mode & 0o777, 0o600, 'with the mode it had');
+  assert.deepEqual((await readdir(path.dirname(soulFile))).filter((name) => name.endsWith('.tmp')), []);
 });
 
 test('runCli skill commands handle configured-soul edges: unreadable, shadowed, symlinked source', async () => {
