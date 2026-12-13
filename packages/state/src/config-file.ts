@@ -31,6 +31,38 @@ import { REGISTERED_PROVIDER_NAME_PATTERN, parseProviderName, withoutTrailingSla
 import { CREDENTIAL_NAME_PATTERN } from './credentials.ts';
 
 /**
+ * Node's fs errors read `ENOENT: no such file or directory, open '<path>'`,
+ * built from the error's own code and syscall. The words between those two
+ * are the part a person needs, since whoever reports the error names the
+ * file already. Cut by position, not a pattern, so a long path costs
+ * nothing to take apart.
+ */
+const fsErrorWords = (error: NodeJS.ErrnoException, message: string): string | undefined => {
+  if (typeof error.code !== 'string' || typeof error.syscall !== 'string') {
+    return undefined;
+  }
+  const head = `${error.code}: `;
+  const end = message.indexOf(`, ${error.syscall}`, head.length);
+  return message.startsWith(head) && end > head.length ? message.slice(head.length, end) : undefined;
+};
+
+/**
+ * Why a config file can't be used, naming it once. Validation errors say
+ * which config they are about, and fs errors repeat the path after the
+ * errno code, so each is worded here rather than behind a second prefix.
+ */
+const configFileProblem = (configPath: string, cause: unknown): string => {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  const words = typeof cause === 'object' && cause !== null
+    ? fsErrorWords(cause as NodeJS.ErrnoException, message)
+    : undefined;
+  if (words !== undefined) {
+    return `Could not use config ${configPath}: ${words}`;
+  }
+  return message.includes(configPath) ? message : `Could not use config ${configPath}: ${message}`;
+};
+
+/**
  * A config file that exists but cannot be read, parsed, or validated —
  * distinguishable from credential and provider errors so long-running
  * callers can degrade (resolve without the file) instead of failing every
@@ -42,7 +74,7 @@ export class ConfigFileError extends Error {
   readonly code: string | undefined;
 
   constructor(configPath: string, cause: unknown) {
-    super(`Could not use config ${configPath}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    super(configFileProblem(configPath, cause));
     this.name = 'ConfigFileError';
     this.configPath = configPath;
     this.cause = cause;

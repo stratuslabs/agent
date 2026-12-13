@@ -803,6 +803,51 @@ test('config file errors are typed and preserve the underlying fs code', async (
   );
 });
 
+test('a config file error names the file once, and a missing one in plain words', async () => {
+  const { loadConfigFile, ConfigFileError } = await import('../src/index.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-cfg-once-'));
+  const occurrences = (text: string, part: string): number => text.split(part).length - 1;
+  const failure = async (file: string): Promise<InstanceType<typeof ConfigFileError>> => {
+    try {
+      await loadConfigFile(file);
+    } catch (error) {
+      assert.ok(error instanceof ConfigFileError, String(error));
+      return error;
+    }
+    assert.fail(`${file} loaded`);
+  };
+
+  // Node's own text names the path again and leads with the errno code.
+  const missing = path.join(dir, 'missing.json');
+  const gone = await failure(missing);
+  assert.equal(gone.message, `Could not use config ${missing}: no such file or directory`);
+  assert.equal(gone.code, 'ENOENT');
+  assert.equal((gone.cause as NodeJS.ErrnoException).code, 'ENOENT', 'the fs error stays the cause');
+
+  const folder = path.join(dir, 'folder.json');
+  await mkdir(folder);
+  assert.equal((await failure(folder)).message, `Could not use config ${folder}: illegal operation on a directory`);
+
+  // Validation errors already say which config they are about.
+  const badExecutor = path.join(dir, 'executor.json');
+  await writeFile(badExecutor, JSON.stringify({ executor: 'Bad Name' }));
+  const invalid = await failure(badExecutor);
+  assert.match(invalid.message, /^Invalid executor in config .*executor\.json: "Bad Name"\./);
+  assert.equal(occurrences(invalid.message, badExecutor), 1, invalid.message);
+
+  const notObject = path.join(dir, 'array.json');
+  await writeFile(notObject, '[1]');
+  assert.equal((await failure(notObject)).message, `Config file must contain a JSON object: ${notObject}`);
+
+  // A cause that does not name the file keeps the prefix that does.
+  const broken = path.join(dir, 'broken.json');
+  await writeFile(broken, '{ "soul": ');
+  const unparsed = await failure(broken);
+  assert.match(unparsed.message, /^Could not use config .*broken\.json: .*JSON/);
+  assert.equal(occurrences(unparsed.message, broken), 1, unparsed.message);
+  assert.equal(unparsed.code, undefined);
+});
+
 test('the configured soul resolves from a preset config snapshot without reading a file', async () => {
   const { resolveConfiguredSoul } = await import('../src/index.ts');
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-preset-soul-'));

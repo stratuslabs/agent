@@ -2279,6 +2279,24 @@ test('run and chat skip a broken project config with one warning and use the tru
   assert.match(alone.output.stderr, /No provider is configured/);
 });
 
+test('run --config naming a missing file says so once, without Node errno text', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  await addDefaultAgent(home);
+  const { streams, output } = createStreams();
+
+  const code = await runCli({
+    argv: ['run', '--config', './missing.json', 'hello'],
+    streams,
+    env: { cwd: project, homeDir: home, processEnv: {} },
+  });
+
+  assert.equal(code, 1);
+  assert.match(output.stderr, /^Error: Could not use config \S*missing\.json: no such file or directory\.\n$/);
+  assert.equal(output.stderr.split('missing.json').length - 1, 1, output.stderr);
+  assert.doesNotMatch(output.stderr, /ENOENT/);
+});
+
 test('runCli chat routes approval answers through the chat readline', async () => {
   const home = await agentHome('stratus-home-');
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
