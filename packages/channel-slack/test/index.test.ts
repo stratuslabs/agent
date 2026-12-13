@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { link, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -18788,6 +18788,90 @@ test('a mention refused because the daemon is restarting is told so and kept wit
   await again.start(third);
   await again.stop();
   assert.deepEqual(third.dispatches, []);
+});
+
+/** FileHandle's prototype, where `sync` lives for every open file. */
+type HandleProto = { sync: () => Promise<void>; stat: () => Promise<{ ino: number }> };
+const fileHandleProto = async (): Promise<HandleProto> => {
+  const probe = await open(os.tmpdir(), 'r');
+  try {
+    return Object.getPrototypeOf(probe) as HandleProto;
+  } finally {
+    await probe.close();
+  }
+};
+
+test('a kept list is flushed as its temporary before it replaces the old one, then its directory', async (t) => {
+  const file = await keptFile();
+  const directory = path.dirname(file);
+  // Each flush, by inode, with whether the kept list's own name already
+  // pointed at that inode when it happened.
+  const syncs: Array<{ ino: number; atName: boolean }> = [];
+  const proto = await fileHandleProto();
+  const { sync } = proto;
+  t.mock.method(proto, 'sync', async function (this: HandleProto) {
+    const { ino } = await this.stat();
+    const atName = await stat(file).then((named) => named.ino === ino, () => false);
+    syncs.push({ ino, atName });
+    return sync.call(this);
+  });
+
+  const socket = createFakeSocket();
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => createFakeWeb('B-AVA', 'T1'),
+    pendingIntakePath: file,
+  });
+  await adapter.start(createStubGateway(() => {
+    throw stoppingError(true);
+  }));
+  await socket.deliver('app_mention', mention('<@B-AVA> is the deploy done?', { ts: '200.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.equal((await readKept(file))?.length, 1);
+  const kept = (await stat(file)).ino;
+  const bytes = syncs.findIndex((entry) => entry.ino === kept);
+  assert.notEqual(bytes, -1, 'the kept list\'s bytes are flushed');
+  assert.equal(syncs[bytes]!.atName, false, 'as the temporary, before it is renamed over the list');
+  const dir = (await stat(directory)).ino;
+  assert.ok(syncs.some((entry, index) => index > bytes && entry.ino === dir), 'then the directory it was renamed into');
+  assert.deepEqual((await readdir(directory)).filter((name) => name.endsWith('.tmp')), []);
+});
+
+test('a kept list whose flush fails leaves the old list whole and no temporary, and the message is not promised', async (t) => {
+  const file = await keptFile();
+  // Kept in another workspace, so this start leaves it alone.
+  const before = [{ agentId: 'ava', team: 'T9', channel: 'C1', ts: '100.1', user: 'U-DYLAN', keptAt: Date.now() }];
+  await writeFile(file, JSON.stringify(before));
+  const proto = await fileHandleProto();
+  t.mock.method(proto, 'sync', async () => {
+    throw Object.assign(new Error('disk on fire'), { code: 'EIO' });
+  });
+  const warnings: string[] = [];
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    pendingIntakePath: file,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(createStubGateway(() => {
+    throw stoppingError(true);
+  }));
+  await socket.deliver('app_mention', mention('<@B-AVA> one more', { ts: '900.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.deepEqual(await readKept(file), before);
+  assert.deepEqual((await readdir(path.dirname(file))).filter((name) => name.endsWith('.tmp')), []);
+  assert.deepEqual(web.posts.map((post) => [post.text, post.thread_ts]), [[stoppingError(true).message, '900.1']]);
+  assert.ok(warnings.some((line) => /could not keep 900\.1 in C1/.test(line) && /disk on fire/.test(line)), warnings.join('\n'));
 });
 
 test('a full kept list refuses a new message with the plain refusal instead of evicting one already promised an answer', async () => {
