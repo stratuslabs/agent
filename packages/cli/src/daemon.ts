@@ -109,10 +109,17 @@ const GATEWAY_READ_TIMEOUT_MS = 10_000;
  */
 export class GatewayCallError extends Error {
   readonly reason: string;
+  /**
+   * No answer came within the call's time limit. A POST may or may not
+   * have done what it asked: the request may have landed and only the
+   * answer been lost.
+   */
+  readonly timedOut: boolean;
 
-  constructor(message: string, reason: string) {
+  constructor(message: string, reason: string, timedOut = false) {
     super(message);
     this.reason = reason;
+    this.timedOut = timedOut;
   }
 }
 
@@ -153,6 +160,7 @@ export const callRunningGateway = async (
         `The gateway at ${base} did not answer within ${timeoutMs / 1000}s. `
         + 'If stratusd is running there, it may be stuck or busy: `stratus logs` shows what it is doing.',
         `timed out after ${timeoutMs / 1000}s`,
+        true,
       );
     }
     const detail = error instanceof Error ? error.message : String(error);
