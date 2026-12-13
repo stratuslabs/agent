@@ -670,6 +670,8 @@ export const formatRuntimeBanner = (runtime: RuntimeConfig): string => {
     return `Starting Stratus Agent local loop with provider=demo${soulSuffix}`;
   }
 
+  // A plugin's provider may leave its model unset, and its own default serves.
+  const modelSuffix = runtime.model !== undefined ? ` model=${runtime.model}` : '';
   const fallbackSuffix = runtime.fallback ? ` fallback=${runtime.fallback.model}` : '';
-  return `Starting Stratus Agent local loop with provider=${runtime.provider} model=${runtime.model}${fallbackSuffix}${soulSuffix}`;
+  return `Starting Stratus Agent local loop with provider=${runtime.provider}${modelSuffix}${fallbackSuffix}${soulSuffix}`;
 };
