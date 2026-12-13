@@ -23,7 +23,7 @@
     "node": ">=22.16 <23 || >=24"
   },
   "dependencies": {
-    "@openai/codex-sdk": "^0.174.0",
+    "@openai/codex-sdk": "^0.177.4",
     "@stratusagent/core": "workspace:*",
     "@stratusagent/providers": "workspace:*"
   },
