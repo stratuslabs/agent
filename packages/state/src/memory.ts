@@ -258,6 +258,20 @@ export const createFileMemoryStore = (
     return parseMemoryRecords(raw, filePath);
   };
 
+  /** Whether the record has been written at all, asked on the same terms as a read. */
+  const recordExists = async (): Promise<boolean> => {
+    await assertOwnedPaths();
+    try {
+      await stat(filePath);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return false;
+      }
+      throw error;
+    }
+  };
+
   // Long-term memory is conversation content — owner-only, like the
   // credentials and session files. A file created earlier under a looser
   // umask is tightened BEFORE new content lands in it; the mode option
@@ -661,6 +675,12 @@ export const createFileMemoryStore = (
       // other string gets the default rather than an ordering nobody named.
       const strategy: MemoryRankingStrategy = isMemoryRankingStrategy(searchOptions.strategy) ? searchOptions.strategy : 'recency';
       if (tokens.length === 0) {
+        return { entries: [], truncated: false, strategy };
+      }
+      // No record, no entries, and nothing to index: building the index here
+      // would leave a directory and a database behind for an agent that has
+      // never written a memory, or an id that names no agent at all.
+      if (!(await recordExists())) {
         return { entries: [], truncated: false, strategy };
       }
       const database = await withIndexLock(async () => {
