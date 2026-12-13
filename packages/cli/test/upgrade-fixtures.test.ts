@@ -474,6 +474,6 @@ test('a copied 0.13.5 home missing an agent\'s folder names the link and where i
     assert.ok(ids.includes('ava') && !ids.includes('bob'), ids.join(', '));
   });
   assert.match(output, /re-pointed 2 link\(s\)/);
-  assert.ok(output.includes(`${bobSoul} is a link to ${path.join(written, 'Agents', 'bob', 'soul.md')}, which does not exist`), output);
+  assert.ok(output.includes(`skipping ${bobSoul}: it is a link to ${path.join(written, 'Agents', 'bob', 'soul.md')}, which does not exist`), output);
   assert.equal(await readlink(bobSoul), path.join(written, 'Agents', 'bob', 'soul.md'), 'left as it was');
 });

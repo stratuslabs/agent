@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AgentRunner, ContextOverflowError, EventBus, HostRefusalError, InMemorySessionStore, type Session } from '@stratusagent/core';
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -1221,6 +1221,33 @@ test('an unreadable soul still degrades to a warning, unlike a duplicate', async
   assert.deepEqual(entries.map((entry) => entry.soul.agent.id), ['good']);
   assert.equal(warnings.length, 2, `expected both bad files skipped, got ${JSON.stringify(warnings)}`);
   assert.ok(warnings.some((line) => line.includes('Invalid agent id')), JSON.stringify(warnings));
+});
+
+test('a skipped soul is named once in its warning, with the reason it failed', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-roster-skip-'));
+  const dir = agentsDirPath({ homeDir: home });
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'good.md'), '---\nname: Good\nid: good\n---\n\nYou are Good.\n');
+  const broken = path.join(dir, 'broken.md');
+  await writeFile(broken, '---\nname: Broken\nid: broken\ntools: 5\n---\n\nYou are broken.\n');
+  // A link left behind after its target moved: listed, but nothing to read.
+  const dangling = path.join(dir, 'moved.md');
+  await symlink(path.join(dir, 'gone.txt'), dangling);
+
+  const warnings: string[] = [];
+  const entries = await loadRosterSouls({ homeDir: home }, (line) => warnings.push(line));
+
+  assert.deepEqual(entries.map((entry) => entry.soul.agent.id), ['good']);
+  const brokenLine = warnings.find((line) => line.includes(broken));
+  const danglingLine = warnings.find((line) => line.includes(dangling));
+  assert.ok(brokenLine && danglingLine, JSON.stringify(warnings));
+  // The skip names the file; the reason must not name it a second time.
+  assert.equal(brokenLine.split(broken).length - 1, 1, brokenLine);
+  assert.equal(danglingLine.split(dangling).length - 1, 1, danglingLine);
+  assert.match(brokenLine, /"tools" must be a block list/);
+  assert.match(danglingLine, /gone\.txt, which does not exist/);
+  // Every other caller of the loader still gets the full message.
+  await assert.rejects(loadSoulFile(broken), new RegExp(`Could not parse soul file ${broken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: `));
 });
 
 test('two souls claiming stratus collide like any other pair', async () => {
