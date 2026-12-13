@@ -13537,6 +13537,43 @@ test('runCli skill reload and restart talk to the daemon gateway.json names, and
   assert.match(refused.output.stderr, /Error: This daemon cannot restart itself/);
 });
 
+test('restart gives up on a daemon that never answers, and says the restart may or may not be under way', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-restart-silent-'));
+  await publishGateway(home, 'http://127.0.0.1:4123');
+  const requests: Array<{ url: string; method: string | undefined }> = [];
+  const { streams, output } = createStreams();
+  const code = await runCli({
+    argv: ['restart'],
+    streams,
+    env: {
+      homeDir: home,
+      cwd: home,
+      processEnv: {},
+      fetch: async (input, init) => {
+        requests.push({ url: String(input), method: init?.method });
+        // What the time limit ends with, without the wait. With none, a
+        // daemon that took the connection and never answered would hold
+        // the command until fetch's own five-minute limit.
+        if (!(init?.signal instanceof AbortSignal)) {
+          throw new Error('asked with no time limit');
+        }
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      },
+    },
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(requests, [{ url: 'http://127.0.0.1:4123/api/v1/restart', method: 'POST' }]);
+  assert.equal(output.stdout, '');
+  // The request may have landed and the answer been lost, so neither
+  // "restarting" nor "not restarting" is known: say which is unknown, where
+  // to look, and how to get a stuck daemon going again.
+  const said = 'Error: the daemon at http://127.0.0.1:4123 did not answer the restart request within 10s, so it may or may not be restarting. '
+    + 'On the machine it runs on, `stratus logs -f` shows which; if it is stuck, stop and start it yourself: '
+    + '`stratus service stop` then `stratus service start` for the installed service, otherwise Ctrl+C where it runs and `stratus serve` again.\n';
+  assert.ok(output.stderr.endsWith(said), output.stderr);
+  assert.doesNotMatch(output.stderr, /Could not reach|Is stratusd running, and does it have/);
+});
+
 /**
  * A POST to the daemon this test started, over `node:http` rather than the
  * global fetch — a sandbox that routes fetch through a proxy would send a
