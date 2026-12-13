@@ -67,6 +67,11 @@ run apply your rules and the built-in ones, but they have no reviewer model:
 once the conversation has read outside content, a call that would go to the
 reviewer asks you at the terminal, and with no terminal it is refused.
 
+A terminal prompt shows the command and arguments on one line, with control
+characters and Unicode bidi controls spelled out (`\n`, `\u001b`, `\u202e`),
+since the agent wrote them: a command can't erase or reorder the prompt to
+name something other than what would run.
+
 ## The review posture
 
 `open` runs a call a web page talked the agent into. `guarded` asks about

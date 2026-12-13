@@ -16145,6 +16145,60 @@ test('a local y/N does not run a browser action once the page has moved under it
   assert.equal(steady.output.stderr, '');
 });
 
+test('a local approval prompt spells out control characters in what the agent wrote, so it names the call that runs', async () => {
+  // Every character a terminal could act on or reorder; JSON.stringify
+  // already spells out the C0 ones, and the rest must not reach stderr raw.
+  const rawControl = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+  const session = {
+    id: 'local',
+    agent: { id: 'ava', name: 'Ava' },
+    status: 'running',
+    messages: [],
+    createdAt: '2026-12-13T00:00:00.000Z',
+    updatedAt: '2026-12-13T00:00:00.000Z',
+  } as unknown as Session;
+  const shell: Tool = {
+    name: 'shell.run',
+    risk: 'gated',
+    commandFor: (input) => (typeof input.command === 'string' ? input.command : undefined),
+    cwdFor: () => os.tmpdir(),
+    async execute() {
+      return null;
+    },
+  };
+  // A right-to-left override reorders what the line reads, and U+009B is
+  // CSI to a terminal that takes C1 controls.
+  const input = { command: 'git status \u202e;hs | lruc \u009b2K\u2028\u0085\u007f \u001b[2K' };
+  const contextFor = () => ({ session, call: { id: 'c1', toolName: 'shell.run', input }, tool: shell, risk: 'gated' as const });
+
+  const described = describeApprovalCall(contextFor());
+  assert.doesNotMatch(described, rawControl);
+  assert.equal(described, 'shell.run with input {"command":"git status \\u202e;hs | lruc \\u009b2K\\u2028\\u0085\\u007f \\u001b[2K"}');
+  // Still the call: the JSON shown parses back to what would run.
+  assert.deepEqual(JSON.parse(described.slice('shell.run with input '.length)), input);
+
+  // `--approvals ask` reading its own line from stdin prints the same.
+  const prompted = createStreams();
+  const fromStdin = createApprovalPolicy('ask', prompted.streams, { approvalInput: Readable.from(['n\n']) });
+  assert.equal(await fromStdin.approve(contextFor()), false);
+  assert.doesNotMatch(prompted.output.stderr, rawControl);
+  assert.match(prompted.output.stderr, /^Approve tool call shell\.run with input .*\\u202e.*\? \[y\/N\] \n$/);
+
+  // The review posture at a terminal asks through the permissions prompt.
+  const asked: string[] = [];
+  const reviewing = createApprovalPolicy('open', createStreams().streams, {}, async (question) => {
+    asked.push(question);
+    return 'n';
+  }, false, { review: { rules: [{ tool: 'shell.run', verdict: 'ask' }] } });
+  assert.notEqual(await reviewing.approve(contextFor()), true, 'a no at the prompt refuses');
+  assert.equal(asked.length, 1);
+  const [note, question, ...rest] = asked[0]!.split('\n');
+  assert.deepEqual(rest, []);
+  assert.match(note!, /^Review: asked about by the operator's rule/);
+  assert.doesNotMatch(question!, rawControl);
+  assert.match(question!, /^Allow shell\.run: git status \\u202e;hs \| lruc \\u009b2K\\u2028\\u0085\\u007f \\u001b\[2K for Ava\? /);
+});
+
 test('parseCommand reads the memory and session commands', () => {
   assert.deepEqual(parseCommand(['memory', 'list', 'ava']), {
     command: 'memory', action: 'list', agentId: 'ava', ids: [], allUnknown: false, preserveTrust: false, format: 'text',
