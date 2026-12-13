@@ -44,7 +44,7 @@ import {
   withoutTrailingSlashes,
 } from '@stratusagent/state';
 import { homebrewNodeLink, readServiceCommand, readServiceStatus, recentServiceOutput, type ServiceEnvironment } from '../service.ts';
-import { callRunningGateway, EXPOSED_API_WARNING_PREFIX, GatewayCallError, gatewayErrorMessage, serviceEnvFor, unpublishedDaemon } from '../daemon.ts';
+import { callRunningGateway, EXPOSED_API_WARNING_PREFIX, GatewayCallError, gatewayErrorMessage, RESTART_FOR_TOKEN_ADVICE, serviceEnvFor, unpublishedDaemon } from '../daemon.ts';
 import { configDigest } from '../config-digest.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine, pathExists } from '../io.ts';
@@ -409,12 +409,7 @@ const inspectDaemon = async (env: CliEnvironment, problems: string[], agentsOnDi
     const code = (error as NodeJS.ErrnoException).code;
     const notAsked = 'so doctor could not ask it anything.';
     problems.push(code === 'ENOENT'
-      // A daemon reads its token once, at start, and writes one then if
-      // there is none: only starting it again makes a new one.
-      ? `A daemon published ${url} in ${infoPath}, but ${tokenPath} is missing, ${notAsked} `
-        + 'A daemon writes its token when it starts, so start it again: '
-        + '`stratus service stop` then `stratus service start`, or Ctrl+C where it runs and `stratus serve`. '
-        + '`stratus restart` needs the token too.'
+      ? `A daemon published ${url} in ${infoPath}, but ${tokenPath} is missing, ${notAsked} ${RESTART_FOR_TOKEN_ADVICE}`
       // A start would not mend this one: the daemon fails reading it too.
       : `A daemon published ${url} in ${infoPath}, but ${tokenPath} cannot be read `
         + `(${code ?? (error instanceof Error ? error.message : String(error))}), ${notAsked} `
