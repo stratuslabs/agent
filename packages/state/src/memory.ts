@@ -87,6 +87,10 @@ import {
 // must stay lazily imported: the CLI's Node version check has to run before
 // anything asks for the builtin that old Nodes are missing.
 
+/** `pin`'s refusal for an id that is not one of the agent's live entries. */
+const missingPinEntry = (entryId: string): string =>
+  `No live memory entry with id ${entryId} belongs to this agent — nothing was pinned.`;
+
 export interface FileMemoryStoreOptions {
   /**
    * Test seam: the clock every validity and supersession question is
@@ -580,7 +584,7 @@ export const createFileMemoryStore = (
     // record, which is a different question.
     const entry = liveEntriesFor(records, agentId, now()).find((candidate) => candidate.id === entryId);
     if (!entry || !allocated.has(entryId)) {
-      throw new Error(`No live memory entry with id ${entryId} belongs to this agent — nothing was pinned.`);
+      throw new Error(missingPinEntry(entryId));
     }
     if (effective.includes(entryId)) {
       return { pinned: true, bytes };
@@ -802,6 +806,11 @@ export const createFileMemoryStore = (
     },
 
     async reassertTrust(agentId: string, entryId: string, trust: TrustLevel) {
+      // No record, no live entry: taking the lock would create the
+      // directory and a lock file for an id that may name no agent at all.
+      if (!(await recordExists())) {
+        return false;
+      }
       // Resolved from the caller's own live set first, like `forget`: the
       // record lane is shared, and a writer that skipped this would let one
       // agent's operator surface re-label another agent's memory by id.
@@ -816,7 +825,11 @@ export const createFileMemoryStore = (
       });
     },
 
-    pin(agentId: string, entryId: string): Promise<MemoryPinOutcome> {
+    async pin(agentId: string, entryId: string): Promise<MemoryPinOutcome> {
+      // Refused before the lock for the same reason as `reassertTrust`.
+      if (!(await recordExists())) {
+        throw new Error(missingPinEntry(entryId));
+      }
       return underWriteLock(() => pinUnderLock(agentId, entryId));
     },
 
