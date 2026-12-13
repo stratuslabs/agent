@@ -15584,6 +15584,14 @@ test('stratus memory search, pin, forget, and audit work the record the way the 
   assert.equal(await runCli({ argv: ['memory', 'forget', 'ava', 'ava:memory:3', 'ava:memory:missing'], streams: forgotten.streams, env }), 1);
   assert.match(forgotten.output.stdout, /Retired 1 entry of ava/);
   assert.match(forgotten.output.stderr, /No live memory entry with id ava:memory:missing/);
+
+  // With nothing retired, there is no "Retired 0 entries ... They stay in
+  // the record" line: only the per-id answers, and the non-zero exit.
+  const noneForgotten = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'forget', 'ava', 'ava:memory:3', 'ava:memory:missing'], streams: noneForgotten.streams, env }), 1);
+  assert.equal(noneForgotten.output.stdout, '');
+  assert.match(noneForgotten.output.stderr, /No live memory entry with id ava:memory:3 belongs to ava/);
+  assert.match(noneForgotten.output.stderr, /No live memory entry with id ava:memory:missing belongs to ava/);
 });
 
 test('stratus memory shows a pin that holds budget without reaching the prompt', async () => {

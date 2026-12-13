@@ -536,7 +536,8 @@ export const runMemory = async (
     }
     if (command.format === 'json') {
       writeLine(streams.stdout, JSON.stringify({ agentId: command.agentId, forgotten: dropped, missing }, null, 2));
-    } else {
+    } else if (dropped > 0) {
+      // With none retired, the per-id lines below are the whole answer.
       writeLine(streams.stdout, `Retired ${dropped} entr${dropped === 1 ? 'y' : 'ies'} of ${command.agentId}. They stay in the record; stratus memory audit still shows them.`);
     }
     for (const id of missing) {
