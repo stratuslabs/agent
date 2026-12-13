@@ -205,11 +205,15 @@ export const unreachableDaemonMessage = (env: CliEnvironment, none: string): str
     : daemon.state === 'updating' ? UPDATING_MESSAGE : none;
 };
 
-export const noRunningDaemonMessage = (env: CliEnvironment): string =>
+/**
+ * The error for a command that asks the running daemon and found none.
+ * `note` is a sentence about that one command, added after the shared text.
+ */
+export const noRunningDaemonMessage = (env: CliEnvironment, note?: string): string =>
   unreachableDaemonMessage(
     env,
     `no running daemon found — ${gatewayInfoPath(env)} does not exist, and no --gateway was given. `
-    + 'Start one with `stratus serve` or `stratus service start`; a daemon loads ~/.stratus/skills at start.',
+    + `Start one with \`stratus serve\` or \`stratus service start\`.${note ? ` ${note}` : ''}`,
   );
 
 /** What a running daemon published about itself, if one is running. */

@@ -13363,6 +13363,26 @@ test('runCli skill add reloads the running daemon, and says so; --no-reload and 
   assert.match(fifth.output.stderr, /stratus skill reload/);
 });
 
+test('with no daemon, only skill reload mentions skills, and it names this home\'s skills folder', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-nodaemon-'));
+  const skillsDir = path.join(home, '.stratus', 'skills');
+  for (const argv of [['sessions'], ['tasks'], ['restart'], ['session', 'rollover', 'sess-1']]) {
+    const none = createStreams();
+    assert.equal(await runCli({ argv, streams: none.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1, argv.join(' '));
+    assert.match(none.output.stderr, /^Error: no running daemon found/, argv.join(' '));
+    assert.match(none.output.stderr, /Start one with `stratus serve` or `stratus service start`\.\n$/, argv.join(' '));
+    assert.doesNotMatch(none.output.stderr, /skills/, argv.join(' '));
+  }
+  const reload = createStreams();
+  assert.equal(await runCli({ argv: ['skill', 'reload'], streams: reload.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
+  assert.match(reload.output.stderr, /^Error: no running daemon found/);
+  assert.ok(
+    reload.output.stderr.includes(`A daemon loads the skills in ${skillsDir} when it starts, so there is nothing to reload.`),
+    reload.output.stderr,
+  );
+  assert.doesNotMatch(reload.output.stderr, /~\/\.stratus/);
+});
+
 test('runCli skill reload and restart talk to the daemon gateway.json names, and say when there is none', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-restartcmd-'));
 
