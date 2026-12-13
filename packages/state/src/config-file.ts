@@ -29,6 +29,7 @@ import { normalizeTrustedDomain, parseReviewRule, trustedDomainProblem, type Rev
 
 import { REGISTERED_PROVIDER_NAME_PATTERN, parseProviderName, withoutTrailingSlashes } from './provider-names.ts';
 import { CREDENTIAL_NAME_PATTERN } from './credentials.ts';
+import { replaceFileWhole } from './durable-write.ts';
 
 /**
  * A config file that exists but cannot be read, parsed, or validated —
@@ -1266,8 +1267,15 @@ export const resolveAgentSlack = (
  * Tightened before the write as well as after it. `writeFile`'s mode applies
  * only when it creates the file, so a file an older build left loose would
  * otherwise take the new contents at the old mode, if only until the chmod.
- * In place rather than through a rename, unlike the credentials file: a
- * `config.json` symlinked from a dotfiles checkout must stay a link.
+ *
+ * A config that exists is replaced whole ({@link replaceFileWhole}), never
+ * truncated and refilled: a write that failed partway (a full disk) used to
+ * leave it cut short, and a config that won't parse refuses every Slack
+ * sender and every gated call until someone repairs it by hand. The rename
+ * lands on the file a symlink points at, so a `config.json` linked from a
+ * dotfiles checkout stays a link, and the file keeps its owner and group,
+ * so a `sudo stratus ...` edit doesn't leave a config the daemon's own user
+ * can't read.
  */
 export const saveConfigFile = async (
   configPath: string,
@@ -1286,9 +1294,12 @@ export const saveConfigFile = async (
       throw error;
     }
   }
+  const contents = `${JSON.stringify(config, null, 2)}\n`;
   if (existing?.isFile()) {
     await chmod(configPath, 0o600);
+    await replaceFileWhole(configPath, contents, { mode: 0o600 });
+  } else {
+    await writeFile(configPath, contents, { mode: 0o600 });
   }
-  await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   await chmod(configPath, 0o600);
 };

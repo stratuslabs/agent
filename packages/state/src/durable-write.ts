@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, open, rename, rm } from 'node:fs/promises';
+import { chmod, chown, mkdir, open, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -87,6 +87,65 @@ export const replaceOwnerOnlyFile = async (filePath: string, data: string): Prom
     await syncDirectory(path.dirname(filePath));
   } catch (error) {
     // A failed write must not leave a file holding secrets behind.
+    await rm(temporary, { force: true });
+    throw error;
+  }
+};
+
+/**
+ * Replaces an existing file's contents with `contents`: written to a
+ * flushed sibling, renamed over the file, then the directory flushed. Never
+ * truncated and refilled in place, so a reader sees the old file or the new
+ * one and never part of either, and a write that fails partway (a full
+ * disk) or a crash leaves the old file whole.
+ *
+ * The file keeps what a rename would otherwise reset: its link (the rename
+ * lands on the file a symlink points at), its permission bits (or `mode`
+ * when given), umask or not, and its owner and group. A file this user
+ * can't hand back to its owner or group (another user's, or one in a group
+ * this user isn't in) is written in place, as it always was, rather than
+ * taken over.
+ *
+ * It does not lock: two read-modify-writes at once can still lose one
+ * another's update unless the caller serializes them.
+ */
+export const replaceFileWhole = async (
+  filePath: string,
+  contents: string,
+  options: { mode?: number } = {},
+): Promise<void> => {
+  const target = await realpath(filePath);
+  const { mode, uid, gid } = await stat(target);
+  const finalMode = options.mode ?? mode & 0o777;
+  const self = process.getuid?.();
+  if (self !== undefined && self !== 0 && self !== uid) {
+    await writeFile(target, contents);
+    return;
+  }
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFileSynced(temporary, contents, { mode: finalMode });
+    // A new file takes this user's group or its directory's, which can
+    // differ from the file's (one shared through a group): hand it back.
+    const created = await stat(temporary);
+    if (created.uid !== uid || created.gid !== gid) {
+      try {
+        await chown(temporary, uid, gid);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EPERM') {
+          throw error;
+        }
+        await rm(temporary, { force: true });
+        await writeFile(target, contents);
+        return;
+      }
+    }
+    // The mode above passes through the umask, which would take a shared
+    // file's group bits away: set it back too.
+    await chmod(temporary, finalMode);
+    await rename(temporary, target);
+    await syncDirectory(path.dirname(target));
+  } catch (error) {
     await rm(temporary, { force: true });
     throw error;
   }
