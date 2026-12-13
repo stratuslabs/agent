@@ -24,7 +24,7 @@ import { callRunningGateway, gatewayErrorMessage, readGatewayInfo } from '../dae
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
 import type { ParsedGrantsCommand } from '../parse.ts';
-import { offRosterNote } from '../roster.ts';
+import { offRosterLine, offRosterNote } from '../roster.ts';
 
 /** What `GET /agents/:id/grants` answers, and what the files answer when no daemon is serving. */
 interface GrantsListing extends AgentGrantsListing {
@@ -123,18 +123,41 @@ export const runGrants = async (
 
   const coveredByConfig = (scope: string): boolean => configCovers(declared, scope);
 
+  // Whether the answer came from a serving daemon rather than the files.
+  let daemonAnswered = false;
+
   /**
    * After an answer that found nothing for this id: say so if no agent has
-   * it, or a typo reads like an agent with no grants. Not for `--gateway`,
-   * whose daemon serves a roster this machine cannot see.
+   * it, or a typo reads like an agent with no grants. A daemon's answer is
+   * checked against the roster that daemon serves, which a `--config` it was
+   * started with decides, and nothing is said when it can't be asked. Not
+   * for `--gateway`, whose hint would name the wrong `stratus agents`.
    */
   const noteIfOffRoster = async (): Promise<void> => {
     if (command.gateway) {
       return;
     }
-    const note = await offRosterNote(env, agentId, command.configPath ? { configPath: command.configPath } : {});
+    const note = daemonAnswered
+      ? await daemonServes() === false ? offRosterLine(agentId) : undefined
+      : await offRosterNote(env, agentId, command.configPath ? { configPath: command.configPath } : {});
     if (note !== undefined) {
       writeLine(streams.stderr, note);
+    }
+  };
+
+  /** Whether the daemon serves an agent by this id, or undefined when it couldn't say. */
+  const daemonServes = async (): Promise<boolean | undefined> => {
+    try {
+      const response = await callRunningGateway(env, command, base as string, '/api/v1/agents', undefined, 'GET');
+      if (!response.ok) {
+        return undefined;
+      }
+      const body = await response.json() as { agents?: unknown };
+      return Array.isArray(body.agents)
+        ? body.agents.some((agent) => (agent as { id?: unknown } | null)?.id === agentId)
+        : undefined;
+    } catch {
+      return undefined;
     }
   };
 
@@ -293,6 +316,7 @@ export const runGrants = async (
     );
     return fromFiles();
   }
+  daemonAnswered = true;
   if (response.status === 404 && revocation) {
     // Whether the scope is a config entry is the daemon's config's answer;
     // ask it rather than reading a config this client may not share.

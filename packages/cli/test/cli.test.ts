@@ -13286,11 +13286,20 @@ test('stratus grants for an id no agent has says it is not on the roster when th
   assert.equal(await runCli({ argv: ['grants', 'cora'], streams: unconfigured.streams, env }), 0);
   assert.match(unconfigured.output.stderr, /No agent cora is on the roster/);
 
-  // The daemon this home publishes serves this roster, so its answer gets the line too.
+  // A daemon's answer is checked against the roster that daemon serves: one
+  // started with another --config serves cora, whom the files above miss.
   await publishGateway(home, 'http://127.0.0.1:4123');
-  const none = fakeGateway((call) => call.url.endsWith('/grants/revoke')
-    ? new Response(JSON.stringify({ error: { code: 'grant_not_found', message: 'avaa has no such grant.' } }), { status: 404 })
-    : new Response(JSON.stringify({ agentId: 'avaa', scopes: [], origins: [], tools: [], destinations: [], commands: [], configCommands: [] }), { status: 200 }));
+  const daemon = (roster: () => Response) => fakeGateway((call) => {
+    if (call.url.endsWith('/api/v1/agents')) {
+      return roster();
+    }
+    if (call.url.endsWith('/grants/revoke')) {
+      return new Response(JSON.stringify({ error: { code: 'grant_not_found', message: 'no such grant.' } }), { status: 404 });
+    }
+    const id = decodeURIComponent(call.url.split('/agents/')[1]?.split('/')[0] ?? '');
+    return new Response(JSON.stringify({ agentId: id, scopes: [], origins: [], tools: [], destinations: [], commands: [], configCommands: [] }), { status: 200 });
+  });
+  const none = daemon(() => new Response(JSON.stringify({ agents: [{ id: 'ava' }, { id: 'cora' }] }), { status: 200 }));
   const local = createStreams();
   assert.equal(await runCli({ argv: ['grants', 'avaa'], streams: local.streams, env: { ...env, fetch: none.fetchImpl } }), 0);
   assert.match(local.output.stdout, /from the daemon at http:\/\/127\.0\.0\.1:4123/);
@@ -13299,7 +13308,17 @@ test('stratus grants for an id no agent has says it is not on the roster when th
   const localRevoke = createStreams();
   assert.equal(await runCli({ argv: ['grants', 'revoke', 'avaa', '--tool', 'shell.run'], streams: localRevoke.streams, env: { ...env, fetch: none.fetchImpl } }), 1);
   assert.equal(localRevoke.output.stderr, `avaa has no such grant. \`stratus grants avaa\` lists what exists.\n${note}`);
-  // Another machine's daemon has a roster this CLI cannot see: no claim either way.
+  for (const argv of [['grants', 'cora'], ['grants', 'revoke', 'cora', '--tool', 'shell.run']]) {
+    const served = createStreams();
+    await runCli({ argv, streams: served.streams, env: { ...env, fetch: none.fetchImpl } });
+    assert.doesNotMatch(served.output.stderr, /on the roster/, argv.join(' '));
+  }
+  // A daemon that can't say who it serves: no claim either way.
+  const unsure = daemon(() => new Response(JSON.stringify({ error: { code: 'internal', message: 'boom.' } }), { status: 500 }));
+  const unknown = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'avaa'], streams: unknown.streams, env: { ...env, fetch: unsure.fetchImpl } }), 0);
+  assert.equal(unknown.output.stderr, '');
+  // --gateway: the hint's `stratus agents` would list this machine's roster, not that daemon's.
   for (const argv of [['grants', 'avaa'], ['grants', 'revoke', 'avaa', '--tool', 'shell.run']]) {
     const remote = createStreams();
     await runCli({ argv: [...argv, '--gateway', 'http://10.0.0.5:4123', '--token', 't'], streams: remote.streams, env: { ...env, fetch: none.fetchImpl } });

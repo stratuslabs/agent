@@ -133,5 +133,9 @@ export const offRosterNote = async (
     // Two souls claiming one id, or an agents directory that cannot be listed.
     return undefined;
   }
-  return `No agent ${agentId} is on the roster. If the id is mistyped, \`stratus agents\` lists who is.`;
+  return offRosterLine(agentId);
 };
+
+/** What `offRosterNote` says, for a caller that asked a daemon's roster instead. */
+export const offRosterLine = (agentId: string): string =>
+  `No agent ${agentId} is on the roster. If the id is mistyped, \`stratus agents\` lists who is.`;
