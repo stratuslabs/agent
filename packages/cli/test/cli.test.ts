@@ -2051,10 +2051,14 @@ test('runCli executes the anthropic provider path with env config', async () => 
 });
 
 test('runCli agent new renders a ready-to-run soul file', async () => {
+  // Nothing on this machine names a provider, so the soul keeps the Claude
+  // pin this command has always printed.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-soul-home-'));
   const { streams, output } = createStreams();
   const exitCode = await runCli({
     argv: ['agent', 'new', '--name', 'Vera', '--instructions', 'Be kind.', '--format', 'soul'],
     streams,
+    env: { cwd: home, homeDir: home, processEnv: {} },
   });
 
   assert.equal(exitCode, 0);
@@ -2063,6 +2067,91 @@ test('runCli agent new renders a ready-to-run soul file', async () => {
   assert.match(output.stdout, /provider: anthropic\n/);
   assert.match(output.stdout, /model: claude-opus-5-5\n/);
   assert.match(output.stdout, /Be kind\./);
+  assert.equal(output.stderr, '');
+});
+
+test('agent new --format soul pins the provider this machine runs on, so the soul runs here', async () => {
+  // A soul's pin outranks the config file's provider. Pinned to Claude on a
+  // home set up for openai, the printed soul failed every run with "Missing
+  // API key for provider=anthropic".
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-soul-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'openai' }));
+  const { streams, output } = createStreams();
+  assert.equal(await runCli({
+    argv: ['agent', 'new', '--name', 'Ada', '--format', 'soul'],
+    streams,
+    env: { cwd: home, homeDir: home, processEnv: {} },
+  }), 0);
+  assert.match(output.stdout, /provider: openai\n/);
+  assert.match(output.stdout, /model: gpt-4\.1-mini\n/);
+  assert.doesNotMatch(output.stdout, /anthropic|claude/);
+
+  const soulPath = path.join(home, 'ada.md');
+  await writeFile(soulPath, output.stdout);
+  const runtime = await resolveRuntimeConfig({
+    command: 'run',
+    prompt: 'hello',
+    format: 'text',
+    events: true,
+    soul: soulPath,
+  }, {
+    cwd: home,
+    homeDir: home,
+    processEnv: { OPENAI_API_KEY: 'env-key' },
+  });
+  assert.equal(runtime.provider, 'openai');
+  assert.equal(runtime.soul?.agent.name, 'Ada');
+});
+
+test('agent new --format soul follows the same pin rule as the guided path', async () => {
+  const soulFor = async (config: Record<string, unknown> | undefined, processEnv: NodeJS.ProcessEnv): Promise<string> => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-soul-home-'));
+    if (config !== undefined) {
+      await mkdir(path.join(home, '.stratus'), { recursive: true });
+      await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify(config));
+    }
+    const { streams, output } = createStreams();
+    assert.equal(await runCli({
+      argv: ['agent', 'new', '--name', 'Ada', '--format', 'soul'],
+      streams,
+      env: { cwd: home, homeDir: home, processEnv },
+    }), 0);
+    assert.equal(output.stderr, '');
+    return output.stdout;
+  };
+  const pinLines = (soul: string): string[] => soul.split('\n').filter((line) => /^(provider|model):/.test(line));
+
+  // The env outranks the config, and a config model written for another
+  // provider doesn't travel.
+  assert.deepEqual(
+    pinLines(await soulFor({ provider: 'openai', model: 'gpt-4.1-mini' }, { STRATUS_PROVIDER: 'codex' })),
+    ['provider: codex', 'model: gpt-5.5'],
+  );
+  assert.deepEqual(
+    pinLines(await soulFor({ provider: 'codex', model: 'gpt-5.4' }, {})),
+    ['provider: codex', 'model: gpt-5.4'],
+  );
+  // A plugin provider with no model, or demo: no pin, so a run uses what
+  // the config or env names instead of a Claude pin it can't run.
+  assert.deepEqual(pinLines(await soulFor({ provider: 'plugin:ollama' }, {})), []);
+  assert.deepEqual(pinLines(await soulFor(undefined, { STRATUS_PROVIDER: 'demo' })), []);
+});
+
+test('agent new --format soul with an unreadable config still prints a clean soul, the note on stderr', async () => {
+  // stdout is the soul file (`> blair.md`), so a note there would land in it.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-soul-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), '{ not json');
+  const { streams, output } = createStreams();
+  assert.equal(await runCli({
+    argv: ['agent', 'new', '--name', 'Ada', '--format', 'soul'],
+    streams,
+    env: { cwd: home, homeDir: home, processEnv: {} },
+  }), 0);
+  assert.match(output.stdout, /^---\nname: Ada\n/);
+  assert.match(output.stdout, /provider: anthropic\n/);
+  assert.match(output.stderr, /config/);
 });
 
 test("resolveRuntimeConfig ignores another provider's config file settings", async () => {
