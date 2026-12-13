@@ -31,11 +31,20 @@ import { REGISTERED_PROVIDER_NAME_PATTERN, parseProviderName, withoutTrailingSla
 import { CREDENTIAL_NAME_PATTERN } from './credentials.ts';
 
 /**
- * Node's fs errors read `ENOENT: no such file or directory, open '<path>'`:
- * the words between the code and the syscall are the part a person needs,
- * since whoever reports the error names the file already.
+ * Node's fs errors read `ENOENT: no such file or directory, open '<path>'`,
+ * built from the error's own code and syscall. The words between those two
+ * are the part a person needs, since whoever reports the error names the
+ * file already. Cut by position, not a pattern, so a long path costs
+ * nothing to take apart.
  */
-const FS_ERROR_TEXT = /^[A-Z][A-Z0-9_]*: (.+?), [a-z_]+(?: '.*')?$/s;
+const fsErrorWords = (error: NodeJS.ErrnoException, message: string): string | undefined => {
+  if (typeof error.code !== 'string' || typeof error.syscall !== 'string') {
+    return undefined;
+  }
+  const head = `${error.code}: `;
+  const end = message.indexOf(`, ${error.syscall}`, head.length);
+  return message.startsWith(head) && end > head.length ? message.slice(head.length, end) : undefined;
+};
 
 /**
  * Why a config file can't be used, naming it once. Validation errors say
@@ -43,13 +52,12 @@ const FS_ERROR_TEXT = /^[A-Z][A-Z0-9_]*: (.+?), [a-z_]+(?: '.*')?$/s;
  * errno code, so each is worded here rather than behind a second prefix.
  */
 const configFileProblem = (configPath: string, cause: unknown): string => {
-  const fsCode = (cause as NodeJS.ErrnoException | undefined)?.code;
   const message = cause instanceof Error ? cause.message : String(cause);
-  if (typeof fsCode === 'string' && typeof (cause as NodeJS.ErrnoException).syscall === 'string') {
-    const words = FS_ERROR_TEXT.exec(message)?.[1];
-    if (words !== undefined) {
-      return `Could not use config ${configPath}: ${words}`;
-    }
+  const words = typeof cause === 'object' && cause !== null
+    ? fsErrorWords(cause as NodeJS.ErrnoException, message)
+    : undefined;
+  if (words !== undefined) {
+    return `Could not use config ${configPath}: ${words}`;
   }
   return message.includes(configPath) ? message : `Could not use config ${configPath}: ${message}`;
 };
