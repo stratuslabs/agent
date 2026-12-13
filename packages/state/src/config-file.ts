@@ -31,6 +31,30 @@ import { REGISTERED_PROVIDER_NAME_PATTERN, parseProviderName, withoutTrailingSla
 import { CREDENTIAL_NAME_PATTERN } from './credentials.ts';
 
 /**
+ * Node's fs errors read `ENOENT: no such file or directory, open '<path>'`:
+ * the words between the code and the syscall are the part a person needs,
+ * since whoever reports the error names the file already.
+ */
+const FS_ERROR_TEXT = /^[A-Z][A-Z0-9_]*: (.+?), [a-z_]+(?: '.*')?$/s;
+
+/**
+ * Why a config file can't be used, naming it once. Validation errors say
+ * which config they are about, and fs errors repeat the path after the
+ * errno code, so each is worded here rather than behind a second prefix.
+ */
+const configFileProblem = (configPath: string, cause: unknown): string => {
+  const fsCode = (cause as NodeJS.ErrnoException | undefined)?.code;
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (typeof fsCode === 'string' && typeof (cause as NodeJS.ErrnoException).syscall === 'string') {
+    const words = FS_ERROR_TEXT.exec(message)?.[1];
+    if (words !== undefined) {
+      return `Could not use config ${configPath}: ${words}`;
+    }
+  }
+  return message.includes(configPath) ? message : `Could not use config ${configPath}: ${message}`;
+};
+
+/**
  * A config file that exists but cannot be read, parsed, or validated —
  * distinguishable from credential and provider errors so long-running
  * callers can degrade (resolve without the file) instead of failing every
@@ -42,7 +66,7 @@ export class ConfigFileError extends Error {
   readonly code: string | undefined;
 
   constructor(configPath: string, cause: unknown) {
-    super(`Could not use config ${configPath}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    super(configFileProblem(configPath, cause));
     this.name = 'ConfigFileError';
     this.configPath = configPath;
     this.cause = cause;
