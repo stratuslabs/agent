@@ -238,6 +238,24 @@ test('awkward queries against the FTS index are searches, never syntax errors', 
   assert.equal((await store.search('ava', 'this AND that')).entries.length, 0, 'AND is a word, not an operator');
 });
 
+test('a search of a record never written finds nothing and creates nothing', async () => {
+  // `stratus memory search <agent>` with a mistyped id, or an agent's first
+  // recall before it has remembered anything: a read, so it must not leave a
+  // directory and an index database behind.
+  const home = await tempDir();
+  const agentsDir = path.join(home, 'agents');
+  const sharded = createShardedFileMemoryStore((agentId) => path.join(agentsDir, agentId, 'memory.jsonl'), home);
+  for (const strategy of ['recency', 'hybrid'] as const) {
+    assert.deepEqual(await sharded.search('ghost', 'deploy vault', { strategy }), { entries: [], truncated: false, strategy });
+  }
+  await assert.rejects(async () => stat(agentsDir), (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+
+  // Once there is a record, search indexes and finds it as before.
+  await sharded.append('ghost', 'the deploy password hint lives in the vault');
+  assert.equal((await sharded.search('ghost', 'deploy vault')).entries.length, 1);
+  await stat(path.join(agentsDir, 'ghost', 'memory.jsonl.index'));
+});
+
 test('the file store refuses an over-cap fact and the record stays clean', async () => {
   const filePath = path.join(await tempDir(), 'memory.jsonl');
   const store = createFileMemoryStore(filePath);
