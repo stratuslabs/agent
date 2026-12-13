@@ -290,7 +290,18 @@ export const readGatewayInfo = async (env: CliEnvironment): Promise<GatewayInfo 
   }
 };
 
-/** Whether something is actually answering there, as opposed to a stale file. */
+/**
+ * How long a daemon on this machine gets to answer /health before it counts
+ * as not answering. A busy daemon on loopback answers well inside it.
+ */
+const GATEWAY_PROBE_TIMEOUT_MS = 3_000;
+
+/**
+ * Whether something is actually answering there, as opposed to a stale file.
+ * An address that takes the connection and never answers (a stuck daemon,
+ * or a port something else now holds) is not answering, once
+ * GATEWAY_PROBE_TIMEOUT_MS has passed.
+ */
 export const gatewayAnswering = async (
   env: CliEnvironment,
   base: string,
@@ -300,6 +311,7 @@ export const gatewayAnswering = async (
     const token = await gatewayToken(env, undefined);
     const response = await fetchImpl(`${base}/api/v1/health`, {
       headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(GATEWAY_PROBE_TIMEOUT_MS),
     });
     return response.ok;
   } catch {

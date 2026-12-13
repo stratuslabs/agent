@@ -65,11 +65,12 @@ stratus dashboard
 ```
 
 It finds a running daemon through `~/.stratus/gateway.json`, or starts one
-in the foreground when there is none (and says which it did). Then it mints
-a **single-use, short-lived sign-in link** and opens your browser at it —
-the one thing a browser cannot do for itself, since page JavaScript cannot
-read `~/.stratus/gateway-token` and a WebSocket upgrade cannot carry a
-header.
+in the foreground when there is none (and says which it did). An address in
+that file that doesn't answer within 3 seconds counts as none, and the
+command names it. Then it mints a **single-use, short-lived sign-in link**
+and opens your browser at it — the one thing a browser cannot do for
+itself, since page JavaScript cannot read `~/.stratus/gateway-token` and a
+WebSocket upgrade cannot carry a header.
 
 The link works once. Run the command again for another.
 

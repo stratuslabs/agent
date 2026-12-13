@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { withoutTrailingSlashes } from '@stratusagent/state';
+import { gatewayInfoPath, withoutTrailingSlashes } from '@stratusagent/state';
 import { gatewayToken, readGatewayInfo, gatewayAnswering, HomeHeldError } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
@@ -101,6 +101,12 @@ export const openExternalUrl = async (url: string): Promise<void> => {
 };
 
 /**
+ * How long the daemon gets to answer the page check and the session request,
+ * so one that answered health and then stuck cannot hold the command.
+ */
+const DAEMON_ANSWER_TIMEOUT_MS = 10_000;
+
+/**
  * Whether the daemon at `base` serves the page, asked for it the way a
  * signed-in browser would. A daemon running the control API alone (the
  * headless configuration) answers health and mints sessions all the same,
@@ -110,7 +116,10 @@ export const openExternalUrl = async (url: string): Promise<void> => {
 const servesDashboard = async (env: CliEnvironment, base: string, fetchImpl: typeof fetch): Promise<boolean> => {
   try {
     const token = await gatewayToken(env, undefined);
-    const response = await fetchImpl(`${base}/`, { headers: { authorization: `Bearer ${token}` } });
+    const response = await fetchImpl(`${base}/`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(DAEMON_ANSWER_TIMEOUT_MS),
+    });
     if (response.status !== 404) {
       return true;
     }
@@ -134,14 +143,27 @@ const mintDashboardUrl = async (
   fetchImpl: typeof fetch,
 ): Promise<string> => {
   const token = await gatewayToken(env, undefined);
-  const response = await fetchImpl(`${base}/api/v1/auth/ott`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}` },
-  });
-  if (!response.ok) {
-    throw new Error(`The gateway at ${base} refused to open a dashboard session (HTTP ${response.status}).`);
+  let payload: { url?: string; path?: string };
+  try {
+    // A link minted after this gives up is never shown, and runs out on its own.
+    const response = await fetchImpl(`${base}/api/v1/auth/ott`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(DAEMON_ANSWER_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      throw new Error(`The gateway at ${base} refused to open a dashboard session (HTTP ${response.status}).`);
+    }
+    payload = await response.json() as { url?: string; path?: string };
+  } catch (error) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new Error(
+        `The gateway at ${base} did not answer within ${DAEMON_ANSWER_TIMEOUT_MS / 1000}s when asked for a dashboard session. `
+        + 'If stratusd is running there, it may be stuck or busy: `stratus logs` shows what it is doing.',
+      );
+    }
+    throw error;
   }
-  const payload = await response.json() as { url?: string; path?: string };
   // The relative form joined to the base we already reached, in preference to
   // the absolute one: this command knows exactly which address answered, and
   // the daemon can only infer it from headers.
@@ -176,6 +198,10 @@ export const runDashboard = async (
 
   const existing = await readGatewayInfo(env);
   let base = existing && await gatewayAnswering(env, existing.url, fetchImpl) ? existing.url : undefined;
+  // The published address when it did not answer: a stuck daemon, or a file
+  // left over from one that did not stop cleanly. Named below, so neither
+  // reads as no daemon having published anything.
+  let silent = existing && !base ? existing.url : undefined;
 
   // A daemon already answering brought its own packages, so what this shell
   // resolves says nothing about it, except for the page it is missing: then
@@ -229,7 +255,12 @@ export const runDashboard = async (
       installedApi = missing.includes(CONTROL_API_PACKAGE);
     }
 
-    writeLine(streams.stdout, 'No daemon is running — starting one. It stops when you do.');
+    writeLine(
+      streams.stdout,
+      silent !== undefined
+        ? `No daemon answered at ${silent} — starting one. It stops when you do.`
+        : 'No daemon is running — starting one. It stops when you do.',
+    );
     writeLine(streams.stdout, 'Run `stratus service install` to keep one running instead.');
 
     // One attempt at a daemon of our own. `runServe` can reject before it
@@ -293,6 +324,7 @@ export const runDashboard = async (
         base = info.url;
         break;
       }
+      silent = info?.url;
       if (daemonSettled) {
         if (!(daemonFailure instanceof HomeHeldError) || installedApi) {
           break;
@@ -313,6 +345,9 @@ export const runDashboard = async (
             + 'installed, so it has no control API. Restart it to load them: `stratus service stop` and then '
             + '`stratus service start` if it is the installed service, otherwise Ctrl+C where it runs and start it again. '
             + 'Then run `stratus dashboard`.'
+          : daemonFailure instanceof HomeHeldError && silent !== undefined
+          ? `Error: another daemon holds this home, and the address in ${gatewayInfoPath(env)} (${silent}) did not answer. `
+            + 'It may still be starting, or it may be stuck: try again in a moment, or check `stratus logs`.'
           : daemonFailure instanceof HomeHeldError
           ? 'Error: another daemon holds this home but never published its address. It may still be starting or '
             + 'draining — try again in a moment, or check `stratus service status`.'
