@@ -232,7 +232,11 @@ export type DoctorDaemon =
   | { state: 'without-api'; packageMissing: boolean }
   /** `stratus update` holds the home to migrate it; the daemon is stopped until it finishes. */
   | { state: 'updating' }
-  | { state: 'unreachable'; url: string }
+  /**
+   * Published an address doctor got no answer from. `tokenUnreadable` when
+   * doctor could not read the home's token file, so it never asked.
+   */
+  | { state: 'unreachable'; url: string; tokenUnreadable?: true }
   | {
     state: 'running';
     url: string;
@@ -393,11 +397,33 @@ const inspectDaemon = async (env: CliEnvironment, problems: string[], agentsOnDi
   }
   url = withoutTrailingSlashes(url);
 
+  // The token this machine's daemon wrote, never STRATUS_GATEWAY_TOKEN:
+  // that names a remote gateway, and the address here is the local one.
+  // Read apart from the call, since without it the daemon was never asked:
+  // "did not answer" would send someone after a dead daemon.
+  const tokenPath = gatewayTokenPath(env);
+  let token: string;
+  try {
+    token = (await readFile(tokenPath, 'utf8')).trim();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const notAsked = 'so doctor could not ask it anything.';
+    problems.push(code === 'ENOENT'
+      // A daemon reads its token once, at start, and writes one then if
+      // there is none: only starting it again makes a new one.
+      ? `A daemon published ${url} in ${infoPath}, but ${tokenPath} is missing, ${notAsked} `
+        + 'A daemon writes its token when it starts, so start it again: '
+        + '`stratus service stop` then `stratus service start`, or Ctrl+C where it runs and `stratus serve`. '
+        + '`stratus restart` needs the token too.'
+      // A start would not mend this one: the daemon fails reading it too.
+      : `A daemon published ${url} in ${infoPath}, but ${tokenPath} cannot be read `
+        + `(${code ?? (error instanceof Error ? error.message : String(error))}), ${notAsked} `
+        + 'Check its owner and permissions: it should be a file the user the daemon runs as can read.');
+    return { state: 'unreachable', url, tokenUnreadable: true };
+  }
+
   let health: DaemonHealth;
   try {
-    // The token this machine's daemon wrote, never STRATUS_GATEWAY_TOKEN:
-    // that names a remote gateway, and the address here is the local one.
-    const token = (await readFile(gatewayTokenPath(env), 'utf8')).trim();
     const response = await callRunningGateway(env, { token }, url, '/api/v1/health', undefined, 'GET', DAEMON_TIMEOUT_MS);
     if (!response.ok) {
       throw new Error(await gatewayErrorMessage(response));
@@ -1306,7 +1332,10 @@ export const runDoctor = async (
   } else if (daemon.state === 'updating') {
     writeLine(streams.stdout, `  ${'daemon'.padEnd(10)}stopped while \`stratus update\` migrates this home`);
   } else if (daemon.state === 'unreachable') {
-    writeLine(streams.stdout, `  ${'daemon'.padEnd(10)}did not answer at ${daemon.url}`);
+    writeLine(
+      streams.stdout,
+      `  ${'daemon'.padEnd(10)}${daemon.tokenUnreadable ? `published at ${daemon.url}, not asked: doctor cannot read its token` : `did not answer at ${daemon.url}`}`,
+    );
   } else {
     const facts = [
       ...(daemon.version !== undefined ? [daemon.version] : []),
