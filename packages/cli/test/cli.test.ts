@@ -19471,6 +19471,76 @@ test('stratus health reports a serving daemon in one line, or as JSON', async ()
   });
 });
 
+/**
+ * `fetch`, but naming the daemon as `name` in the Host header, the way a
+ * tunnel or a proxy passes on the public name it was reached by. fetch
+ * itself will not send a Host of the caller's choosing.
+ */
+const fetchVia = (name: string): typeof fetch => (async (input: string | URL | Request, init?: RequestInit) => {
+  const target = new URL(String(input));
+  return await new Promise<Response>((resolve, reject) => {
+    const request = httpRequest({
+      host: target.hostname,
+      port: target.port,
+      path: `${target.pathname}${target.search}`,
+      method: init?.method ?? 'GET',
+      headers: { ...Object.fromEntries(new Headers(init?.headers)), host: `${name}:${target.port}` },
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on('data', (chunk: Buffer) => chunks.push(chunk));
+      response.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: response.statusCode ?? 0 })));
+      response.on('error', reject);
+    });
+    request.on('error', reject);
+    request.end(typeof init?.body === 'string' ? init.body : undefined);
+  });
+}) as typeof fetch;
+
+test('a daemon that refuses the name it was reached by says so, not that the token was rejected', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-host-refused-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+
+  await withServedApi(home, async ({ url }) => {
+    // A daemon on loopback answers only to loopback names and
+    // api.publicUrl's host. Through a tunnel without api.publicUrl, it
+    // refuses with a sentence naming the setting; the token is fine.
+    const env = { homeDir: home, cwd: home, processEnv: {}, fetch: fetchVia('mac-mini.example.ts.net') };
+    for (const argv of [['health', '--gateway', url], ['sessions', '--gateway', url]]) {
+      const refused = createStreams();
+      assert.equal(await runCli({ argv, streams: refused.streams, env }), 1, argv.join(' '));
+      assert.match(
+        refused.output.stderr,
+        /^Error: The gateway at http:\/\/127\.0\.0\.1:\d+ refused this request: This control API answers only to .*not to mac-mini\.example\.ts\.net\. .*api\.publicUrl/,
+        argv.join(' '),
+      );
+      assert.doesNotMatch(refused.output.stderr, /rejected this token|--token/, argv.join(' '));
+    }
+
+    // The same name with the right Host is answered, so the shim is not
+    // what refused it.
+    const allowed = createStreams();
+    assert.equal(await runCli({ argv: ['health', '--gateway', url], streams: allowed.streams, env: { ...env, fetch: fetchVia('localhost') } }), 0, allowed.output.stderr);
+
+    // A wrong token is still a wrong token.
+    const wrong = createStreams();
+    assert.equal(await runCli({ argv: ['health', '--gateway', url, '--token', 'wrong'], streams: wrong.streams, env: { ...env, fetch: fetchVia('localhost') } }), 1);
+    assert.match(wrong.output.stderr, /rejected this token\. Check --token/);
+  });
+
+  // A 403 that does not carry the control API's own sentence came from
+  // something in front of it: no reason to change what that says.
+  const bare = createStreams();
+  const bareEnv = {
+    homeDir: home,
+    cwd: home,
+    processEnv: {},
+    fetch: (async () => new Response('Forbidden', { status: 403 })) as typeof fetch,
+  };
+  assert.equal(await runCli({ argv: ['health', '--gateway', 'http://127.0.0.1:9', '--token', 't'], streams: bare.streams, env: bareEnv }), 1);
+  assert.match(bare.output.stderr, /rejected this token\. Check --token/);
+});
+
 test('stratus health fails in one sentence when no daemon is serving, and migrates nothing', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-health-down-'));
   // A credentials file looser than 0600 is what migration 0001 tightens, so
