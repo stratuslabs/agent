@@ -577,7 +577,7 @@ test('runCli agents resolves model-only soul pins and survives a bad config dir'
   const bad = createStreams();
   const badExit = await runCli({ argv: ['agents'], streams: bad.streams, env: { cwd, homeDir: badHome, processEnv: {} } });
   assert.equal(badExit, 0);
-  assert.match(bad.output.stderr, /Warning: ignoring unreadable config/);
+  assert.match(bad.output.stderr, /Warning: ignoring .*config\.json, which can't be used \(illegal operation on a directory\)\./);
   assert.match(bad.output.stdout, /\n {2}Nova\n/);
 });
 
@@ -7752,9 +7752,56 @@ test('doctor treats a malformed config as fatal instead of showing defaults', as
   assert.equal(exitCode, 1);
   // resolveRuntimeConfig propagates the parse failure, so no run reaches
   // provider or credential resolution at all.
-  assert.match(output.stdout, /could not be parsed/);
+  assert.match(output.stdout, /config\.json can't be used \(.*JSON.*\)\. /);
   assert.match(output.stdout, /Every run fails until it is fixed or removed/);
   assert.doesNotMatch(output.stdout, /running as if it were empty/);
+});
+
+test('a config with a bad setting is called unusable, not unreadable or unparsable, and is named once', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-bad-setting-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  const globalPath = path.join(home, '.stratus', 'config.json');
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+
+  // Valid JSON with a value Stratus refuses, and a file that doesn't parse:
+  // both are files a run can't use, and only the second is a parse error.
+  for (const [label, contents, reason] of [
+    ['a bad setting', JSON.stringify({ maxTurns: 0 }), 'Invalid maxTurns: 0. Use a whole number of provider turns, 1 or more.'],
+    ['bad JSON', '{ nope', undefined],
+  ] as const) {
+    await writeFile(globalPath, contents);
+
+    const agents = createStreams();
+    await runCli({ argv: ['agents'], streams: agents.streams, env });
+    const agentsWarnings = agents.output.stderr.split('\n').filter((line) => line.includes(globalPath));
+    assert.equal(agentsWarnings.length, 1, `${label}: ${agents.output.stderr}`);
+    const [warning = ''] = agentsWarnings;
+    assert.ok(warning.startsWith(`Warning: ignoring ${globalPath}, which can't be used (`), `${label}: ${warning}`);
+    assert.equal(warning.split(globalPath).length - 1, 1, `${label}: ${warning}`);
+    assert.match(warning, /\)\.$/, label);
+    assert.doesNotMatch(warning, /unreadable/, label);
+    if (reason) {
+      assert.equal(warning, `Warning: ignoring ${globalPath}, which can't be used (${reason}).`, label);
+    }
+
+    const doctor = createStreams();
+    assert.equal(await runCli({ argv: ['doctor'], streams: doctor.streams, env }), 1, label);
+    assert.doesNotMatch(doctor.output.stdout, /could not be parsed/, label);
+    const finding = doctor.output.stdout.split('\n').find((line) => line.includes(`${globalPath} can't be used (`)) ?? '';
+    assert.match(finding, /\)\. Every run fails until it is fixed or removed\.$/, `${label}: ${doctor.output.stdout}`);
+    assert.equal(finding.split(globalPath).length - 1, 1, `${label}: ${finding}`);
+    if (reason) {
+      assert.ok(finding.includes(`can't be used (${reason}). Every run fails`), `${label}: ${finding}`);
+    }
+    // Doctor's own warning is the line every other command prints.
+    assert.deepEqual(doctor.output.stderr.split('\n').filter((line) => line.includes(globalPath)), [warning], label);
+
+    const json = createStreams();
+    await runCli({ argv: ['doctor', '--format', 'json'], streams: json.streams, env });
+    const report = JSON.parse(json.output.stdout) as { problems: string[] };
+    assert.equal(report.problems.filter((problem) => problem.startsWith(`${globalPath} can't be used (`)).length, 1, `${label}: ${report.problems.join(' | ')}`);
+  }
 });
 
 test('doctor diagnoses a bound key pointed at a different endpoint', async () => {
@@ -8285,8 +8332,8 @@ test('doctor names a project config it skips, and shows the config runs here use
     assert.match(output.stdout, new RegExp(`${escaped(projectPath)} can't be used \\(.*\\), so runs started in this directory skip it and use ${escaped(globalPath)}`), label);
     assert.match(output.stdout, reason, label);
     assert.match(output.stdout, /provider\s+demo/, label);
-    assert.doesNotMatch(output.stdout, /Every run fails|could not be parsed|outranks/, label);
-    assert.doesNotMatch(output.stderr, /ignoring unreadable config/, label);
+    assert.doesNotMatch(output.stdout, /Every run fails|outranks/, label);
+    assert.doesNotMatch(output.stderr, /which can't be used/, label);
 
     const json = createStreams();
     await runCli({ argv: ['doctor', '--format', 'json'], streams: json.streams, env: { cwd: project, homeDir: home, processEnv: {} } });
@@ -8301,10 +8348,10 @@ test('doctor names a project config it skips, and shows the config runs here use
   await writeFile(projectPath, '{ broken');
   const named = createStreams();
   await runCli({ argv: ['doctor', '--config', projectPath], streams: named.streams, env: { cwd: project, homeDir: home, processEnv: {} } });
-  assert.match(named.output.stdout, /could not be parsed .*Every run fails/);
+  assert.match(named.output.stdout, new RegExp(`${escaped(projectPath)} can't be used \\(.*\\)\\. Every run fails`));
   assert.doesNotMatch(named.output.stdout, /skipped/);
   // The finding names the file once, then says why.
-  const parsed = named.output.stdout.split('\n').find((line) => line.includes('could not be parsed')) ?? '';
+  const parsed = named.output.stdout.split('\n').find((line) => line.includes(`${projectPath} can't be used (`)) ?? '';
   assert.equal(parsed.split(projectPath).length - 1, 1, parsed);
 });
 
@@ -8495,14 +8542,14 @@ test('doctor shows a named config that does not exist as the one runs use, and s
     assert.match(output.stdout, new RegExp(`config {4}${escaped(missing)}\n`), label);
     assert.doesNotMatch(output.stdout, /built-in defaults apply/, label);
     assert.match(output.stdout, new RegExp(`${escaped(missing)} does not exist, but ${label} names it`), label);
-    assert.doesNotMatch(output.stdout, /No run can start|could not be parsed/, label);
+    assert.doesNotMatch(output.stdout, /No run can start|can't be used/, label);
     assert.doesNotMatch(output.stdout, /provider\s+demo/, label);
 
     const json = createStreams();
     await runCli({ argv: [...argv, '--format', 'json'], streams: json.streams, env: { cwd, homeDir: home, processEnv: { ...processEnv } } });
     const report = JSON.parse(json.output.stdout) as { configInUse?: string; problems: string[] };
     assert.equal(report.configInUse, missing, label);
-    assert.equal(report.problems.filter((problem) => /does not exist|No run can start|could not be parsed/.test(problem)).length, 1, `${label}: ${report.problems.join(' | ')}`);
+    assert.equal(report.problems.filter((problem) => /does not exist|No run can start|can't be used/.test(problem)).length, 1, `${label}: ${report.problems.join(' | ')}`);
   }
 });
 
@@ -15963,7 +16010,7 @@ test('CLI warnings end in one full stop, whether or not the message brought its 
     const skipped = warnings.find((line) => line.includes('bad.md'));
     assert.ok(skipped, `${argv.join(' ')}: ${run.output.stderr}`);
     assert.match(skipped, /not just labels\.$/, argv.join(' '));
-    const ignored = warnings.find((line) => line.includes('ignoring unreadable config'));
+    const ignored = warnings.find((line) => line.includes("which can't be used"));
     assert.ok(ignored, `${argv.join(' ')}: ${run.output.stderr}`);
     assert.match(ignored, /[^.]\.$/, argv.join(' '));
     for (const line of warnings) {

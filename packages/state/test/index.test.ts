@@ -971,6 +971,51 @@ test('a skipped project config says why without naming the file again', async ()
   }
 });
 
+test('a config read only as a hint is passed over with its path named once and what is wrong with it', async () => {
+  const { discoverActiveConfig } = await import('../src/index.ts');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-hint-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-hint-proj-'));
+  const env = { homeDir: home, cwd: project, processEnv: {} };
+  const globalPath = globalConfigPath(env);
+  const projectPath = path.join(project, 'stratus.config.json');
+  await mkdir(path.dirname(globalPath), { recursive: true });
+
+  // Each way the file can't be used, from each of the three places the
+  // warning comes from: the file in use doesn't load, discovery stops on
+  // the global file, and discovery skips the project file. A file that
+  // parses but holds a bad value is not unreadable, so no warning says so.
+  const cases: Array<[string, () => Promise<void>, string, string | RegExp]> = [
+    ['a bad value in the global config', () => writeFile(globalPath, JSON.stringify({ maxTurns: 0 })), globalPath,
+      'Invalid maxTurns: 0. Use a whole number of provider turns, 1 or more.'],
+    ['bad JSON in the global config', () => writeFile(globalPath, '{ nope'), globalPath, /JSON/],
+    ['a global config that is a directory', () => mkdir(globalPath), globalPath, 'illegal operation on a directory'],
+    ['bad JSON in the project config', async () => {
+      await writeFile(globalPath, JSON.stringify({ provider: 'demo' }));
+      await writeFile(projectPath, '{ nope');
+    }, projectPath, /JSON/],
+  ];
+  for (const [label, make, named, reason] of cases) {
+    await rm(globalPath, { recursive: true, force: true });
+    await rm(projectPath, { recursive: true, force: true });
+    await make();
+    const warnings: string[] = [];
+    await discoverActiveConfig(env, (message) => warnings.push(message));
+    assert.equal(warnings.length, 1, `${label}: ${warnings.join(' | ')}`);
+    const [warning = ''] = warnings;
+    const prefix = `ignoring ${named}, which can't be used (`;
+    assert.ok(warning.startsWith(prefix), `${label}: ${warning}`);
+    assert.ok(warning.endsWith(')'), `${label}: ${warning}`);
+    const why = warning.slice(prefix.length, -1);
+    if (typeof reason === 'string') {
+      assert.equal(why, reason, label);
+    } else {
+      assert.match(why, reason, label);
+    }
+    assert.equal(warning.split(named).length - 1, 1, `${label}: ${warning}`);
+    assert.doesNotMatch(warning, /unreadable|Could not use config/, label);
+  }
+});
+
 test('the fallback switch persists before the fallback attempt begins', async () => {
   const { createFallbackWrappedProvider, FALLBACK_ACTIVE_METADATA_KEY } = await import('../src/index.ts');
   const session = {
