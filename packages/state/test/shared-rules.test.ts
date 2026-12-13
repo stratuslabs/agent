@@ -86,6 +86,34 @@ test('claimSoulFile creates the agents directory it writes into', async () => {
   assert.match(await readFile(claimed.soulPath, 'utf8'), /Ava/);
 });
 
+test('claimSoulFile blames a config it can\'t use for the unchecked id, not the configured soul', async () => {
+  // The configured default soul is found through the config, so when the
+  // config itself can't be used no soul was read or failed: the note names
+  // the file at fault. Its reason is left to the caller's own config line.
+  for (const make of [
+    (configPath: string) => writeFile(configPath, JSON.stringify({ maxTurns: 0 })),
+    (configPath: string) => writeFile(configPath, '{ not json'),
+    (configPath: string) => mkdir(configPath),
+  ]) {
+    const home = await newHome();
+    const env = { homeDir: home, cwd: home, processEnv: {} };
+    const configPath = globalConfigPath(env);
+    await mkdir(path.dirname(configPath), { recursive: true });
+    await make(configPath);
+    const notes: string[] = [];
+    await claimSoulFile(env, { name: 'Ava', instructions: 'You are Ava.' }, (agent) => formatSoul({ agent }), (note) => notes.push(note));
+    assert.deepEqual(notes, [`Note: ${configPath} can't be used, so this id was not checked against the default soul it names.`]);
+  }
+
+  // A config that reads but names a soul that is gone keeps its own note.
+  const home = await newHome();
+  const env = { homeDir: home, cwd: home, processEnv: {} };
+  await saveConfigFile(globalConfigPath(env), { soul: path.join(home, 'missing.md') });
+  const notes: string[] = [];
+  await claimSoulFile(env, { name: 'Ava', instructions: 'You are Ava.' }, (agent) => formatSoul({ agent }), (note) => notes.push(note));
+  assert.deepEqual(notes, ['Note: could not read the configured default soul, so this id was not checked against the ids it declares.']);
+});
+
 test('a soul claimSoulFile writes lists tools: ["*"], so a new agent starts with every tool in a line it can narrow', async () => {
   // Setup, `stratus agent new` and POST /agents all create souls here. An
   // omitted tools: list is safe tools only now, so a new agent says what

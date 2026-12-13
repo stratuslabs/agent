@@ -2352,12 +2352,16 @@ test('a config that is simply not there leaves the id check with nothing to repo
   await mkdir(path.dirname(configPath), { recursive: true });
   await writeFile(configPath, '{ not json');
   const broken = await declaredAgentIds({ homeDir: home, cwd: home, processEnv: {} }, configPath);
-  assert.deepEqual(broken.unread, ['the configured default soul']);
+  // Reported as the config's fault: the soul it names was never reached.
+  assert.deepEqual(broken.unread, []);
+  assert.equal(broken.unusableConfig?.configPath, configPath);
+  assert.ok(broken.holds('ava'), 'the roster is still checked');
 
   // So is a config that reads but names a soul that is gone.
   await writeFile(configPath, JSON.stringify({ soul: path.join(home, 'missing.md') }));
   const dangling = await declaredAgentIds({ homeDir: home, cwd: home, processEnv: {} }, configPath);
   assert.deepEqual(dangling.unread, ['the configured default soul']);
+  assert.equal(dangling.unusableConfig, undefined);
 });
 
 test('the slack block sets each agent\'s reply mode, per agent over the default, and final when unset', () => {

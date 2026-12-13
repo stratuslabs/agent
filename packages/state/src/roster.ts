@@ -51,6 +51,9 @@ import { EVERY_TOOL, resolveConfiguredSoul, loadRosterSouls, loadSoulFile, soulS
  * would let a caller write the very duplicate that refuses the roster it
  * could have read. `unread` names what could not be answered, so the
  * caller can say which check did not run instead of implying none did.
+ * A config that can't be used comes back as `unusableConfig` instead: the
+ * soul is found through it, so no soul was read or failed, and a note
+ * blaming the soul would send someone to fix the wrong file.
  */
 /**
  * A config that is not there at all, which is not a config that could not
@@ -81,7 +84,7 @@ const isAbsentConfig = (reason: unknown): boolean =>
 export const declaredAgentIds = async (
   env: StateEnvironment,
   configPath?: string,
-): Promise<{ holds: (agentId: string) => boolean; unread: string[] }> => {
+): Promise<{ holds: (agentId: string) => boolean; unread: string[]; unusableConfig?: ConfigFileError }> => {
   const [roster, configured] = await Promise.allSettled([
     loadRosterSouls(env, () => {}),
     // The soul a run started here would resolve, by the same precedence the
@@ -96,6 +99,7 @@ export const declaredAgentIds = async (
 
   const ids = new Set<string>();
   const unread: string[] = [];
+  let unusableConfig: ConfigFileError | undefined;
   if (roster.status === 'fulfilled') {
     for (const entry of roster.value) {
       ids.add(foldedAgentId(entry.soul.agent.id));
@@ -107,10 +111,18 @@ export const declaredAgentIds = async (
     if (configured.value) {
       ids.add(foldedAgentId(configured.value.soul.agent.id));
     }
-  } else if (!isAbsentConfig(configured.reason)) {
+  } else if (configured.reason instanceof ConfigFileError) {
+    if (!isAbsentConfig(configured.reason)) {
+      unusableConfig = configured.reason;
+    }
+  } else {
     unread.push('the configured default soul');
   }
-  return { holds: (agentId) => ids.has(foldedAgentId(agentId)), unread };
+  return {
+    holds: (agentId) => ids.has(foldedAgentId(agentId)),
+    unread,
+    ...(unusableConfig ? { unusableConfig } : {}),
+  };
 };
 
 /**
@@ -142,9 +154,14 @@ export const claimSoulFile = async (
   note: (message: string) => void,
   configPath?: string,
 ): Promise<{ agent: AgentDefinition; soulPath: string }> => {
-  const { holds: taken, unread } = await declaredAgentIds(env, configPath);
+  const { holds: taken, unread, unusableConfig } = await declaredAgentIds(env, configPath);
   if (unread.length > 0) {
     note(`Note: could not read ${unread.join(' or ')}, so this id was not checked against the ids it declares.`);
+  }
+  if (unusableConfig) {
+    // No reason here: `agent new` has just printed it on its own config
+    // line, and a reader of the API's notes can ask `stratus doctor`.
+    note(`Note: ${unusableConfig.configPath} can't be used, so this id was not checked against the default soul it names.`);
   }
   // Never through a linked `agents/` — the rule `assertDerivedStatePath`
   // owns. Every agent's state lives under it, so the stores refuse the

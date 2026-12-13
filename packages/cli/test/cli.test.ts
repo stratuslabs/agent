@@ -16672,6 +16672,31 @@ test('template add refuses a symlinked agents/ rather than installing souls thro
   assert.deepEqual(await readdir(outside), []);
 });
 
+test('template add blames a config it can\'t use for unchecked ids, not the configured soul', async () => {
+  // An agents-only template never reads the config itself, so this warning
+  // is the only line naming the fault: it carries the reason.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const configPath = path.join(home, '.stratus', 'config.json');
+  await mkdir(path.dirname(configPath), { recursive: true });
+  await writeFile(configPath, JSON.stringify({ maxTurns: 0 }));
+  const source = await writeTemplateDir({ 'template.json': EXAMPLE_MANIFEST, 'agents/scribe.md': EXAMPLE_SOUL });
+
+  const { streams, output } = createStreams();
+  const code = await runCli({
+    argv: ['template', 'add', source, '--yes'],
+    streams,
+    env: { homeDir: home, cwd: home, processEnv: {} },
+  });
+
+  assert.equal(code, 0, output.stderr);
+  assert.equal(
+    output.stderr.trim(),
+    `Warning: ${configPath} can't be used (Invalid maxTurns: 0. Use a whole number of provider turns, 1 or more.), so ids were not checked against the default soul it names.`,
+  );
+  assert.equal(await readFile(path.join(home, '.stratus', 'agents', 'scribe.md'), 'utf8'), EXAMPLE_SOUL);
+  assert.equal(await readFile(configPath, 'utf8'), JSON.stringify({ maxTurns: 0 }));
+});
+
 test('template add installs the souls, skills, and plugin config a template carries', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const source = await writeTemplateDir({
