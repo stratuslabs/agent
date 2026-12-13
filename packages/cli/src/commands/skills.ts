@@ -18,6 +18,7 @@ import {
   runningGatewayBase,
   callRunningGateway,
   gatewayErrorMessage,
+  gatewayFailureReason,
   noRunningDaemonMessage,
   readGatewayInfo,
 } from '../daemon.ts';
@@ -246,7 +247,7 @@ const reloadRunningDaemonSkills = async (streams: CliStreams, env: CliEnvironmen
     writeLine(
       streams.stderr,
       `Warning: ${gatewayInfoPath(env)} names a daemon at ${base}, but its skills were not reloaded: `
-      + `${error instanceof Error ? error.message : String(error)} If it is running, reload it with: stratus skill reload`,
+      + `${gatewayFailureReason(error)} If it is running, reload it with: stratus skill reload`,
     );
   }
 };

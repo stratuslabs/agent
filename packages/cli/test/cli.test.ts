@@ -15104,6 +15104,54 @@ test('stratus channel set and remove reload a running daemon, and say whether th
   assert.match(fifth.output.stderr, /Warning: .*gateway\.json names a daemon at http:\/\/127\.0\.0\.1:4123, but it did not reload: Two souls use the id ava\. If it is running, apply this with: stratus restart/);
 });
 
+test('the skill and channel reload warnings say why a daemon did not answer once, and end that reason with a full stop', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-reload-reason-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'ava.md'), '---\nname: Ava\nid: ava\nprovider: demo\n---\n\nYou are Ava.\n');
+  const source = await mkdtemp(path.join(os.tmpdir(), 'stratus-reload-reason-src-'));
+  await mkdir(path.join(source, 'hn-search'), { recursive: true });
+  await writeFile(path.join(source, 'hn-search', 'SKILL.md'), '---\nname: hn-search\ndescription: Use when searching Hacker News.\n---\n\n# HN search\n');
+  await publishGateway(home, 'http://127.0.0.1:4123/');
+  const env = { homeDir: home, cwd: home, processEnv: {} };
+
+  // gateway.json is written only once a control API binds, so a warning
+  // that already names it and the address has only the cause to add: not
+  // the address again, a question about the control-api package, or the
+  // flags and logs advice meant for commands that print the call's error
+  // on their own.
+  const cases: Array<[string, () => Response | Promise<Response>, RegExp]> = [
+    ['nothing listening', () => Promise.reject(new TypeError('fetch failed')), /: fetch failed\. If it is running, /],
+    ['the token refused', () => new Response('', { status: 401 }), /: it refused the token\. If it is running, /],
+    ['a bare status', () => new Response('upstream broke', { status: 500 }), /: HTTP 500\. If it is running, /],
+  ];
+  for (const [label, answer, reason] of cases) {
+    const skill = createStreams();
+    assert.equal(await runCli({
+      argv: ['skill', 'add', source, '--skill', 'hn-search', '--force'],
+      streams: skill.streams,
+      env: { ...env, fetch: fakeGateway(answer).fetchImpl },
+    }), 0, label);
+    const channel = createStreams();
+    assert.equal(await runCli({
+      argv: ['channel', 'set', 'slack', '--agent', 'ava'],
+      streams: channel.streams,
+      env: { ...env, stdin: 'xapp-1\nxoxb-1\n', fetch: fakeGateway(answer).fetchImpl },
+    }), 0, label);
+    for (const [command, warning, advice] of [
+      ['skill add', skill.output.stderr, 'reload it with: stratus skill reload'],
+      ['channel set', channel.output.stderr, 'apply this with: stratus restart'],
+    ] as const) {
+      const where = `${command}, ${label}: ${warning}`;
+      assert.match(warning, reason, where);
+      assert.ok(warning.includes(advice), where);
+      assert.equal(warning.split('http://127.0.0.1:4123').length - 1, 1, where);
+      for (const stray of ['control-api', '--token', 'STRATUS_GATEWAY_TOKEN', 'stratus logs', 'Is stratusd running']) {
+        assert.ok(!warning.includes(stray), `${where} (says ${stray})`);
+      }
+    }
+  }
+});
+
 test('stratus channel set stores nothing when a line is missing, a value is empty, or the agent is not on the roster', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-channel-refuse-'));
   await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });

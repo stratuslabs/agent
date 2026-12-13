@@ -580,7 +580,11 @@ test('update --drain-timeout bounds its control API calls, so a daemon that neve
   const code = await runCli({ argv: ['update', '--drain-timeout', '600'], streams, env: daemon.env });
   assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
   assert.deepEqual(daemon.calls.map((call) => [call.path, call.bounded]), [['/api/v1/health', true]]);
-  assert.match(output.stderr, /Could not ask stratusd at http:\/\/127\.0\.0\.1:4123 to drain: The gateway at http:\/\/127\.0\.0\.1:4123 did not answer within 10s\..*Stopping it the usual way instead/);
+  // The cause once, in update's own sentence: not the address again, or
+  // advice to read the logs for a stop update goes on to make itself.
+  assert.match(output.stderr, /Could not ask stratusd at http:\/\/127\.0\.0\.1:4123 to drain: timed out after 10s\. Stopping it the usual way instead/);
+  assert.equal(output.stderr.split('http://127.0.0.1:4123').length - 1, 1, output.stderr);
+  assert.ok(!output.stderr.includes('stratus logs'), output.stderr);
   assert.deepEqual(daemon.events.slice(0, 1), ['stopped by the manager']);
 });
 
@@ -588,6 +592,8 @@ test('update --drain-timeout stops the usual way when the daemon was already res
   for (const [restart, expected] of [
     [() => Response.json({ restarting: true, reason: 'plugin enabled', drainTimeoutMs: 30_000, inflight: 0 }, { status: 202 }), /was already restarting, so it did not take the drain/],
     [() => Response.json({ error: { code: 'not_restartable', message: 'stratusd is still starting; ask for a restart again once it is serving.' } }, { status: 409 }), /did not take the drain: stratusd is still starting/],
+    // A bare status ends its sentence before the next one starts.
+    [() => new Response('upstream broke', { status: 500 }), /did not take the drain: HTTP 500\. Stopping it the usual way instead/],
   ] as const) {
     const home = await freshHome();
     const daemon = await drainingDaemon(home, { restart });
