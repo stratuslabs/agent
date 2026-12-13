@@ -2231,6 +2231,37 @@ test('runCli chat holds one session across piped turns', async () => {
   assert.doesNotMatch(output.stdout, /\[/);
 });
 
+test('run names a skipped project config once and says why in its own words', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  const globalPath = path.join(home, '.stratus', 'config.json');
+  const projectPath = path.join(project, 'stratus.config.json');
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(globalPath, JSON.stringify({ provider: 'demo' }));
+  await addDefaultAgent(home);
+  await writeFile(projectPath, JSON.stringify({ maxTurns: 0 }));
+
+  const run = createStreams();
+  assert.equal(await runCli({ argv: ['run', 'hello'], streams: run.streams, env: { cwd: project, homeDir: home, processEnv: {} } }), 0, run.output.stderr);
+  const warning = run.output.stderr.split('\n').find((line) => line.startsWith('Warning: skipping')) ?? '';
+  assert.equal(
+    warning,
+    `Warning: skipping ${projectPath}, which can't be used (Invalid maxTurns: 0. Use a whole number of provider turns, 1 or more.). `
+      + `This run uses ${globalPath} instead.`,
+  );
+
+  // doctor finds the same file its own way, and says it the same way.
+  const doctor = createStreams();
+  await runCli({ argv: ['doctor'], streams: doctor.streams, env: { cwd: project, homeDir: home, processEnv: {} } });
+  assert.ok(
+    doctor.output.stdout.includes(
+      `! ${projectPath} can't be used (Invalid maxTurns: 0. Use a whole number of provider turns, 1 or more.), `
+        + `so runs started in this directory skip it and use ${globalPath}. Fix it or remove it.`,
+    ),
+    doctor.output.stdout,
+  );
+});
+
 test('run and chat skip a broken project config with one warning and use the trusted one', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
@@ -8125,7 +8156,7 @@ test('doctor names a project config it skips, and shows the config runs here use
   // are passed over for the global config, as a run started here does.
   for (const [label, make, reason] of [
     ['bad JSON', () => writeFile(projectPath, '{ "provider": "demo",, }'), /JSON/],
-    ['a directory', () => mkdir(projectPath), /EISDIR/],
+    ['a directory', () => mkdir(projectPath), /can't be used \(illegal operation on a directory\)/],
   ] as const) {
     await make();
     const { streams, output } = createStreams();
@@ -8170,7 +8201,11 @@ test('doctor stops discovery at a global config that cannot be read', async () =
   });
 
   assert.equal(exitCode, 1);
-  assert.match(output.stdout, /exists but cannot be read/);
+  // Node's errno code and syscall add nothing to the file's own name.
+  assert.ok(
+    output.stdout.includes(`${path.join(home, '.stratus', 'config.json')} exists but cannot be read (illegal operation on a directory). `),
+    output.stdout,
+  );
   assert.match(output.stdout, /Every run fails here/);
 });
 

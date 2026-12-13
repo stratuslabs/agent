@@ -883,7 +883,7 @@ test('an auto-found project config that cannot be used is skipped for the truste
   const broken: Array<[string, () => Promise<void>, RegExp]> = [
     ['bad JSON', () => writeFile(projectPath, '{ "provider": "demo",, }'), /JSON/],
     ['not an object', () => writeFile(projectPath, '[]'), /JSON object/],
-    ['a directory', () => mkdir(projectPath), /EISDIR/],
+    ['a directory', () => mkdir(projectPath), /directory/],
   ];
   for (const [label, make, reason] of broken) {
     await make();
@@ -930,6 +930,45 @@ test('an auto-found project config that cannot be used is skipped for the truste
   await rm(globalPath);
   await mkdir(globalPath);
   await assert.rejects(() => discoverConfigLocation({}, env), (error: unknown) => error instanceof ConfigFileError && error.configPath === globalPath);
+});
+
+test('a skipped project config says why without naming the file again', async () => {
+  const { discoverConfigLocation } = await import('../src/index.ts');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skip-why-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-skip-why-proj-'));
+  const env = { homeDir: home, cwd: project, processEnv: {} };
+  const projectPath = path.join(project, 'stratus.config.json');
+  await mkdir(path.dirname(globalConfigPath(env)), { recursive: true });
+  await writeFile(globalConfigPath(env), JSON.stringify({ provider: 'demo' }));
+
+  // Every caller that says the skip names the file itself, so the reason
+  // is only why: no path, and no errno code in front of Node's words.
+  const kinds: Array<[string, () => Promise<void>, string | RegExp]> = [
+    ['a setting that is not valid', () => writeFile(projectPath, JSON.stringify({ maxTurns: 0 })), 'Invalid maxTurns: 0. Use a whole number of provider turns, 1 or more.'],
+    ['a provider that is not valid', () => writeFile(projectPath, JSON.stringify({ provider: 'Not One' })), /^Unsupported provider: Not One\. /],
+    ['not an object', () => writeFile(projectPath, '[1]'), 'Config file must contain a JSON object'],
+    ['a directory', () => mkdir(projectPath), 'illegal operation on a directory'],
+    ['bad JSON', () => writeFile(projectPath, '{ "provider": "demo",, }'), /JSON/],
+  ];
+  if (process.getuid?.() !== 0) {
+    kinds.push(['a file that cannot be read', async () => {
+      await writeFile(projectPath, JSON.stringify({ provider: 'demo' }));
+      await chmod(projectPath, 0o000);
+    }, 'permission denied']);
+  }
+  for (const [label, make, reason] of kinds) {
+    await make();
+    const { skipped } = await discoverConfigLocation({}, env);
+    assert.equal(skipped?.path, projectPath, label);
+    if (typeof reason === 'string') {
+      assert.equal(skipped?.reason, reason, label);
+    } else {
+      assert.match(skipped?.reason ?? '', reason, label);
+    }
+    assert.ok(!(skipped?.reason ?? '').includes(project), `${label}: ${skipped?.reason}`);
+    assert.doesNotMatch(skipped?.reason ?? '', /^E[A-Z]+:/, label);
+    await rm(projectPath, { recursive: true, force: true });
+  }
 });
 
 test('the fallback switch persists before the fallback attempt begins', async () => {

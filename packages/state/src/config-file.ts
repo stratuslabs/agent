@@ -47,19 +47,41 @@ const fsErrorWords = (error: NodeJS.ErrnoException, message: string): string | u
 };
 
 /**
- * Why a config file can't be used, naming it once. Validation errors say
- * which config they are about, and fs errors repeat the path after the
- * errno code, so each is worded here rather than behind a second prefix.
+ * A message that says which config it is about, without the words that
+ * say so: validation errors name the file as ` in config <path>`, and a
+ * document that is not an object as a trailing `: <path>`. Anything else
+ * is left as it is, still naming the file, rather than cut somewhere a
+ * sentence might break.
  */
-const configFileProblem = (configPath: string, cause: unknown): string => {
+const withoutConfigPath = (message: string, configPath: string): string => {
+  const named = ` in config ${configPath}`;
+  const at = message.indexOf(named);
+  if (at >= 0) {
+    return message.slice(0, at) + message.slice(at + named.length);
+  }
+  const trailing = `: ${configPath}`;
+  return message.endsWith(trailing) ? message.slice(0, -trailing.length) : message;
+};
+
+/**
+ * Why a config file can't be used, said two ways from one place: a
+ * message that names the file once, and the reason alone for callers that
+ * name the file themselves. Validation errors say which config they are
+ * about, and fs errors repeat the path after the errno code, so each is
+ * worded here rather than behind a second prefix.
+ */
+const describeConfigFileProblem = (configPath: string, cause: unknown): { message: string; reason: string } => {
   const message = cause instanceof Error ? cause.message : String(cause);
   const words = typeof cause === 'object' && cause !== null
     ? fsErrorWords(cause as NodeJS.ErrnoException, message)
     : undefined;
   if (words !== undefined) {
-    return `Could not use config ${configPath}: ${words}`;
+    return { message: `Could not use config ${configPath}: ${words}`, reason: words };
   }
-  return message.includes(configPath) ? message : `Could not use config ${configPath}: ${message}`;
+  if (!message.includes(configPath)) {
+    return { message: `Could not use config ${configPath}: ${message}`, reason: message };
+  }
+  return { message, reason: withoutConfigPath(message, configPath) };
 };
 
 /**
@@ -72,11 +94,18 @@ export class ConfigFileError extends Error {
   readonly configPath: string;
   /** The underlying fs error code (e.g. ENOENT, EACCES), when there is one. */
   readonly code: string | undefined;
+  /**
+   * What went wrong without naming the file, for a caller that names it
+   * already (`skipping <path>, which can't be used (<reason>)`).
+   */
+  readonly reason: string;
 
   constructor(configPath: string, cause: unknown) {
-    super(configFileProblem(configPath, cause));
+    const { message, reason } = describeConfigFileProblem(configPath, cause);
+    super(message);
     this.name = 'ConfigFileError';
     this.configPath = configPath;
+    this.reason = reason;
     this.cause = cause;
     // Callers distinguishing a missing config from a broken one keep
     // working on `error.code` exactly as with the raw fs error.
