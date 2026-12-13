@@ -44,7 +44,7 @@ import {
   withoutTrailingSlashes,
 } from '@stratusagent/state';
 import { homebrewNodeLink, readServiceCommand, readServiceStatus, recentServiceOutput, type ServiceEnvironment } from '../service.ts';
-import { callRunningGateway, EXPOSED_API_WARNING_PREFIX, gatewayErrorMessage, serviceEnvFor, unpublishedDaemon } from '../daemon.ts';
+import { callRunningGateway, EXPOSED_API_WARNING_PREFIX, GatewayCallError, gatewayErrorMessage, serviceEnvFor, unpublishedDaemon } from '../daemon.ts';
 import { configDigest } from '../config-digest.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine, pathExists } from '../io.ts';
@@ -408,9 +408,14 @@ const inspectDaemon = async (env: CliEnvironment, problems: string[], agentsOnDi
       throw new Error('the answer was not a Stratus health response');
     }
   } catch (error) {
+    // Only the cause: the call's own sentence would say the address again
+    // and give advice meant for other commands.
+    const reason = error instanceof GatewayCallError
+      ? error.reason
+      : error instanceof Error ? error.message : String(error);
     problems.push(
       `A daemon published ${url} in ${infoPath} but did not answer /health `
-      + `(${error instanceof Error ? error.message : String(error)}). If one is running, check \`stratus logs\`; `
+      + `(${reason}). If one is running, check \`stratus logs\`; `
       + 'if none is, the file is left over from one that did not stop cleanly.',
     );
     return { state: 'unreachable', url };
