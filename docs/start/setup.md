@@ -301,6 +301,11 @@ time you change a model. It did not always: setup rebuilt the file from its
 own menus, and everything it had no menu for was deleted by a run that never
 mentioned it.
 
+A file setup can't use, such as broken JSON or a value it rejects, is left as
+it is: setup names the problem and stops before its menus. Fix the file or move
+it aside, then run setup again. It used to start over from nothing, and saving
+then dropped every block the old file held.
+
 The `plugins` and `approvals` blocks now have menus, and those menus edit
 what was read rather than replacing it: settings you wrote by hand under a
 plugin setup did not ask about — `agents` overrides, `toolRisks`, a
