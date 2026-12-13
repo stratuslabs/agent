@@ -81,12 +81,14 @@ import {
 } from '../src/index.ts';
 import { stableNodePath } from '../src/service.ts';
 import {
+  ConfigFileError,
   agentMemoryFilePath,
   agentMemoryPassesFileIn,
   agentMemoryShadowFileIn,
   createHomeMemoryStore,
   createMemoryPassLedger,
   createMemoryShadowFile,
+  discoverConfigLocation,
   fleetDbPath,
   loadChannelCredentials,
   loadChannelTransportSecrets,
@@ -5544,6 +5546,79 @@ test('doctor says serve won\'t start when the global config behind a project con
     assert.match(refusals[0]!, /JSON/, format);
     assert.equal(refusals[0]!.split(globalPath).length - 1, 1, refusals[0]);
     assert.ok(!problems.some((line) => /serve would warn|Nobody is listed/.test(line)), `${format}: ${problems.join('\n')}`);
+  }
+});
+
+test('doctor names the project config a run uses when the global config behind it can\'t be read', async () => {
+  // Discovery stops at a project config that loads, so a run started here
+  // never reads the global file. Calling the global file the config in use,
+  // and saying every run fails, sends someone to fix a file their runs
+  // don't touch and hides the settings they do run on. Only serve reads
+  // the global file here, for its approvers, and it refuses to start.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
+  const globalPath = path.join(home, '.stratus', 'config.json');
+  await mkdir(globalPath);
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-project-'));
+  const projectPath = path.join(project, 'stratus.config.json');
+  await writeFile(projectPath, JSON.stringify({ provider: 'demo' }));
+
+  for (const format of ['text', 'json'] as const) {
+    const { streams, output } = createStreams();
+    await runCli({
+      argv: format === 'json' ? ['doctor', '--format', 'json'] : ['doctor'],
+      streams,
+      env: { cwd: project, homeDir: home, processEnv: {} },
+    });
+    let problems: string[];
+    if (format === 'json') {
+      const report = JSON.parse(output.stdout) as { configInUse?: string; provider: { value: string }; problems: string[] };
+      assert.equal(report.configInUse, projectPath);
+      assert.equal(report.provider.value, 'demo');
+      problems = report.problems;
+    } else {
+      assert.ok(output.stdout.includes(`  config    ${projectPath}\n`), output.stdout);
+      problems = output.stdout.split('\n').filter((line) => line.startsWith('  ! '));
+    }
+    assert.ok(!problems.some((line) => /every run fails|no run can start/i.test(line)), `${format}: ${problems.join('\n')}`);
+    const refusals = problems.filter((line) => line.includes("`stratus serve` won't start"));
+    assert.equal(refusals.length, 1, `${format}: ${problems.join('\n')}`);
+    assert.ok(refusals[0]!.includes(`won't start: ${globalPath} can't be used (`), refusals[0]);
+  }
+});
+
+test('doctor names the config discovery picks, whatever state the project and global files are in', async () => {
+  // Doctor walks the candidates itself so it can report the ones that
+  // lost, so its answer for the one in use is held to discovery's.
+  const states: Array<[string, (file: string) => Promise<unknown>]> = [
+    ['missing', async () => undefined],
+    ['valid', (file) => writeFile(file, JSON.stringify({ provider: 'demo' }), { mode: 0o600 })],
+    ['bad JSON', (file) => writeFile(file, '{ "provider": ', { mode: 0o600 })],
+    ['a directory', (file) => mkdir(file)],
+  ];
+  for (const [projectState, makeProject] of states) {
+    for (const [globalState, makeGlobal] of states) {
+      const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+      await mkdir(path.join(home, '.stratus'), { recursive: true });
+      await makeGlobal(path.join(home, '.stratus', 'config.json'));
+      const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-project-'));
+      await makeProject(path.join(project, 'stratus.config.json'));
+      const env = { cwd: project, homeDir: home, processEnv: {} };
+
+      let expected: string | undefined;
+      try {
+        expected = (await discoverConfigLocation({}, env)).location?.path;
+      } catch (error) {
+        assert.ok(error instanceof ConfigFileError, String(error));
+        expected = error.configPath;
+      }
+      const { streams, output } = createStreams();
+      await runCli({ argv: ['doctor', '--format', 'json'], streams, env });
+      const report = JSON.parse(output.stdout) as { configInUse?: string };
+      assert.equal(report.configInUse, expected, `project ${projectState}, global ${globalState}`);
+    }
   }
 });
 

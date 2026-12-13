@@ -647,6 +647,13 @@ export const collectDoctorReport = async (
       present.push(candidate);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && present.length > 0) {
+        // Discovery stopped at the project file, which loaded, so a run
+        // started here never reads this one: it is neither the config in
+        // use nor a reason runs fail. Serve does read it, for approvers,
+        // and its refusal to start is reported below.
+        continue;
+      }
       if (code !== 'ENOENT') {
         // resolveConfigLocation throws here rather than trying the next
         // candidate, so discovery stops: a lower-priority file that a real
