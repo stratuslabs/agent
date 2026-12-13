@@ -34,7 +34,7 @@ import {
 } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment, CliConfigFile } from '../environment.ts';
 import { docsUrl } from '../docs-url.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import { defaultPackageInstaller } from '../npm.ts';
 import type { ParsedTemplateAddCommand } from '../parse.ts';
 import { resolveSource, redactedSourceUrl, cloneSource } from '../source.ts';
@@ -615,7 +615,7 @@ export const runTemplateAdd = async (
       resolved.kind === 'local'
         ? (relative) => path.join(resolved.directory, relative)
         : (relative) => relative === '' ? redactedSourceUrl(resolved.url) : `${relative} in ${redactedSourceUrl(resolved.url)}`,
-      (line) => writeLine(streams.stderr, `Warning: ${fromTemplate(line)}`),
+      (line) => writeWarning(streams.stderr, fromTemplate(line)),
     );
     writeTemplatePlan(streams, plan, env);
 
@@ -791,14 +791,14 @@ export const runTemplateAdd = async (
       writeLine(streams.stderr, `Warning: skipped ${fromTemplate(blocked)}. Ids key sessions, memory, and credentials, so one of them has to change.`);
     }
     for (const skipped of skillResult.skipped) {
-      writeLine(streams.stderr, `Warning: skipped skill ${fromTemplate(skipped.id)}: ${fromTemplate(skipped.reason)}`);
+      writeWarning(streams.stderr, `skipped skill ${fromTemplate(skipped.id)}: ${fromTemplate(skipped.reason)}`);
     }
     // What installed *with* a caveat — a field another host owns, a bundled
     // scripts/ — said the same way `skill add` says it. The operator
     // deciding whether to enable a skill is the one who needs to hear it,
     // and a template installs skills without their asking for each.
     for (const warning of skillResult.warnings) {
-      writeLine(streams.stderr, `Warning: ${fromTemplate(warning.id)}: ${fromTemplate(warning.message)}`);
+      writeWarning(streams.stderr, `${fromTemplate(warning.id)}: ${fromTemplate(warning.message)}`);
     }
     if (installedAgents.length === 0 && skillResult.installed.length === 0 && Object.keys(plan.config).length === 0) {
       writeLine(streams.stderr, 'Error: nothing was installed.');

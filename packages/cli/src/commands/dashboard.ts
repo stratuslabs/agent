@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { gatewayInfoPath, withoutTrailingSlashes } from '@stratusagent/state';
 import { gatewayToken, GatewayTokenMissingError, readGatewayInfo, gatewayAnswering, HomeHeldError } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import { packageInstalled } from '../loaders.ts';
 import { CLI_VERSION, defaultPackageInstaller } from '../npm.ts';
 import type { ParsedDashboardCommand } from '../parse.ts';
@@ -393,7 +393,7 @@ export const runDashboard = async (
       await (env.openExternal ?? openExternalUrl)(url);
       writeLine(streams.stdout, 'Opened your default browser.');
     } catch (error) {
-      writeLine(streams.stderr, `Warning: Could not open the browser automatically: ${error instanceof Error ? error.message : String(error)}`);
+      writeWarning(streams.stderr, `Could not open the browser automatically: ${error instanceof Error ? error.message : String(error)}`);
       writeLine(streams.stdout, `Open this yourself: ${url}`);
     }
   } else {

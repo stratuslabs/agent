@@ -66,7 +66,7 @@ import {
 import { createApprovalPolicy } from './approvals.ts';
 import type { CliStreams, CliEnvironment } from './environment.ts';
 import { formatEvent } from './events.ts';
-import { writeLine, stringifyValue } from './io.ts';
+import { writeLine, writeWarning, stringifyValue } from './io.ts';
 import { quoteShellArg } from './prompter.ts';
 import type { CliApprovalMode, ParsedRunCommand } from './parse.ts';
 import { externalContentGated, loadServePlugins, loadServeRuntimeSelection, reviewSettingsIn } from './trusted-config.ts';
@@ -315,12 +315,12 @@ export const createAgentRuntime = async (
     writeLine(streams.stderr, `Warning: the built-in stratus skill did not load (${error instanceof Error ? error.message : String(error)}). Reinstall Stratus.`);
   }
   await loadOperatorSkills(runEnv, skills, (line) => {
-    writeLine(streams.stderr, `Warning: ${line}`);
+    writeWarning(streams.stderr, line);
   });
 
   const bus = new EventBus({
     onError: (error) => {
-      writeLine(streams.stderr, `Warning: event handler failed: ${error instanceof Error ? error.message : String(error)}`);
+      writeWarning(streams.stderr, `event handler failed: ${error instanceof Error ? error.message : String(error)}`);
     },
   });
   if (options.onEvent) {
@@ -342,7 +342,7 @@ export const createAgentRuntime = async (
   // tool that is missing is missing in both. A local test that silently ran
   // a different toolset than the daemon would be worse than no local test.
   const pluginsConfig = await loadServePlugins(runEnv, options.configPath, (line) => {
-    writeLine(streams.stderr, `Warning: ${line}`);
+    writeWarning(streams.stderr, line);
   });
   const loadedPlugins: LoadedPlugin[] = [];
   const providers = new ContributionRegistry<ProviderContribution>();
@@ -376,7 +376,7 @@ export const createAgentRuntime = async (
     });
     loadedPlugins.push(...result.loaded);
     for (const failure of result.failures) {
-      writeLine(streams.stderr, `Warning: plugin ${failure.package} did not load: ${failure.reason}`);
+      writeWarning(streams.stderr, `plugin ${failure.package} did not load: ${failure.reason}`);
     }
   }
 
@@ -392,9 +392,9 @@ export const createAgentRuntime = async (
       try {
         await plugin.instance.dispose?.();
       } catch (error) {
-        writeLine(
+        writeWarning(
           streams.stderr,
-          `Warning: plugin ${plugin.package} failed to shut down: ${error instanceof Error ? error.message : String(error)}`,
+          `plugin ${plugin.package} failed to shut down: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
@@ -406,7 +406,7 @@ export const createAgentRuntime = async (
     // when the operator selected a sandbox would be the local test lying
     // about what the daemon does.
     const warnTrusted = (line: string): void => {
-      writeLine(streams.stderr, `Warning: ${line}`);
+      writeWarning(streams.stderr, line);
     };
     const executorName = (await loadServeRuntimeSelection('executor', runEnv, options.configPath, warnTrusted)) ?? BUILTIN_EXECUTOR_NAME;
     let executor: Executor | undefined;
@@ -558,7 +558,7 @@ export const createAgentRuntime = async (
       },
     );
     for (const line of finding ? describeToolAllowlistFinding(agent.id, finding) : []) {
-      writeLine(streams.stderr, `Warning: ${line}`);
+      writeWarning(streams.stderr, line);
     }
     // The kernel leaves this one to the host, because only the host knows
     // which process it is not.

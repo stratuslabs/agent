@@ -23,7 +23,7 @@ import {
   readGatewayInfo,
 } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import type {
   ParsedSkillAddCommand,
   ParsedSkillValidateCommand,
@@ -82,7 +82,7 @@ export const runSkillAdd = async (
     // per skill: the operator deciding to enable it is the one who needs
     // to hear it, and this is the moment they are looking.
     for (const warning of result.warnings) {
-      writeLine(streams.stderr, `Warning: ${warning.id}: ${warning.message}`);
+      writeWarning(streams.stderr, `${warning.id}: ${warning.message}`);
     }
     // Present already is a no-op, not a failure — and exactly what the
     // "rerun with --agent" hint below produces, so these stay eligible
@@ -91,7 +91,7 @@ export const runSkillAdd = async (
       writeLine(streams.stdout, `already installed ${skill.id} — ${skill.description}`);
     }
     for (const skip of result.skipped) {
-      writeLine(streams.stderr, `Warning: skipped ${skip.id}: ${skip.reason}`);
+      writeWarning(streams.stderr, `skipped ${skip.id}: ${skip.reason}`);
     }
     if (result.installed.length === 0 && result.alreadyInstalled.length === 0) {
       writeLine(streams.stderr, result.skipped.length > 0
@@ -123,7 +123,7 @@ export const runSkillAdd = async (
       return 0;
     }
 
-    const { entries: roster } = await rosterSoulsWithConfigured(env, (line) => writeLine(streams.stderr, `Warning: ${line}`));
+    const { entries: roster } = await rosterSoulsWithConfigured(env, (line) => writeWarning(streams.stderr, line));
     const entry = roster.find((candidate) => candidate.soul.agent.id === command.agentId);
     if (!entry) {
       writeLine(streams.stderr, `Error: no agent with id ${command.agentId} in ${agentsDirPath(env)} or the configured soul. The skills are installed; enable them by editing a soul.`);
@@ -288,12 +288,12 @@ const loadSkillEnablement = async (
   streams: CliStreams,
 ): Promise<{ roster: Awaited<ReturnType<typeof loadRosterSouls>>; rosterUnreadable: boolean }> => {
   try {
-    const resolved = await rosterSoulsWithConfigured(env, (line) => writeLine(streams.stderr, `Warning: ${line}`));
+    const resolved = await rosterSoulsWithConfigured(env, (line) => writeWarning(streams.stderr, line));
     return { roster: resolved.entries, rosterUnreadable: !resolved.complete };
   } catch (error) {
-    writeLine(
+    writeWarning(
       streams.stderr,
-      `Warning: cannot say who enables what — the roster did not load: ${error instanceof Error ? error.message : String(error)}`,
+      `cannot say who enables what — the roster did not load: ${error instanceof Error ? error.message : String(error)}`,
     );
     return { roster: [], rosterUnreadable: true };
   }
@@ -353,7 +353,7 @@ export const runSkills = async (
   }
   const registry = new SkillRegistry();
   const skills = await loadOperatorSkills(env, registry, (line) => {
-    writeLine(streams.stderr, `Warning: ${line}`);
+    writeWarning(streams.stderr, line);
   });
 
   if (command.format === 'json') {
