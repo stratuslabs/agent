@@ -5513,20 +5513,64 @@ test('doctor reads the global principals when a project config wins discovery, a
   assert.doesNotMatch(output.stdout, /Nobody is listed who may talk to ava/);
 });
 
-test('doctor says why the global principals could not be read when a project config shadows it', async () => {
-  // Codex P2 4309769295: the fallback's warning was the only explanation.
+test('doctor says serve won\'t start when the global config behind a project config can\'t be used', async () => {
+  // Codex P2 4309769295: nothing else here names the global file's fault.
+  // Serve refuses to start on it, so it never reads the principals, and
+  // an agent that "ignores every message" describes a daemon that never
+  // comes up.
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const agentsDir = path.join(home, '.stratus', 'agents');
   await mkdir(agentsDir, { recursive: true });
   await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
-  await writeFile(path.join(home, '.stratus', 'config.json'), '{ "principals": { "slackUsers": ["U0DYLAN"] ');
+  const globalPath = path.join(home, '.stratus', 'config.json');
+  await writeFile(globalPath, '{ "principals": { "slackUsers": ["U0DYLAN"] ');
   await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({ channels: { slack: { ava: { appToken: 'xapp-t', botToken: 'xoxb-t' } } } }));
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-project-'));
   await writeFile(path.join(project, 'stratus.config.json'), JSON.stringify({ provider: 'demo' }));
 
-  const { streams, output } = createStreams();
-  await runCli({ argv: ['doctor'], streams, env: { cwd: project, homeDir: home, processEnv: {} } });
-  assert.match(output.stdout, /principals config could not be read/);
+  for (const format of ['text', 'json'] as const) {
+    const { streams, output } = createStreams();
+    await runCli({
+      argv: format === 'json' ? ['doctor', '--format', 'json'] : ['doctor'],
+      streams,
+      env: { cwd: project, homeDir: home, processEnv: {} },
+    });
+    const problems = format === 'json'
+      ? (JSON.parse(output.stdout) as { problems: string[] }).problems
+      : output.stdout.split('\n').filter((line) => line.startsWith('  ! '));
+    const refusals = problems.filter((line) => line.includes("`stratus serve` won't start"));
+    assert.equal(refusals.length, 1, `${format}: ${problems.join('\n')}`);
+    assert.ok(refusals[0]!.includes(`won't start: ${globalPath} can't be used (`), refusals[0]);
+    assert.match(refusals[0]!, /JSON/, format);
+    assert.equal(refusals[0]!.split(globalPath).length - 1, 1, refusals[0]);
+    assert.ok(!problems.some((line) => /serve would warn|Nobody is listed/.test(line)), `${format}: ${problems.join('\n')}`);
+  }
+});
+
+test('doctor says nothing serve would do at start when serve refuses the named config', async () => {
+  // `stratus serve` checks the config before anything else and stops, so
+  // its principals warning, and an agent nobody may talk to, never happen.
+  // The config's own finding already says every run fails.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
+  await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({ channels: { slack: { ava: { appToken: 'xapp-t', botToken: 'xoxb-t' } } } }));
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-cfg-'));
+  const broken = path.join(dir, 'broken.json');
+  await writeFile(broken, '{ "provider": ', { mode: 0o600 });
+  const invalid = path.join(dir, 'invalid.json');
+  await writeFile(invalid, JSON.stringify({ maxTurns: 0 }), { mode: 0o600 });
+  const missing = path.join(dir, 'missing.json');
+
+  for (const [label, chosen] of [['bad JSON', broken], ['invalid', invalid], ['missing', missing]] as const) {
+    const { streams, output } = createStreams();
+    const code = await runCli({ argv: ['doctor', '--config', chosen], streams, env: { cwd: home, homeDir: home, processEnv: {} } });
+    assert.equal(code, 1, label);
+    const problems = output.stdout.split('\n').filter((line) => line.startsWith('  ! '));
+    assert.ok(problems.some((line) => line.includes(chosen) && /every run/i.test(line)), `${label}: ${problems.join('\n')}`);
+    assert.ok(!problems.some((line) => /serve would warn|Nobody is listed|won't start/.test(line)), `${label}: ${problems.join('\n')}`);
+  }
 });
 
 test('doctor names the config serve would read when it says to list someone', async () => {

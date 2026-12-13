@@ -21,6 +21,7 @@ import {
   ConfigFileError,
   loadConfigFile,
   resolveAgentPrincipals,
+  trustedConfigError,
   gatewayInfoPath,
   gatewayTokenPath,
   resolveRuntimeConfig as resolveStateRuntimeConfig,
@@ -1018,17 +1019,34 @@ export const collectDoctorReport = async (
     );
   }
 
+  // `stratus serve` checks the config it reads before anything else and
+  // refuses to start on one it can't use, so nothing below happens: what
+  // it would warn at start, or an agent that ignores every message,
+  // describes a daemon that never comes up. Asked of serve's own gate, not
+  // a copy of its rules. A config already reported as fatal above needs
+  // nothing more. The global file behind a project config that wins here
+  // is the case only this names: runs here never read it, serve does.
+  const startRefusal = await trustedConfigError(env, command.configPath);
+  if (startRefusal !== undefined && !configFatal) {
+    problems.push(
+      `\`stratus serve\` won't start: ${startRefusal.configPath} can't be used (${startRefusal.reason}). `
+      + `${winner?.label === 'project' ? 'The daemon reads its approvers, people and plugins from it even when a project config wins here. ' : ''}`
+      + 'Fix it before you start the daemon.',
+    );
+  }
+
   // Only listed principals get a turn unless an agent says `admit: "anyone"`,
   // so a connected agent with nobody listed ignores every Slack message.
   // Read the way `serve` reads them (`loadServePrincipals`): from a trusted
   // config only, falling back to the global file when an auto-discovered
   // project config wins discovery, and closed when unreadable.
-  // Its warnings are what serve would log at start, and the only place that
-  // says why a shadowed global file's list did not take effect.
-  const trustedPrincipals = await loadServePrincipals(env, command.configPath, (line) => {
-    problems.push(`At start, serve would warn: ${line.replace(/\.$/, '')}.`);
-  });
-  const unreachable = slackAgents.filter((id) => !orphans.includes(id)).filter((id) => {
+  // Its warnings are what serve would log at start.
+  const trustedPrincipals = startRefusal !== undefined
+    ? undefined
+    : await loadServePrincipals(env, command.configPath, (line) => {
+        problems.push(`At start, serve would warn: ${line.replace(/\.$/, '')}.`);
+      });
+  const unreachable = trustedPrincipals === undefined ? [] : slackAgents.filter((id) => !orphans.includes(id)).filter((id) => {
     const resolved = resolveAgentPrincipals(trustedPrincipals, id);
     return resolved.admit === 'principals' && (resolved.slackUsers ?? []).length === 0;
   });
