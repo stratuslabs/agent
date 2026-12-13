@@ -8184,6 +8184,9 @@ test('doctor names a project config it skips, and shows the config runs here use
   await runCli({ argv: ['doctor', '--config', projectPath], streams: named.streams, env: { cwd: project, homeDir: home, processEnv: {} } });
   assert.match(named.output.stdout, /could not be parsed .*Every run fails/);
   assert.doesNotMatch(named.output.stdout, /skipped/);
+  // The finding names the file once, then says why.
+  const parsed = named.output.stdout.split('\n').find((line) => line.includes('could not be parsed')) ?? '';
+  assert.equal(parsed.split(projectPath).length - 1, 1, parsed);
 });
 
 test('doctor stops discovery at a global config that cannot be read', async () => {
@@ -8351,6 +8354,37 @@ test('doctor names the config variable that pointed at a missing file', async ()
   assert.equal(exitCode, 1);
   assert.match(output.stdout, /gone\.json does not exist, but STRATUS_CONFIG names it/);
   assert.doesNotMatch(output.stdout, /but --config names it/);
+});
+
+test('doctor shows a named config that does not exist as the one runs use, and says it fails once', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ provider: 'demo' }), { mode: 0o600 });
+  const missing = path.join(cwd, 'nope.json');
+  const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  // A real run loads the named file and stops, so neither the global file
+  // nor the built-in defaults are what it would use.
+  for (const [label, argv, processEnv] of [
+    ['--config', ['doctor', '--config', './nope.json'], {}],
+    ['STRATUS_CONFIG', ['doctor'], { STRATUS_CONFIG: './nope.json' }],
+  ] as const) {
+    const { streams, output } = createStreams();
+    const exitCode = await runCli({ argv: [...argv], streams, env: { cwd, homeDir: home, processEnv: { ...processEnv } } });
+    assert.equal(exitCode, 1, label);
+    assert.match(output.stdout, new RegExp(`config {4}${escaped(missing)}\n`), label);
+    assert.doesNotMatch(output.stdout, /built-in defaults apply/, label);
+    assert.match(output.stdout, new RegExp(`${escaped(missing)} does not exist, but ${label} names it`), label);
+    assert.doesNotMatch(output.stdout, /No run can start|could not be parsed/, label);
+    assert.doesNotMatch(output.stdout, /provider\s+demo/, label);
+
+    const json = createStreams();
+    await runCli({ argv: [...argv, '--format', 'json'], streams: json.streams, env: { cwd, homeDir: home, processEnv: { ...processEnv } } });
+    const report = JSON.parse(json.output.stdout) as { configInUse?: string; problems: string[] };
+    assert.equal(report.configInUse, missing, label);
+    assert.equal(report.problems.filter((problem) => /does not exist|No run can start|could not be parsed/.test(problem)).length, 1, `${label}: ${report.problems.join(' | ')}`);
+  }
 });
 
 test('following recovers whole generations after several rotations', async () => {

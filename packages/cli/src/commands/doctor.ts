@@ -619,6 +619,10 @@ export const collectDoctorReport = async (
       ];
   const present: Array<{ path: string; label: string }> = [];
   let unreadable: { path: string; label: string } | undefined;
+  // A file --config or STRATUS_CONFIG names that is not there. A real run
+  // loads it and stops, so like an unreadable one it is the config in use,
+  // not the built-in defaults, and nothing past it resolves.
+  let missingNamed: { path: string; label: string } | undefined;
   // A project file that won't load, which discovery passes over for the
   // next candidate (`discoverConfigLocation`): it is not the config in use.
   let skippedProject: { path: string; reason: string } | undefined;
@@ -655,6 +659,7 @@ export const collectDoctorReport = async (
         // an explicitly named config has no next one: a real run calls
         // loadConfigFile on it and fails. Reporting built-in defaults here
         // would describe a run that cannot happen, and hide the typo.
+        missingNamed = candidate;
         problems.push(
           `${candidate.path} does not exist, but ${candidate.label} names it — every run with this setting fails. `
           + 'Fix the path, or drop the setting to fall back to config discovery.',
@@ -662,7 +667,7 @@ export const collectDoctorReport = async (
       }
     }
   }
-  const winner = unreadable ?? present[0];
+  const winner = unreadable ?? missingNamed ?? present[0];
   const shadowed = unreadable ? [] : present.slice(1);
   if (skippedProject !== undefined) {
     problems.push(
@@ -678,8 +683,10 @@ export const collectDoctorReport = async (
   }
 
   let fileConfig: StratusConfigFile = {};
-  let configFatal = unreadable !== undefined;
-  if (winner && !unreadable) {
+  // The resolver below would only repeat the finding already made for
+  // these, as "No run can start".
+  let configFatal = unreadable !== undefined || missingNamed !== undefined;
+  if (winner && !configFatal) {
     try {
       fileConfig = await loadConfigFile(winner.path);
     } catch (error) {
@@ -687,7 +694,10 @@ export const collectDoctorReport = async (
       // credential resolution, so presenting defaults as resolved settings
       // would describe a run that cannot happen.
       configFatal = true;
-      problems.push(`${winner.path} could not be parsed (${(error as Error).message}). Every run fails until it is fixed or removed.`);
+      const reason = error instanceof ConfigFileError
+        ? error.reason
+        : error instanceof Error ? error.message : String(error);
+      problems.push(`${winner.path} could not be parsed (${reason}). Every run fails until it is fixed or removed.`);
       warn(`ignoring unreadable config ${winner.path}`);
     }
   }
