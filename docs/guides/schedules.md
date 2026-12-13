@@ -233,6 +233,11 @@ stratus schedules                    # every agent's schedules, straight from th
 stratus schedules cancel <id>        # stop the next firing; the destination grant dies with the row
 ```
 
+The listing shows each prompt on one line, with newlines and other control
+characters spelled out (`\n`, `\u001b`), since an agent wrote it: a prompt
+can't add a line of its own or hide part of itself from your terminal.
+`stratus schedules --format json` gives every prompt as stored.
+
 Cancelling — from the CLI, the control API (`DELETE /schedules/:id`), or
 the agent's own `schedule.cancel` — revokes the pre-authorized destination
 in the same stroke, and a running daemon notices without a restart. The
