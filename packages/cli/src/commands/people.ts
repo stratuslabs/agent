@@ -313,6 +313,17 @@ const runPeopleList = async (command: ParsedPeopleCommand, streams: CliStreams, 
     writeLine(streams.stdout, `  people     ${describeList(people, peopleSource)}`);
     writeLine(streams.stdout, `  approvers  ${describeList(approvers, approverSource)}`);
   }
+  if (ids.length === 0) {
+    // Nothing to walk, but the shared lists are what every agent starts
+    // with, and `people add` without --agent has just written them.
+    const approvers = readList(raw, 'approvers');
+    anyApprover ||= (approvers?.length ?? 0) > 0;
+    writeLine(streams.stdout);
+    writeLine(streams.stdout, 'No agents yet. Each agent uses these shared lists unless it gets its own:');
+    writeLine(streams.stdout, `  admits     ${principals.admit === 'anyone' ? 'anyone' : 'listed people only'}`);
+    writeLine(streams.stdout, `  people     ${describeList(readList(raw, 'people'), undefined)}`);
+    writeLine(streams.stdout, `  approvers  ${describeList(approvers, undefined)}`);
+  }
   writeLine(streams.stdout);
   const daemon = await daemonConfig(env);
   if (daemon !== undefined && !(await samePath(daemon.path, configPath))) {

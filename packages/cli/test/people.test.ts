@@ -406,3 +406,27 @@ test('stratus people says nobody is listed on a fresh home', async () => {
   assert.match(result.stdout, /^ava\n {2}admits {5}listed people only\n {2}people {5}nobody\n {2}approvers {2}nobody$/m);
   assert.match(result.stdout, /stratus people add <member-id>/);
 });
+
+test('stratus people shows the shared lists on a home with no agents yet', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-people-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
+    principals: { slackUsers: ['U01AAAAAA', 'U02BBBBBB'] },
+    approvals: { slackApprovers: ['U02BBBBBB'] },
+  }));
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+  const result = await run(['people'], env);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /^No agents yet\. Each agent uses these shared lists unless it gets its own:\n {2}admits {5}listed people only\n {2}people {5}U01AAAAAA, U02BBBBBB\n {2}approvers {2}U02BBBBBB$/m);
+  assert.match(result.stdout, /approvals\.mode is headless/);
+
+  const empty = await mkdtemp(path.join(os.tmpdir(), 'stratus-people-'));
+  const fresh = await run(['people'], { cwd: empty, homeDir: empty, processEnv: {} });
+  assert.equal(fresh.code, 0, fresh.stderr);
+  assert.match(fresh.stdout, /^No agents yet\.[^\n]*\n {2}admits {5}listed people only\n {2}people {5}nobody\n {2}approvers {2}nobody$/m);
+  assert.doesNotMatch(fresh.stdout, /approvals\.mode/);
+
+  // With an agent, the agent's own entry says it all, as before.
+  const { env: withAgents } = await homeWith({ principals: { slackUsers: ['U01AAAAAA'] } });
+  assert.doesNotMatch((await run(['people'], withAgents)).stdout, /No agents yet/);
+});
