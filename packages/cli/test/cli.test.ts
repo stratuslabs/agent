@@ -19205,6 +19205,25 @@ test('a plugin provider serves a run selected with --provider, through the real 
   assert.equal(payload.session.metadata.executor, 'local-command');
 });
 
+test('a plugin provider run with no model set leaves the model out of the banner', async () => {
+  // A contributed provider may leave its model unset, and its own default
+  // serves. The banner said "model=undefined" then; `stratus agents` and
+  // `stratus doctor` leave the model out instead.
+  const home = await seamHome({ plugins: { 'stratus-plugin-fixture-provider': { reply: 'hello from the fixture' } } });
+  const { streams, output } = createStreams();
+
+  const exitCode = await runCli({
+    argv: ['run', '--provider', 'fixture', '--prompt', 'hi'],
+    streams,
+    env: { homeDir: home, cwd: home, processEnv: {} },
+  });
+
+  assert.equal(exitCode, 0, output.stderr);
+  const banner = output.stdout.split('\n').find((line) => line.startsWith('Starting Stratus Agent local loop'));
+  assert.match(banner ?? '', /^Starting Stratus Agent local loop with provider=plugin:fixture as \S/);
+  assert.doesNotMatch(output.stdout, /model=/);
+});
+
 test('a run whose turn fails at its provider prints the error and not the help', async () => {
   // The help answers a mistake in how the command was typed. A turn that
   // started and then failed was typed fine, and 150 lines of usage under
