@@ -12626,6 +12626,44 @@ test('stratus agents --gateway asks with the token and says which status a faili
   assert.match(output.stderr, /^Error: The gateway at http:\/\/127\.0\.0\.1:7600 answered HTTP 500 for the roster\./m);
 });
 
+test('a command whose daemon never answers gives up after its time limit instead of hanging', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-api-silent-'));
+  const cases: Array<{ argv: string[]; within: string }> = [
+    { argv: ['sessions'], within: '10s' },
+    { argv: ['tasks'], within: '10s' },
+    { argv: ['grants', 'ada'], within: '10s' },
+    { argv: ['agents'], within: '10s' },
+    // A caller's own limit is the one it is told about.
+    { argv: ['health'], within: '5s' },
+  ];
+  for (const { argv, within } of cases) {
+    const { streams, output } = createStreams();
+    const code = await runCli({
+      argv: [...argv, '--gateway', 'http://127.0.0.1:7600', '--token', 't'],
+      streams,
+      env: {
+        homeDir: home,
+        cwd: home,
+        processEnv: {},
+        fetch: async (_input, init) => {
+          // What the time limit ends with, without the wait. With none,
+          // a daemon that took the connection and never answered would
+          // hold the command until fetch's own five-minute limit.
+          if (!(init?.signal instanceof AbortSignal)) {
+            throw new Error('asked with no time limit');
+          }
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        },
+      },
+    });
+    assert.equal(code, 1, argv.join(' '));
+    const said = `The gateway at http://127.0.0.1:7600 did not answer within ${within}. `
+      + 'If stratusd is running there, it may be stuck or busy: `stratus logs` shows what it is doing.';
+    assert.ok(output.stderr.includes(said), `${argv.join(' ')}:\n${output.stderr}`);
+    assert.doesNotMatch(output.stderr, /Is stratusd running, and does it have/, argv.join(' '));
+  }
+});
+
 test('serve --no-api leaves the port closed', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-api-off-'));
   const { streams, output } = createStreams();

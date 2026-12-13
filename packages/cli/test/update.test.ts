@@ -580,7 +580,7 @@ test('update --drain-timeout bounds its control API calls, so a daemon that neve
   const code = await runCli({ argv: ['update', '--drain-timeout', '600'], streams, env: daemon.env });
   assert.equal(code, 0, `update failed:\n${output.stdout}\n${output.stderr}`);
   assert.deepEqual(daemon.calls.map((call) => [call.path, call.bounded]), [['/api/v1/health', true]]);
-  assert.match(output.stderr, /Could not ask stratusd at http:\/\/127\.0\.0\.1:4123 to drain: .*timeout.*Stopping it the usual way instead/);
+  assert.match(output.stderr, /Could not ask stratusd at http:\/\/127\.0\.0\.1:4123 to drain: The gateway at http:\/\/127\.0\.0\.1:4123 did not answer within 10s\..*Stopping it the usual way instead/);
   assert.deepEqual(daemon.events.slice(0, 1), ['stopped by the manager']);
 });
 

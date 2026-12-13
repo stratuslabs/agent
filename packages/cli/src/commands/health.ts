@@ -109,7 +109,7 @@ export const runHealth = async (
       '/api/v1/health',
       undefined,
       'GET',
-      AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+      HEALTH_TIMEOUT_MS,
     );
     if (!response.ok) {
       return fail(`The gateway at ${base} answered /health with ${await gatewayErrorMessage(response)}. Check \`stratus logs\` for why.`);

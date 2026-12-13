@@ -79,7 +79,7 @@ export const runEvents = async (
 
   let payload: EventsPayload;
   try {
-    const response = await callRunningGateway(env, command, base, '/api/v1/events/sources', undefined, 'GET', AbortSignal.timeout(EVENTS_TIMEOUT_MS));
+    const response = await callRunningGateway(env, command, base, '/api/v1/events/sources', undefined, 'GET', EVENTS_TIMEOUT_MS);
     if (response.status === 404) {
       return fail(`The gateway at ${base} has no /api/v1/events/sources. It is older than this CLI; restart it on this version.`);
     }

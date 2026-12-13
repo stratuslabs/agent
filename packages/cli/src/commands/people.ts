@@ -201,7 +201,7 @@ const daemonConfig = async (env: CliEnvironment): Promise<{ base: string; path: 
   }
   const base = withoutTrailingSlashes(info.url);
   try {
-    const response = await callRunningGateway(env, {}, base, '/api/v1/config', undefined, 'GET', AbortSignal.timeout(5_000));
+    const response = await callRunningGateway(env, {}, base, '/api/v1/config', undefined, 'GET', 5_000);
     if (!response.ok) {
       return undefined;
     }
@@ -225,7 +225,7 @@ const samePath = async (a: string, b: string): Promise<boolean> => {
 
 const daemonVersion = async (env: CliEnvironment, base: string): Promise<string | undefined> => {
   try {
-    const response = await callRunningGateway(env, {}, base, '/api/v1/health', undefined, 'GET', AbortSignal.timeout(5_000));
+    const response = await callRunningGateway(env, {}, base, '/api/v1/health', undefined, 'GET', 5_000);
     const { version } = await response.json() as { version?: unknown };
     return typeof version === 'string' && version.trim() !== '' ? version : undefined;
   } catch {
