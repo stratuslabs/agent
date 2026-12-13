@@ -14073,6 +14073,78 @@ test('stratus grants goes through the running daemon, whose store is the one the
   await rm(home, { recursive: true, force: true });
 });
 
+test('stratus grants spells out control characters, so a grant an agent wrote cannot clear, hide or rewrite another row', async () => {
+  // A command scope keeps the tokens of the command the agent ran, and a
+  // conversation grant the destination it named, as an "always allow"
+  // stored them. This is the scope `git '<ESC>c'` normalizes to: ESC c
+  // resets a terminal, clearing the rows above it.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-grants-escape-'));
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+  const { analyzeCommand, createFileCommandWhitelist, normalizeCommandScope } = await import('@stratusagent/permissions');
+  const scope = normalizeCommandScope(analyzeCommand("git '\u001bc'"));
+  assert.ok(scope);
+  const store = createFileCommandWhitelist({
+    directory: path.join(home, '.stratus', 'agents'),
+    stateHome: path.join(home, '.stratus'),
+  });
+  await store.rememberTool('ava', { tool: 'shell.run', grantedAt: '2026-12-13T00:00:00.000Z', grantedBy: 'U1' });
+  await store.remember('ava', scope);
+  await store.rememberDestination('ava', { tool: 'message.send', destination: 'slack:C-ENG\u001b]0;retitled\u0007', grantedAt: '2026-12-13T00:00:00.000Z', grantedBy: 'U1' });
+  const fromFile = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'ava'], streams: fromFile.streams, env }), 0);
+  const fileLines = fromFile.output.stdout.split('\n');
+  assert.ok(fileLines.includes('    git \\u001bc'), fromFile.output.stdout);
+  assert.ok(fileLines.includes('    slack:C-ENG\\u001b]0;retitled\\u0007 (message.send)  (granted 2026-12-13T00:00:00.000Z by U1)'), fromFile.output.stdout);
+  assert.doesNotMatch(fromFile.output.stdout, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+  // Revoked by its real characters, and the confirmation doesn't run them.
+  const revoke = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'revoke', 'ava', '--scope', 'git \u001bc'], streams: revoke.streams, env }), 0);
+  assert.equal(revoke.output.stdout, 'Revoked git \\u001bc for ava.\n');
+
+  // Every field a daemon answers with, each carrying a different control.
+  await publishGateway(home, 'http://127.0.0.1:4123');
+  const gateway = fakeGateway(() => new Response(JSON.stringify({
+    agentId: 'ava',
+    configCommands: ['make\u001b[8m'],
+    tools: [{ tool: 'web.fetch\b\b', package: 'pkg‮', grantedAt: '2026-09-07T01:00:00.000Z\u001bc', grantedBy: 'U1\u0007', stale: 'gone\n  sites' }],
+    commands: [{ command: 'grep\u001b[2K', grantedAt: '2026-10-18T01:00:00.000Z\r', grantedBy: 'U2\u009b' }],
+    scopes: [{ description: 'git \u001bc', scope: { command: 'git', args: ['\u001bc'] } }],
+    origins: [{ origin: 'https://app.example.com', description: 'https://app.example.com\u001b[1A' }],
+    destinations: [{
+      tool: 'message.send',
+      destination: 'slack:C-ENG',
+      grantedAt: '2026-10-12T00:00:00.000Z\u2028',
+      grantedBy: 'U3\u001b]0;x\u0007',
+      description: 'slack:C-ENG\u001b]0;retitled\u0007 (message.send)',
+      stale: 'moved\u001b[8m',
+    }],
+  }), { status: 200 }));
+  const fromDaemon = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'ava'], streams: fromDaemon.streams, env: { ...env, fetch: gateway.fetchImpl } }), 0);
+  assert.deepEqual(fromDaemon.output.stdout.split('\n'), [
+    'ava runs these without asking, from approvals.commands in the daemon\'s config:',
+    '    make\\u001b[8m',
+    'ava may do this unattended, beyond the built-in safe list (from the daemon at http://127.0.0.1:4123):',
+    '  tools',
+    '    web.fetch\\u0008\\u0008 (pkg\\u202e)  (granted 2026-09-07T01:00:00.000Z\\u001bc by U1\\u0007)  — stale: gone\\n  sites',
+    '  commands by name (any arguments, inside its workspace)',
+    '    grep\\u001b[2K  (granted 2026-10-18T01:00:00.000Z\\r by U2\\u009b)',
+    '  commands',
+    '    git \\u001bc',
+    '  sites',
+    '    https://app.example.com\\u001b[1A',
+    '  conversations',
+    '    slack:C-ENG\\u001b]0;retitled\\u0007 (message.send)  (granted 2026-10-12T00:00:00.000Z\\u2028 by U3\\u001b]0;x\\u0007)  — stale: moved\\u001b[8m',
+    'Take one back: stratus grants revoke ava --tool <name> | --scope "<command>" | --origin <origin> | --destination <channel:id>',
+    '',
+  ]);
+  // JSON is unchanged: it escapes them already, and gives each as stored.
+  const asJson = createStreams();
+  assert.equal(await runCli({ argv: ['grants', 'ava', '--format', 'json'], streams: asJson.streams, env: { ...env, fetch: gateway.fetchImpl } }), 0);
+  assert.deepEqual((JSON.parse(asJson.output.stdout) as { scopes: Array<{ description: string }> }).scopes.map((row) => row.description), ['git \u001bc']);
+  await rm(home, { recursive: true, force: true });
+});
+
 test('parseCommand parses skill reload, restart, and skill add --no-reload', () => {
   assert.deepEqual(parseCommand(['skill', 'reload']), { command: 'skill-reload' });
   assert.deepEqual(parseCommand(['skill', 'reload', '--gateway', 'http://h:1', '--token', 't']), {

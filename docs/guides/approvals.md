@@ -879,6 +879,13 @@ stratus grants revoke blair --origin https://app.example.com
 stratus grants revoke blair --destination slack:C0123ABCD   # every tool granted on that conversation
 ```
 
+The listing spells out control characters (`\n`, `\u001b`), since some of
+what it shows is what an agent wrote: the arguments of a command it ran, a
+conversation it named. So a grant can't clear, hide or rewrite the rows
+around it in your terminal. To revoke one of those, pass the characters
+themselves (`--scope $'git \x1bc'` in bash or zsh); `stratus grants blair
+--format json` gives each grant as stored.
+
 With a daemon serving, both go through its control API (`GET
 /agents/:id/grants` and `POST /agents/:id/grants/revoke` — see the
 [control API README](../../packages/control-api/README.md)), and a revoke
