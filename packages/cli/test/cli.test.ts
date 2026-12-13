@@ -11969,7 +11969,7 @@ test('service install refuses a config the daemon could not parse', async () => 
   // daemon in a loop as it exits on the unreadable config.
   assert.equal(exitCode, 1);
   assert.deepEqual(calls, []);
-  assert.match(output.stderr, /cannot be used/);
+  assert.match(output.stderr, /can't be used/);
   assert.match(output.stderr, /restarted in a loop/);
 });
 
@@ -12136,7 +12136,58 @@ test('a broken global config blocks the install even behind a valid project conf
 
   assert.equal(exitCode, 1);
   assert.deepEqual(calls, []);
-  assert.match(output.stderr, /Not installing: Could not use config .*config\.json/);
+  assert.match(output.stderr, /Not installing: .*config\.json can't be used \(/);
+});
+
+test('service install names a config it refuses once, and says it can\'t be used', async () => {
+  // The error's own message already names the file, so putting it after
+  // the path named it twice; and each refusal had its own wording.
+  const cases: Array<[string, (home: string, project: string) => Promise<{ argv: string[]; refused: string }>]> = [
+    ['a --config file with a bad setting', async (_home, project) => {
+      await writeFile(path.join(project, 'bad.json'), JSON.stringify({ maxTurns: 0 }));
+      return { argv: ['--config', './bad.json'], refused: path.join(project, 'bad.json') };
+    }],
+    ['a --config file of broken JSON', async (_home, project) => {
+      await writeFile(path.join(project, 'broken.json'), '{ not json');
+      return { argv: ['--config', './broken.json'], refused: path.join(project, 'broken.json') };
+    }],
+    ['a directory where the global config belongs', async (home) => {
+      await mkdir(path.join(home, '.stratus', 'config.json'), { recursive: true });
+      return { argv: [], refused: path.join(home, '.stratus', 'config.json') };
+    }],
+    ['a broken global config behind a valid project one', async (home, project) => {
+      await writeFile(path.join(project, 'stratus.config.json'), JSON.stringify({ provider: 'demo' }));
+      await mkdir(path.join(home, '.stratus'), { recursive: true });
+      await writeFile(path.join(home, '.stratus', 'config.json'), '{ not json');
+      return { argv: [], refused: path.join(home, '.stratus', 'config.json') };
+    }],
+  ];
+  for (const [label, arrange] of cases) {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+    const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-'));
+    const { argv, refused } = await arrange(home, project);
+    const calls: string[] = [];
+    const { streams, output } = createStreams();
+    const exitCode = await runCli({
+      argv: ['service', 'install', ...argv],
+      streams,
+      env: {
+        cwd: project,
+        homeDir: home,
+        processEnv: {},
+        serviceRunner: async (command, args) => { calls.push([command, ...args].join(' ')); return { code: 0, stdout: '', stderr: '' }; },
+      },
+    });
+    const where = `${label}: ${output.stderr}`;
+    assert.equal(exitCode, 1, where);
+    assert.deepEqual(calls, [], where);
+    assert.equal(output.stderr.split(refused).length - 1, 1, where);
+    assert.match(
+      output.stderr,
+      new RegExp(`^Not installing: ${refused.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} can't be used \\([^\\n]+\\)\\.$`, 'm'),
+      where,
+    );
+  }
 });
 
 test('the unit keeps the node flags the entrypoint needs', async () => {

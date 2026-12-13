@@ -239,7 +239,8 @@ test('an unreadable config is left alone, and the soul is still written', async 
 
   await assertStratusSoul(env);
   assert.equal(await readFile(globalConfigPath(env), 'utf8'), '{ not json');
-  assert.match(detail, /could not read/);
+  assert.match(detail, /config\.json can't be used \(.+\), so stratus was not made the default agent there/);
+  assert.equal(detail.split(globalConfigPath(env)).length - 1, 1, detail);
 });
 
 test('a second run writes nothing and says nothing', async () => {
@@ -309,7 +310,7 @@ for (const [label, raw] of [['an array', '[]'], ['null', 'null'], ['a number', '
 
     await assertStratusSoul(env);
     assert.equal(await readFile(globalConfigPath(env), 'utf8'), raw);
-    assert.match(detail, /could not read/);
+    assert.match(detail, /config\.json can't be used \(it is not a JSON object\), so stratus was not made the default agent there/);
   });
 }
 
@@ -468,6 +469,8 @@ test('a STRATUS_CONFIG config that cannot be read is named, and the rest still h
 
   await assertStratusSoul(env);
   assert.deepEqual(await readConfig(env), { soul: ownSoul(env) });
-  assert.match(detail, /could not read/);
-  assert.match(detail, /etc\/stratus\.json/);
+  // A directory: Node's own message names the path again after its
+  // errno text, so the reason is put in words that don't.
+  assert.match(detail, /etc\/stratus\.json can't be used \(.+\), so stratus was not made the default agent there/);
+  assert.equal(detail.split(pinnedPath).length - 1, 1, detail);
 });

@@ -270,6 +270,37 @@ test('people add leaves a config it cannot read, or one that does not validate, 
   }
 });
 
+test('people add and remove name a config they cannot use once, and say it cannot be used', async () => {
+  // A file with a bad setting reads fine, so "could not read" sent people
+  // looking at permissions; and the error's own message already names the
+  // file, so putting it after the path named it twice.
+  const cases: Array<[string, string | undefined]> = [
+    ['a bad setting', JSON.stringify({ maxTurns: 0 })],
+    ['broken JSON', '{ "principals": '],
+    ['a directory', undefined],
+  ];
+  for (const [label, original] of cases) {
+    for (const action of ['add', 'remove']) {
+      const { configPath, env } = await homeWith(original);
+      if (original === undefined) {
+        await mkdir(configPath);
+      }
+      const result = await run(['people', action, 'U01AAAAAA'], env);
+      const where = `${action}, ${label}: ${result.stderr}`;
+      assert.equal(result.code, 1, where);
+      assert.equal(result.stderr.split(configPath).length - 1, 1, where);
+      assert.match(
+        result.stderr,
+        new RegExp(`^${configPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} can't be used \\([^\\n]+\\), so it was left untouched\\. Fix it, then try again\\.$`, 'm'),
+        where,
+      );
+      if (original !== undefined) {
+        assert.equal(await readFile(configPath, 'utf8'), original, where);
+      }
+    }
+  }
+});
+
 test('people add writes the config STRATUS_CONFIG names, not a project file in the working directory', async () => {
   const { home, env } = await homeWith({});
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-people-project-'));

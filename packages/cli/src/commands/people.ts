@@ -7,6 +7,7 @@
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  ConfigFileError,
   globalConfigPath,
   readNonEmptyString,
   readProcessEnv,
@@ -365,7 +366,10 @@ export const runPeople = async (command: ParsedPeopleCommand, streams: CliStream
     validateConfigFile(parsed, configPath);
     config = parsed as Raw;
   } catch (error) {
-    writeLine(streams.stderr, `Could not read ${configPath} (${error instanceof Error ? error.message : String(error)}), so it was left untouched. Fix it, then try again.`);
+    // In the words run and serve use: a file with a bad setting reads fine,
+    // and the error's own message already names the file.
+    const { reason } = error instanceof ConfigFileError ? error : new ConfigFileError(configPath, error);
+    writeLine(streams.stderr, `${configPath} can't be used (${reason}), so it was left untouched. Fix it, then try again.`);
     return 1;
   }
 

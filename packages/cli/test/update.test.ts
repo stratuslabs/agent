@@ -819,7 +819,8 @@ test('update refuses before stopping anything when the unit\'s trusted config wi
     },
   });
   assert.equal(code, 1);
-  assert.match(output.stderr, /Not updating: .*pinned\.json/);
+  assert.match(output.stderr, /^Not updating: .*pinned\.json can't be used \([^\n]+\)\.$/m);
+  assert.equal(output.stderr.split(pinned).length - 1, 1, output.stderr);
   assert.ok(!calls.some((call) => / stop /.test(` ${call} `)), calls.join('\n'));
   assert.ok(!output.stdout.includes('Stopping stratusd'), output.stdout);
 });
@@ -846,7 +847,8 @@ test('service start refuses a unit whose trusted config will not load', async ()
     env: { homeDir: home, cwd: home, processEnv: {}, servicePlatform: 'linux', serviceRunner: runner, serviceSleep: noServiceWait },
   });
   assert.equal(code, 1);
-  assert.match(output.stderr, /Not starting: .*pinned\.json/);
+  assert.match(output.stderr, /^Not starting: .*pinned\.json can't be used \([^\n]+\)\.$/m);
+  assert.equal(output.stderr.split(pinned).length - 1, 1, output.stderr);
   assert.ok(!calls.some((call) => /\bstart\b/.test(call)), calls.join('\n'));
 });
 
