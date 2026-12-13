@@ -36,7 +36,7 @@ import {
   runningGatewayBase,
   serviceEnvFor,
 } from '../daemon.ts';
-import { installedUnitConfigError } from './service.ts';
+import { installedUnitConfigError, unusableConfig } from './service.ts';
 import type { CliStreams, CliEnvironment, UpdateResume } from '../environment.ts';
 import { asSentence, writeLine, pathExists } from '../io.ts';
 import {
@@ -540,7 +540,7 @@ const runUpdateSteps = async (
     const unitError = await installedUnitConfigError(env, serviceEnv);
     if (unitError) {
       return refuse([
-        `Not updating: ${unitError.message}`,
+        `Not updating: ${unusableConfig(unitError)}`,
         resume === undefined
           ? 'The updated daemon would refuse to start on it, so nothing was stopped. Fix the file and run `stratus update` again.'
           : 'The updated daemon would refuse to start on it. Fix the file and run `stratus update` again.',
