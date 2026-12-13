@@ -6354,7 +6354,7 @@ test('doctor with agents but no default says run and chat need --soul, and is no
 // part a reading of the files cannot see.
 const doctorAgainstDaemon = async (
   daemon: 'none' | 'unreachable' | 'wedged' | 'rejects-token' | ((configPath: string, configSha: string) => Record<string, unknown>),
-  options: { gatewayInfo?: string; processEnv?: Record<string, string>; argv?: string[]; agent?: true } = {},
+  options: { gatewayInfo?: string; processEnv?: Record<string, string>; argv?: string[]; agent?: true; token?: 'missing' | 'unreadable' } = {},
 ) => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
@@ -6371,7 +6371,12 @@ const doctorAgainstDaemon = async (
   const configSha = createHash('sha256').update(await readFile(configPath, 'utf8')).digest('hex');
   const calls: string[] = [];
   if (daemon !== 'none') {
-    await writeFile(path.join(home, '.stratus', 'gateway-token'), 'doctor-token\n');
+    if (options.token === undefined) {
+      await writeFile(path.join(home, '.stratus', 'gateway-token'), 'doctor-token\n');
+    } else if (options.token === 'unreadable') {
+      // A directory where the file belongs: reading it fails (EISDIR) even as root.
+      await mkdir(path.join(home, '.stratus', 'gateway-token'));
+    }
     await writeFile(path.join(home, '.stratus', 'gateway.json'), options.gatewayInfo ?? JSON.stringify({ url: 'http://127.0.0.1:9', host: '127.0.0.1', port: 9 }));
   }
   const authorizations: string[] = [];
@@ -6570,6 +6575,40 @@ test('doctor says once, in its own sentence, why a published daemon did not answ
     assert.equal(problem.split('`stratus logs`').length - 1, 1, `${daemon}: ${problem}`);
     assert.doesNotMatch(problem, /control-api|--token|STRATUS_GATEWAY_TOKEN|Is stratusd running/, `${daemon}: ${problem}`);
   }
+});
+
+test('doctor says a published daemon was not asked when its token file is missing or unreadable', async () => {
+  for (const token of ['missing', 'unreadable'] as const) {
+    // The daemon would answer: what stops doctor is the token, read first.
+    const { exitCode, output, calls, home } = await doctorAgainstDaemon(() => ({}), { token });
+    assert.equal(exitCode, 1, output.stdout);
+    assert.deepEqual(calls, [], `${token}: doctor asked the daemon without a token`);
+    const tokenPath = path.join(home, '.stratus', 'gateway-token');
+    assert.match(output.stdout, /daemon {4}published at http:\/\/127\.0\.0\.1:9, not asked: doctor cannot read its token/, token);
+    assert.doesNotMatch(output.stdout, /did not answer|left over from one that did not stop cleanly/, token);
+    const problem = output.stdout.split('\n').find((line) => line.includes(tokenPath)) ?? '';
+    assert.ok(
+      problem.includes(token === 'missing' ? `but ${tokenPath} is missing` : `but ${tokenPath} cannot be read (EISDIR)`),
+      `${token}: ${problem}`,
+    );
+    assert.match(problem, /so doctor could not ask it anything/, token);
+    if (token === 'missing') {
+      // A start writes a new one; each remedy once, and the one that
+      // cannot work here is named as such.
+      assert.equal(problem.split('`stratus service stop`').length - 1, 1, problem);
+      assert.match(problem, /`stratus serve`/);
+      assert.match(problem, /`stratus restart` needs the token too/);
+    } else {
+      // A start would fail on the same file: no restart advice.
+      assert.match(problem, /Check its owner and permissions/);
+      assert.doesNotMatch(problem, /stratus service|stratus serve|stratus restart/);
+    }
+  }
+  const { output } = await doctorAgainstDaemon(() => ({}), { token: 'missing', argv: ['doctor', '--format', 'json'] });
+  assert.deepEqual(
+    (JSON.parse(output.stdout) as { daemon: unknown }).daemon,
+    { state: 'unreachable', url: 'http://127.0.0.1:9', tokenUnreadable: true },
+  );
 });
 
 test('doctor against a real daemon: what it warned at start stays a problem after the file is fixed', async () => {
