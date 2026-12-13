@@ -47,7 +47,7 @@ import { homebrewNodeLink, readServiceCommand, readServiceStatus, recentServiceO
 import { callRunningGateway, EXPOSED_API_WARNING_PREFIX, GatewayCallError, gatewayErrorMessage, RESTART_FOR_TOKEN_ADVICE, serviceEnvFor, unpublishedDaemon } from '../daemon.ts';
 import { configDigest } from '../config-digest.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine, pathExists } from '../io.ts';
+import { asSentence, writeLine, pathExists } from '../io.ts';
 import { ignoredConfigRemedy } from '../runtime.ts';
 import { loadSlackAdapter } from '../loaders.ts';
 import { companionsBehindMessage, readCompanions } from '../companions.ts';
@@ -1211,7 +1211,7 @@ export const runDoctor = async (
   env: CliEnvironment = {},
 ): Promise<number> => {
   const report = await collectDoctorReport(command, (message) => {
-    writeLine(streams.stderr, `Warning: ${message}.`);
+    writeLine(streams.stderr, `Warning: ${asSentence(message)}`);
   }, env);
 
   if (command.format === 'json') {

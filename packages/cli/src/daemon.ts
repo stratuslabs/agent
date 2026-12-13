@@ -12,6 +12,7 @@ import {
 } from '@stratusagent/state';
 import { packageInstalled } from './loaders.ts';
 import { CLI_VERSION } from './npm.ts';
+import { asSentence } from './io.ts';
 import type { ServiceEnvironment } from './service.ts';
 
 /**
@@ -222,12 +223,6 @@ export const callRunningGateway = async (
     );
   }
   return response;
-};
-
-/** `text` ending in a full stop, so a sentence that follows it does not run into it. */
-export const asSentence = (text: string): string => {
-  const trimmed = text.trimEnd();
-  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 };
 
 /**

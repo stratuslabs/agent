@@ -29,7 +29,6 @@ import {
   type ServiceActionResult,
 } from '../service.ts';
 import {
-  asSentence,
   callRunningGateway,
   gatewayErrorMessage,
   gatewayFailureReason,
@@ -39,7 +38,7 @@ import {
 } from '../daemon.ts';
 import { installedUnitConfigError } from './service.ts';
 import type { CliStreams, CliEnvironment, UpdateResume } from '../environment.ts';
-import { writeLine, pathExists } from '../io.ts';
+import { asSentence, writeLine, pathExists } from '../io.ts';
 import {
   defaultPackageVersionFetcher,
   compareVersions,

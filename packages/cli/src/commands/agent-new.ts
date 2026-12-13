@@ -15,7 +15,7 @@ import {
   type StratusProviderName,
 } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment, CliConfigFile } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { asSentence, writeLine } from '../io.ts';
 import type { ParsedAgentNewCommand } from '../parse.ts';
 import { quoteShellArg, stratusHeaderLines, createSetupPrompter } from '../prompter.ts';
 import { DEFAULT_SOUL_STARTER } from './setup.ts';
@@ -138,7 +138,7 @@ export const runAgentNew = async (
       // Creating an agent must not be blocked by a broken config — it only
       // feeds the soul's provider/model hint, so fall back to defaults.
       const { location: configLocation, config: activeConfig } = await discoverActiveConfig(env, (message) => {
-        writeLine(streams.stdout, `Note: ${message}.`);
+        writeLine(streams.stdout, `Note: ${asSentence(message)}`);
       });
       const pin = soulPinForNewAgent(activeConfig, processEnv);
       const soulProvider = pin.provider;
@@ -216,7 +216,7 @@ export const runAgentNew = async (
     // named it keeps the Claude pin this has always printed. Notes go to
     // stderr: stdout is the soul file.
     const { config: activeConfig } = await discoverActiveConfig(env, (message) => {
-      writeLine(streams.stderr, `Note: ${message}.`);
+      writeLine(streams.stderr, `Note: ${asSentence(message)}`);
     });
     const pin = soulPinForNewAgent(activeConfig, readProcessEnv(env));
     streams.stdout.write(formatSoul({

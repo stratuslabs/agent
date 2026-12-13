@@ -15740,6 +15740,32 @@ test('stratus memory reads that find nothing for an id no agent has say it is no
   assert.equal(broken.output.stderr, '');
 });
 
+test('CLI warnings end in one full stop, whether or not the message brought its own', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-warning-stop-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'ava.md'), '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  // A soul the roster skips: its load error is a sentence that ends in a full stop.
+  await writeFile(path.join(home, '.stratus', 'agents', 'bad.md'), '---\nname: Bad\nid: ../bad\n---\n\nYou are Bad.\n');
+  // A config the commands ignore: that warning has no full stop of its own.
+  await writeFile(path.join(home, '.stratus', 'config.json'), '{ nope');
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+
+  for (const argv of [['agents'], ['doctor']]) {
+    const run = createStreams();
+    await runCli({ argv, streams: run.streams, env });
+    const warnings = run.output.stderr.split('\n').filter((line) => line.startsWith('Warning: '));
+    const skipped = warnings.find((line) => line.includes('bad.md'));
+    assert.ok(skipped, `${argv.join(' ')}: ${run.output.stderr}`);
+    assert.match(skipped, /not just labels\.$/, argv.join(' '));
+    const ignored = warnings.find((line) => line.includes('ignoring unreadable config'));
+    assert.ok(ignored, `${argv.join(' ')}: ${run.output.stderr}`);
+    assert.match(ignored, /[^.]\.$/, argv.join(' '));
+    for (const line of warnings) {
+      assert.doesNotMatch(line, /\.\.$/, argv.join(' '));
+    }
+  }
+});
+
 test('stratus memory search, pin, forget, and audit work the record the way the agent’s own tools do', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-memory-quality-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });
