@@ -532,7 +532,7 @@ test('a whitelist.json that is a symlink is refused, even inside a real director
 // renamed into place. Rewritten in place, a write that failed partway (a
 // full disk, a file-size limit) cut the list short, and the next read
 // ignored every grant it held.
-type HandleProto = { sync: () => Promise<void>; stat: () => Promise<{ ino: number }> };
+type HandleProto = { sync: () => Promise<void>; stat: () => Promise<{ ino: number; isDirectory: () => boolean }> };
 
 const handleProto = async (): Promise<HandleProto> => {
   const probe = await open(path.join(await newDirectory(), 'probe'), 'w');
@@ -610,4 +610,33 @@ test('a grant change keeps the file owner-only under any umask, and keeps its gr
   const after = await stat(file);
   assert.equal(after.mode & 0o777, 0o600);
   assert.equal(after.gid, other ?? gid, 'the group the file had');
+});
+
+test('a revoke whose directory flush fails after the rename is reported, and the store follows the file', async (t) => {
+  // The rename has already put the new list in place when the directory is
+  // flushed. Keeping the old list cached would leave the daemon honoring a
+  // grant the file no longer holds, after telling the operator the revoke
+  // failed.
+  const directory = await realpath(await newDirectory());
+  const store = createFileCommandWhitelist({ directory, stateHome: path.dirname(directory) });
+  await store.rememberTool('ava', { tool: 'web.fetch', package: 'p', grantedAt: '2026-09-07T01:00:00.000Z' });
+  await store.rememberTool('ava', { tool: 'web.search', package: 'p', grantedAt: '2026-09-07T02:00:00.000Z' });
+
+  const proto = await handleProto();
+  const { sync } = proto;
+  t.mock.method(proto, 'sync', async function (this: HandleProto) {
+    if ((await this.stat()).isDirectory()) {
+      throw Object.assign(new Error('directory flush failed'), { code: 'EIO' });
+    }
+    return sync.call(this);
+  });
+  await assert.rejects(
+    store.forgetTool('ava', 'web.fetch'),
+    /was saved, but its directory could not be flushed \(directory flush failed\), so the change may not survive a crash\./,
+  );
+  t.mock.restoreAll();
+
+  const onDisk = await createFileCommandWhitelist({ directory, stateHome: path.dirname(directory) }).grantsFor('ava');
+  assert.deepEqual(onDisk.tools.map((grant) => grant.tool), ['web.search'], 'the revoke reached the file');
+  assert.deepEqual((await store.grantsFor('ava')).tools.map((grant) => grant.tool), ['web.search'], 'and the store says what the file says');
 });

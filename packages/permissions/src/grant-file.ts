@@ -32,6 +32,19 @@ const syncDirectory = async (directory: string): Promise<void> => {
 };
 
 /**
+ * The new grant file is in place, and only the flush that makes its name
+ * survive a crash failed. Its own type, because the caller's view of the
+ * grants must then follow the file, which already holds the change.
+ */
+export class GrantFileUnflushedError extends Error {
+  constructor(file: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(`${file} was saved, but its directory could not be flushed (${reason}), so the change may not survive a crash.`, { cause });
+    this.name = 'GrantFileUnflushedError';
+  }
+}
+
+/**
  * Replaces a grant file with `body`, owner-only: written beside it,
  * flushed, and renamed over it, never truncated and rewritten in place.
  *
@@ -86,9 +99,13 @@ export const replaceGrantFile = async (file: string, body: string): Promise<void
     // The open's mode passes through the umask: set it exactly.
     await chmod(temporary, 0o600);
     await rename(temporary, file);
-    await syncDirectory(path.dirname(file));
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;
+  }
+  try {
+    await syncDirectory(path.dirname(file));
+  } catch (error) {
+    throw new GrantFileUnflushedError(file, error);
   }
 };

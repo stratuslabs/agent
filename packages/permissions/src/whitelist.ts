@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { assertDerivedStatePath } from './state-directory.ts';
-import { replaceGrantFile } from './grant-file.ts';
+import { GrantFileUnflushedError, replaceGrantFile } from './grant-file.ts';
 
 import { describeCommandScope, parseCommandScope, sameScope, type CommandScope } from './commands.ts';
 import { parseCommandNameGrant, type CommandNameGrant } from './compound.ts';
@@ -566,29 +566,40 @@ export const createFileCommandWhitelist = (options: {
     };
     const body = `${JSON.stringify(file, null, 2)}\n`;
     const current = whitelistPathFor(options.directory, agentId);
-    if (target === current) {
-      // The agent's own directory, owner-only like every other per-agent
-      // resource: it holds what this agent may do unattended.
-      //
-      // Never a symlink — see `isSymlinkedStateDirectory`. This is the call
-      // site where following one is worst: a link into another agent's
-      // directory makes two identities resolve the same `whitelist.json`,
-      // so each inherits what the other was granted unattended and a
-      // revocation for one silently revokes for both.
-      const directory = path.dirname(target);
-      await assertDerivedStatePath(options.stateHome, directory, 'directory');
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      // `mkdir`'s mode applies only to what it creates, so an `agents/<id>/`
-      // an older build or an operator already left is whatever it was — and
-      // this file is the one saying what the agent may do unattended, so a
-      // group- or world-writable directory lets another local account
-      // replace it wholesale and hand the agent grants nobody approved.
-      // The memory and session stores tighten on the same reasoning; this
-      // was the third site of that rule and the one it mattered most at.
-      await chmod(directory, 0o700);
-      await replaceGrantFile(target, body);
-    } else {
-      await writeLegacy(target, current, body);
+    try {
+      if (target === current) {
+        // The agent's own directory, owner-only like every other per-agent
+        // resource: it holds what this agent may do unattended.
+        //
+        // Never a symlink — see `isSymlinkedStateDirectory`. This is the call
+        // site where following one is worst: a link into another agent's
+        // directory makes two identities resolve the same `whitelist.json`,
+        // so each inherits what the other was granted unattended and a
+        // revocation for one silently revokes for both.
+        const directory = path.dirname(target);
+        await assertDerivedStatePath(options.stateHome, directory, 'directory');
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        // `mkdir`'s mode applies only to what it creates, so an `agents/<id>/`
+        // an older build or an operator already left is whatever it was — and
+        // this file is the one saying what the agent may do unattended, so a
+        // group- or world-writable directory lets another local account
+        // replace it wholesale and hand the agent grants nobody approved.
+        // The memory and session stores tighten on the same reasoning; this
+        // was the third site of that rule and the one it mattered most at.
+        await chmod(directory, 0o700);
+        await replaceGrantFile(target, body);
+      } else {
+        await writeLegacy(target, current, body);
+      }
+    } catch (error) {
+      if (error instanceof GrantFileUnflushedError) {
+        // The new list is already in place; only the flush after the rename
+        // failed. A cache still holding the old list would keep honoring a
+        // grant the file no longer has, so it follows the file here too, and
+        // the caller still hears that the change may not survive a crash.
+        cache.set(agentId, Promise.resolve(grants));
+      }
+      throw error;
     }
     // The cache is updated only once the file holds the same thing, and the
     // direction that matters is revocation. Updating it first meant a write
