@@ -70,8 +70,10 @@ export const discoverConfigLocation = async (
     return { location: { path: projectPath, trusted: false } };
   } catch (error) {
     if ((error as ConfigFileError).code !== 'ENOENT') {
-      const cause = error instanceof ConfigFileError ? error.cause : error;
-      skipped = { path: projectPath, reason: cause instanceof Error ? cause.message : String(cause) };
+      const reason = error instanceof ConfigFileError
+        ? error.reason
+        : error instanceof Error ? error.message : String(error);
+      skipped = { path: projectPath, reason };
     }
   }
 

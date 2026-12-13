@@ -629,8 +629,10 @@ export const collectDoctorReport = async (
         present.push(candidate);
       } catch (error) {
         if ((error as ConfigFileError).code !== 'ENOENT') {
-          const cause = error instanceof ConfigFileError ? error.cause : error;
-          skippedProject = { path: candidate.path, reason: cause instanceof Error ? cause.message : String(cause) };
+          const reason = error instanceof ConfigFileError
+            ? error.reason
+            : error instanceof Error ? error.message : String(error);
+          skippedProject = { path: candidate.path, reason };
         }
       }
       continue;
@@ -645,7 +647,7 @@ export const collectDoctorReport = async (
         // candidate, so discovery stops: a lower-priority file that a real
         // run never reaches must not be reported as the config in use.
         unreadable = candidate;
-        problems.push(`${candidate.path} exists but cannot be read (${(error as Error).message}). Every run fails here — discovery never reaches a lower-priority config.`);
+        problems.push(`${candidate.path} exists but cannot be read (${new ConfigFileError(candidate.path, error).reason}). Every run fails here — discovery never reaches a lower-priority config.`);
         break;
       }
       if (explicit) {
