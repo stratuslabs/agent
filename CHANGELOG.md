@@ -103,23 +103,43 @@ Older releases are listed on
 
 ### Fixed
 
+- **A full disk can't leave an agent's files unreadable.** A write that
+  failed partway (a full disk, a file-size limit) used to leave a file cut
+  short. Soul edits from `stratus skill add --agent` and the control API
+  (behind the dashboard's soul editor), and changes to an agent's standing
+  grants in `whitelist.json`, now write a flushed copy beside the file and
+  rename it into place, keeping its mode, owner and group, so the file
+  holds the old version or the new one. Before, a cut-short soul loaded
+  with most of its instructions silently gone, and a cut-short grant file
+  made the agent ignore every standing grant until someone repaired it by
+  hand. A memory record cut short is now blanked, so the rest of the
+  agent's memory stays readable instead of every recall failing. Slack's
+  list of messages kept during a restart is flushed to disk, so a crash
+  right after a restart can't empty it and leave those messages
+  unanswered.
 - **`stratus setup` no longer wipes a config it can't use.** Run against a
   config with one bad value or broken JSON, setup warned, started fresh,
   and on save replaced the file, dropping its people, approvals, plugins
   and Slack settings. It now refuses before any menu, exits 1 and leaves the
   file untouched.
-- **What an agent or a skill wrote can't rewrite your terminal.** Control
-  characters, including escape sequences and right-to-left overrides, are
-  now spelled out (`\u001b`, `‮`) in `stratus schedules`, `stratus
-  grants`, the terminal approval prompt in `stratus chat` and `stratus run`,
-  `stratus skill add`, `skills` and `skill validate`, `stratus logs`, a
-  foreground `stratus serve`, `stratus doctor`, and every `Warning:` and
-  `Error:` line. Before, a schedule's prompt could hide part of itself or
-  print a row for a schedule that doesn't exist, a command in an approval
-  prompt could make the prompt show a different command, and a skill's
-  description could hide half of itself from the person installing it. The
-  approval reviewer's one-line reason now also drops the left-to-right and
+- **What an agent or a skill wrote can't rewrite your terminal or disguise
+  an approval.** Control characters, including escape sequences and
+  right-to-left overrides, are now spelled out (`\u001b`, `\u202e`) in
+  `stratus schedules`, `stratus grants`, the terminal approval prompt in
+  `stratus chat` and `stratus run`, the Slack approval prompt, `stratus
+  skill add`, `skills` and `skill validate`, `stratus logs`, a foreground
+  `stratus serve`, `stratus doctor`, and every `Warning:` and `Error:`
+  line. Before, a schedule's prompt could hide part of itself or print a
+  row for a schedule that doesn't exist, a command in an approval prompt
+  could make the prompt show a different command, and a skill's description
+  could hide half of itself from the person installing it. The call a Slack
+  approval prompt shows still parses back to the exact call. The approval
+  reviewer's one-line reason now also drops the left-to-right and
   right-to-left marks.
+- **Slack approval prompts stay inside Slack's limit.** The call a prompt
+  shows is now measured after Slack's own escaping, so a long call full of
+  `&`, `<` or `>` (an `&&` chain, a heredoc of HTML) is cut, with the
+  notice, before it passes Slack's 3,000-character section limit.
 - **Paths whose name starts with two dots count as inside their folder.**
   Six path checks read a name like `..bin` as outside its folder. That could
   leave such a workspace folder on a command's `PATH`, skip a sandbox deny
