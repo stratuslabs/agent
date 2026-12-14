@@ -350,6 +350,57 @@ test('a link is read from the characters its destination was written with', () =
   ]);
 });
 
+test('a link holds its whole address and label, whatever characters they have', () => {
+  // Slack ends `<address|label>` at the first `>` and splits it at the first
+  // `|`, and copied in as written, a label naming a menu path or an address
+  // with a pipe in its query was cut short: the link stopped at "Settings "
+  // or pointed at half the address. Inside a link, the label's `<` and `>`
+  // are written as the entities Slack shows as those characters, and the
+  // address's `|`, `<` and `>` are percent-encoded, which every browser and
+  // server reads as the same address.
+  converts([
+    ['[Settings > API keys](https://console.example/keys)', '<https://console.example/keys|Settings &gt; API keys>'],
+    ['[a < b](https://x.example/y)', '<https://x.example/y|a &lt; b>'],
+    ['[run `a > b`](https://x.example/y)', '<https://x.example/y|run `a &gt; b`>'],
+    ['[**a > b**](https://x.example/y)', '<https://x.example/y|*a &gt; b*>'],
+    // Slack markup can't work inside a link's label, and its `>` ended the link.
+    ['[ask <@U123>](https://x.example/y)', '<https://x.example/y|ask &lt;@U123&gt;>'],
+    ['[fonts](https://fonts.googleapis.com/css?family=Roboto|Open+Sans)', '<https://fonts.googleapis.com/css?family=Roboto%7COpen+Sans|fonts>'],
+    ['[x](https://a.example/b>c)', '<https://a.example/b%3Ec|x>'],
+    ['[x](https://a.example/b<c)', '<https://a.example/b%3Cc|x>'],
+    ['[x](mailto:a@b.example?subject=a|b)', '<mailto:a@b.example?subject=a%7Cb|x>'],
+    // Slack splits at the first `|`, so one in the label is already the label's.
+    ['[a | b](https://x.example/y)', '<https://x.example/y|a | b>'],
+    // What needs nothing stays exactly as it was.
+    ['[x](https://a.example/b%7Cc)', '<https://a.example/b%7Cc|x>'],
+    ['[AT&T](https://x.example/?a=1&b=2)', '<https://x.example/?a=1&b=2|AT&T>'],
+    // Outside a link, nothing changes.
+    ['a > b and <@U1>', 'a > b and <@U1>'],
+    ['https://a.example/b|c and more', '<https://a.example/b>|c and more'],
+  ]);
+  // And read back the way Slack reads it, so the check doesn't only agree
+  // with the strings above: the first `>` ends the link, the first `|`
+  // splits it, and what's left is the address and the label as written.
+  const slackReads = (text: string): { address: string; label: string } => {
+    const open = text.indexOf('<');
+    const close = text.indexOf('>', open);
+    const inside = text.slice(open + 1, close);
+    const bar = inside.indexOf('|');
+    return {
+      address: decodeURI(inside.slice(0, bar)),
+      label: inside.slice(bar + 1).replaceAll('&lt;', '<').replaceAll('&gt;', '>'),
+    };
+  };
+  for (const [label, address] of [
+    ['Settings > API keys', 'https://console.example/keys'],
+    ['<a> | <b>', 'https://x.example/y'],
+    ['x', 'https://fonts.googleapis.com/css?family=Roboto|Open+Sans|Lato'],
+    ['a > b', 'https://x.example/p>q|r<s'],
+  ]) {
+    assert.deepEqual(slackReads(toSlackMrkdwn(`see [${label}](${address}) here`)), { address, label });
+  }
+});
+
 test('a destination is an address, and its characters are not markup', () => {
   // A `*` in a path is part of the path. Left pairable it closed the bold
   // run that opened before the link, and the address went out as
