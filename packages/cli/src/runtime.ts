@@ -8,6 +8,7 @@ import {
   ToolRegistry,
   missingSkillRequirements,
   describeToolAllowlistFinding,
+  escapeControlCharacters,
   redactSecrets,
   unmatchedToolAllowlist,
   type AgentDefinition,
@@ -102,7 +103,8 @@ export const warnOnSkippedConfig = async (
   if (skipped !== undefined) {
     writeLine(
       streams.stderr,
-      `Warning: skipping ${skipped.path}, which can't be used (${skipped.reason}). `
+      // The reason can quote the file: Node's JSON errors do.
+      `Warning: skipping ${escapeControlCharacters(skipped.path)}, which can't be used (${escapeControlCharacters(skipped.reason)}). `
         + `This run uses ${location?.path ?? 'the built-in defaults'} instead.`,
     );
   }
@@ -457,7 +459,7 @@ export const createAgentRuntime = async (
         const secrets = await failureSecrets(session).catch(() => runtimeKeys);
         writeLine(
           streams.stderr,
-          `Warning: the default model failed (${redactSecrets(error instanceof Error ? error.message : String(error), secrets)}); falling back to ${fallback?.model ?? 'the fallback model'}.`,
+          `Warning: the default model failed (${escapeControlCharacters(redactSecrets(error instanceof Error ? error.message : String(error), secrets))}); falling back to ${fallback?.model ?? 'the fallback model'}.`,
         );
       },
       async (session, call, context) => {
@@ -522,7 +524,9 @@ export const createAgentRuntime = async (
     for (const { skill, missing } of missingSkillRequirements(agent, skills)) {
       writeLine(
         streams.stderr,
-        `Warning: agent ${agent.id} enables skill ${skill.id}, which expects tools the agent is not allowed: ${missing.join(', ')}`,
+        // `requires:` is the skill's own text, and a skill can come from
+        // someone else's repo.
+        `Warning: agent ${agent.id} enables skill ${skill.id}, which expects tools the agent is not allowed: ${escapeControlCharacters(missing.join(', '))}`,
       );
     }
 

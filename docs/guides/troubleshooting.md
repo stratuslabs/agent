@@ -118,6 +118,12 @@ problem doctor never found. `--format json` keeps the text as written,
 except a start warning, which is quoted into one of doctor's own sentences
 and so is spelled out there too.
 
+The `Warning:` and `Error:` lines that pass on a message from elsewhere
+are spelled out the same way: why a config file can't be used (Node's JSON
+errors quote the file), a skill's `requires:` entry, a provider's or the
+daemon's error. So are the error-log lines `stratus service start` and
+`install` show when the daemon didn't stay up.
+
 ## The usual suspects
 
 - **"Why is this using the demo provider?"** — run `stratus doctor`; some

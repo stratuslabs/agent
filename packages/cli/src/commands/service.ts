@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { escapeControlCharacters } from '@stratusagent/core';
 import {
   ConfigFileError,
   readNonEmptyString,
@@ -120,7 +121,7 @@ export const runService = async (
           // whoever installs from this folder may well mean that file.
           writeLine(
             streams.stderr,
-            `Warning: skipping ${skipped.path}, which can't be used (${skipped.reason}). `
+            `Warning: skipping ${escapeControlCharacters(skipped.path)}, which can't be used (${escapeControlCharacters(skipped.reason)}). `
               + `The daemon will skip it too and use ${location?.path ?? 'the built-in defaults'}; fix it or remove it.`,
           );
         }
