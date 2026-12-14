@@ -51,8 +51,21 @@ export interface WebPluginConfig extends JsonObject {
   userAgent?: string;
 }
 
+/**
+ * A limit under one counts as not set, as zero does. The manifest holds
+ * the operator's limits to whole numbers, but a call's own `maxBytes` is
+ * any number, and 0.5 used to return an empty body marked truncated.
+ */
 const asNumber = (value: unknown, fallback: number): number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+  typeof value === 'number' && Number.isFinite(value) && value >= 1 ? value : fallback;
+
+/**
+ * `maxRedirects` is the one limit where zero means something: follow none,
+ * so the first redirect is refused. It used to count as not set, and the
+ * default five applied to an operator who had turned redirects off.
+ */
+const asRedirectLimit = (value: unknown, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
 
 /**
  * A per-call `maxBytes` may narrow the operator's cap, never raise it. A
@@ -73,7 +86,7 @@ const settingsFor = (config: JsonObject, session: Session) => {
     maxBytes: asNumber(resolved.maxBytes, DEFAULT_MAX_BYTES),
     maxChars: asNumber(resolved.maxChars, DEFAULT_MAX_CHARS),
     timeoutMs: asNumber(resolved.timeoutMs, DEFAULT_TIMEOUT_MS),
-    maxRedirects: asNumber(resolved.maxRedirects, DEFAULT_MAX_REDIRECTS),
+    maxRedirects: asRedirectLimit(resolved.maxRedirects, DEFAULT_MAX_REDIRECTS),
     userAgent: typeof resolved.userAgent === 'string' ? resolved.userAgent : DEFAULT_USER_AGENT,
   };
 };
