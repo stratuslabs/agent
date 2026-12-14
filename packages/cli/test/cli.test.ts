@@ -13412,7 +13412,7 @@ test('stratus events renders each source from the daemon: last delivery, last re
 
   const down = createStreams();
   assert.equal(await runCli({ argv: ['events'], streams: down.streams, env }), 1);
-  assert.match(down.output.stderr, /stratusd is not serving/);
+  assert.match(down.output.stderr, /^Error: stratusd is not running for this home, .* The events port runs only inside a serving daemon\.\n$/);
   assert.equal(down.output.stdout, '');
 });
 
@@ -14568,13 +14568,13 @@ test('with no daemon, only skill reload mentions skills, and it names this home\
   for (const argv of [['sessions'], ['tasks'], ['restart'], ['session', 'rollover', 'sess-1']]) {
     const none = createStreams();
     assert.equal(await runCli({ argv, streams: none.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1, argv.join(' '));
-    assert.match(none.output.stderr, /^Error: no running daemon found/, argv.join(' '));
-    assert.match(none.output.stderr, /Start one with `stratus serve` or `stratus service start`\.\n$/, argv.join(' '));
+    assert.match(none.output.stderr, /^Error: stratusd is not running for this home/, argv.join(' '));
+    assert.match(none.output.stderr, /Start it with `stratus serve` or `stratus service start`\.\n$/, argv.join(' '));
     assert.doesNotMatch(none.output.stderr, /skills/, argv.join(' '));
   }
   const reload = createStreams();
   assert.equal(await runCli({ argv: ['skill', 'reload'], streams: reload.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
-  assert.match(reload.output.stderr, /^Error: no running daemon found/);
+  assert.match(reload.output.stderr, /^Error: stratusd is not running for this home/);
   assert.ok(
     reload.output.stderr.includes(`A daemon loads the skills in ${skillsDir} when it starts, so there is nothing to reload.`),
     reload.output.stderr,
@@ -14587,10 +14587,10 @@ test('runCli skill reload and restart talk to the daemon gateway.json names, and
 
   const none = createStreams();
   assert.equal(await runCli({ argv: ['restart'], streams: none.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
-  assert.match(none.output.stderr, /no running daemon found/);
+  assert.match(none.output.stderr, /stratusd is not running for this home/);
   const noneReload = createStreams();
   assert.equal(await runCli({ argv: ['skill', 'reload'], streams: noneReload.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
-  assert.match(noneReload.output.stderr, /no running daemon found/);
+  assert.match(noneReload.output.stderr, /stratusd is not running for this home/);
 
   await publishGateway(home, 'http://127.0.0.1:4123');
   const reloading = fakeGateway(() => Response.json({ skills: [{ id: 'code-review' }, { id: 'acme:triage', package: 'acme' }] }));
@@ -17298,7 +17298,7 @@ test('stratus session rollover without a running daemon says so', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-rollover-'));
   const failed = createStreams();
   assert.equal(await runCli({ argv: ['session', 'rollover', 's-1'], streams: failed.streams, env: { cwd: home, homeDir: home, processEnv: {} } }), 1);
-  assert.match(failed.output.stderr, /no running daemon found/);
+  assert.match(failed.output.stderr, /stratusd is not running for this home/);
 });
 
 // ---------------------------------------------------------------------------
@@ -20947,7 +20947,7 @@ test('error lines passed on from elsewhere end in exactly one full stop', async 
   // A message that already ends in one keeps exactly one.
   const down = createStreams();
   assert.equal(await runCli({ argv: ['sessions'], streams: down.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
-  assert.match(down.output.stderr, /^Error: no running daemon found — .*`stratus service start`\.\n$/);
+  assert.match(down.output.stderr, /^Error: stratusd is not running for this home, .*`stratus service start`\.\n$/);
 });
 
 test('stratus health fails in one sentence when no daemon is serving, and migrates nothing', async () => {
@@ -21123,7 +21123,7 @@ test('stratus sessions lists the sessions of the running daemon', async () => {
 
   const down = createStreams();
   assert.equal(await runCli({ argv: ['sessions'], streams: down.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 1);
-  assert.match(down.output.stderr, /^Error: no running daemon found/);
+  assert.match(down.output.stderr, /^Error: stratusd is not running for this home/);
 });
 
 test('an announced restart under --log-format json keeps stdout JSON, and the next daemon writes it too', async () => {
@@ -21432,7 +21432,7 @@ test('stratus tasks and stratus tasks cancel reach the running daemon\'s tasks',
 
   const down = await cli(['tasks']);
   assert.equal(down.code, 1);
-  assert.match(down.stderr, /^Error: no running daemon found/);
+  assert.match(down.stderr, /^Error: stratusd is not running for this home/);
 });
 
 test('the structured log says what a conversation was told its agent is doing: the tool\'s fixed words, and the task when it is a task\'s', () => {
