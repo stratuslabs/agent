@@ -12524,6 +12524,36 @@ test('readConversation returns plain text, not Slack markup, and names only prin
   await adapter.stop();
 });
 
+test('readConversation reads a link Slack made of typed text as that text, in code and out', async () => {
+  // Slack's server turns typed text that looks like an address into a link,
+  // inside code too: `message.im` (a bot event name) is stored as
+  // <http://message.im|message.im>. Read back as "label (url)", a manifest
+  // or command copied from the read carried a URL the author never typed.
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.knownConversations.set('C-ENG', { is_member: true });
+  web.conversations.history = async () => ({
+    messages: [{
+      ts: '200.000001',
+      user: 'U-DYLAN',
+      text: 'the `<http://message.im|message.im>` event\n```\nbot_events:\n  - <http://message.im|message.im>\n```\n'
+        + 'mail <mailto:ops@example.com|ops@example.com>, see <https://www.example.com|www.example.com> '
+        + 'and <http://example.com/?a=1&amp;b=2|example.com/?a=1&amp;b=2>; '
+        + 'not the same: <http://evil.example|message.im> and <https://message.im.evil.example|message.im>',
+    }],
+  });
+  const adapter = await startedAdapterWith(web);
+
+  const result = await adapter.readConversation!({ agentId: 'ava', conversation: 'C-ENG', limit: 5 });
+  assert.equal(
+    result.messages[0]?.text,
+    'the `message.im` event\n```\nbot_events:\n  - message.im\n```\n'
+      + 'mail ops@example.com, see www.example.com '
+      + 'and example.com/?a=1&b=2; '
+      + 'not the same: message.im (http://evil.example) and message.im (https://message.im.evil.example)',
+  );
+  await adapter.stop();
+});
+
 test('a real tag reads as the name beside the tag, never like a typed @name, in a turn and when overheard', async () => {
   const socketAva = createFakeSocket();
   const socketBea = createFakeSocket();

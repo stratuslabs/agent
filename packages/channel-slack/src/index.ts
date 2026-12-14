@@ -333,6 +333,18 @@ const mentionAsRead = (id: string, name?: string): string =>
   name === undefined ? `<@${id}>` : `@${name} (<@${id}>)`;
 
 /**
+ * Whether Slack's server made a link of typed text. It links whatever
+ * looks like an address, inside code too, and keeps the typed text as the
+ * label: `message.im` (a bot event name) is stored as
+ * `<http://message.im|message.im>`. Its label alone is what the author
+ * typed; read as "label (url)", a manifest or command copied from a read
+ * carried a URL nobody wrote. A label that differs from its address in any
+ * other way still shows where the link goes.
+ */
+const typedAsAddress = (target: string, label: string): boolean =>
+  target === `http://${label}` || target === `https://${label}` || target === `mailto:${label}`;
+
+/**
  * The users a message's `<@U123>` and `<@U123|name>` mentions name, in
  * order. The classes leave out `<` so that reading crafted text such as
  * `<@<@<@…` stays linear. Slack escapes `<` in message text,
@@ -1534,7 +1546,8 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
    * (`ConversationMessage.text`), except that a `<@U…>` mention keeps its
    * tag (`mentionAsRead`): `<@U…>` mentions, `<#C…|name>` channels,
    * `<!here>`-style broadcasts, `<!date^…|fallback>` dates, and
-   * `<url|label>` links, then the `&lt; &gt; &amp;` escapes, decoded last
+   * `<url|label>` links (the label alone when Slack linked typed text,
+   * `typedAsAddress`), then the `&lt; &gt; &amp;` escapes, decoded last
    * so text someone typed is never read as markup. A mention is named only
    * for a principal or the agent's own app, for the reason
    * `humanizeMentions` gives; anyone else stays their stable id.
@@ -1591,7 +1604,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
           return `@${command}`;
         }
         if (label && label !== target) {
-          return `${label} (${target})`;
+          return typedAsAddress(target, label) ? label : `${label} (${target})`;
         }
         return target;
       })

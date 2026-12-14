@@ -585,7 +585,10 @@ what the gateway's `message.read` tool reads through: a channel's top level
 the `channels:history` / `groups:history` and `users:read` scopes already in
 the manifest, so nothing needs reinstalling. Message text comes back as
 plain text: channel links, links, dates, and `&lt;`-style escapes are
-decoded. A mention keeps its tag, named only for a principal or the agent
+decoded. A link reads `label (url)`, except one Slack made of typed text
+(it links anything that looks like an address, inside code too), which
+reads as the text typed: `message.im`, not `message.im (http://message.im)`.
+A mention keeps its tag, named only for a principal or the agent
 itself: `@Display Name (<@U…>)`, or `<@U…>` for anyone else. `message.read` also stops at 40,000 characters of text per call and
 says `more`, so a channel of long posts cannot outgrow the model's context.
 
