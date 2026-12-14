@@ -7,7 +7,7 @@ import { credentialVariableProblem, isValidAgentId } from '@stratusagent/agents'
 import { CHANNEL_KIND_PATTERN, CREDENTIAL_NAME_PATTERN } from '@stratusagent/state';
 
 import { isSlackMemberId } from '../slack.ts';
-import { type ParsedHelpCommand, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, pluralListRest, readFormatValue, readOptionValue } from './shared.ts';
 
 export interface ParsedCredentialCommand {
   command: 'credential';
@@ -84,8 +84,7 @@ export interface ParsedGrantsCommand {
 }
 
 export const parseCredentialCommand = (command: 'credentials' | 'credential', rest: string[]): ParsedCredentialCommand | ParsedHelpCommand => {
-  // The plural is the listing; `credentials list` says so twice, and lists.
-  const [subcommand, ...credentialRest] = command === 'credentials' ? ['list', ...(rest[0] === 'list' ? rest.slice(1) : rest)] : rest;
+  const [subcommand, ...credentialRest] = command === 'credentials' ? ['list', ...pluralListRest(rest)] : rest;
   if (subcommand === undefined || subcommand === '--help' || subcommand === '-h') {
     return { command: 'help' };
   }
@@ -207,7 +206,7 @@ export const parseCredentialCommand = (command: 'credentials' | 'credential', re
 };
 
 export const parseSignInCommand = (command: 'signin' | 'signins', rest: string[]): ParsedSignInCommand | ParsedHelpCommand => {
-  const [subcommand, ...signInRest] = command === 'signins' ? ['list', ...rest] : rest;
+  const [subcommand, ...signInRest] = command === 'signins' ? ['list', ...pluralListRest(rest)] : rest;
   if (subcommand === undefined || subcommand === '--help' || subcommand === '-h') {
     return { command: 'help' };
   }
@@ -268,7 +267,7 @@ export const parseSignInCommand = (command: 'signin' | 'signins', rest: string[]
 };
 
 export const parseChannelCommand = (command: 'channel' | 'channels', rest: string[]): ParsedChannelCommand | ParsedHelpCommand => {
-  const [subcommand, ...channelRest] = command === 'channels' ? ['list', ...rest] : rest;
+  const [subcommand, ...channelRest] = command === 'channels' ? ['list', ...pluralListRest(rest)] : rest;
   if (subcommand === undefined || subcommand === '--help' || subcommand === '-h') {
     return { command: 'help' };
   }

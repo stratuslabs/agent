@@ -4,7 +4,7 @@
  */
 import type { SessionStatus } from '@stratusagent/core';
 
-import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, pluralListRest, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
 
 export interface ParsedSessionCommand {
   command: 'session';
@@ -48,7 +48,7 @@ const isSessionStatus = (value: string): value is SessionStatus => Object.hasOwn
 export const STOPPED_EARLY_FILTER = 'stopped-early';
 
 export const parseSessionsCommand = (command: 'sessions' | 'session', rest: string[]): ParsedSessionsCommand | ParsedHelpCommand => {
-  const sessionsRest = command === 'sessions' ? rest : rest.slice(1);
+  const sessionsRest = command === 'sessions' ? pluralListRest(rest) : rest.slice(1);
   const parsed: ParsedSessionsCommand = { command: 'sessions', format: 'text' };
   for (let index = 0; index < sessionsRest.length; index += 1) {
     const token = sessionsRest[index];

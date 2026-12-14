@@ -2,7 +2,7 @@
  * `stratus setup`, `stratus agent new` and `stratus agents`: making agents
  * and listing them.
  */
-import { type ParsedHelpCommand, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, pluralListRest, readFormatValue, readOptionValue } from './shared.ts';
 
 export interface ParsedSetupCommand {
   command: 'setup';
@@ -30,7 +30,7 @@ export interface ParsedAgentsCommand {
 }
 
 export const parseAgentsCommand = (command: 'agents' | 'agent', rest: string[]): ParsedAgentsCommand | ParsedHelpCommand => {
-  const agentsRest = command === 'agents' ? rest : rest.slice(1);
+  const agentsRest = command === 'agents' ? pluralListRest(rest) : rest.slice(1);
   let format: 'text' | 'json' = 'text';
   let gateway: string | undefined;
   let token: string | undefined;
