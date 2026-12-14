@@ -265,6 +265,57 @@ const openLedger = async (filePath: string, flags: number, mode?: number): Promi
   }
 };
 
+/**
+ * After a ledger write that landed only part of its bytes (a full disk, a
+ * file-size limit) or failed partway, overwrites the torn record left at the
+ * end with spaces, so the ledger still reads. Left as it was, the piece is a
+ * line `parseLedger` refuses, which stops every read of this agent's files
+ * and every later record, even once there is room again; the one way out it
+ * offers, deleting the ledger, drops every label in it.
+ *
+ * Only bytes this write is known to have put there: everything past
+ * `sizeBefore` has to be the start of `sent`, so a peer's record that landed
+ * first is never touched, and only the piece after the last whole record in
+ * it, since a whole record over-marks at worst. Spaces rather than a cut: a
+ * peer may append at any moment, and appends never rewrite bytes that are
+ * already there, so overwriting can't lose its record where truncating
+ * could; a blank line is skipped, and a record appended after the blanks
+ * still parses. The overwrite needs its own descriptor (a positional write
+ * through an `O_APPEND` one appends on Linux), opened by name and used only
+ * when it is the same file. Best effort: if any of this fails, the write's
+ * own error is the one reported.
+ */
+const blankTornRecord = async (handle: FileHandle, filePath: string, sizeBefore: number, sent: Buffer): Promise<void> => {
+  try {
+    const appended = await handle.stat();
+    const landed = appended.size - sizeBefore;
+    if (landed <= 0 || landed > sent.length) {
+      return;
+    }
+    const region = Buffer.alloc(landed);
+    const { bytesRead } = await handle.read(region, 0, landed, sizeBefore);
+    if (bytesRead !== landed || !region.equals(sent.subarray(0, landed))) {
+      return;
+    }
+    const keep = region.lastIndexOf(0x0a) + 1;
+    if (keep === landed) {
+      return;
+    }
+    const writer = await openLedger(filePath, constants.O_WRONLY);
+    try {
+      const target = await writer.stat();
+      if (target.dev !== appended.dev || target.ino !== appended.ino) {
+        return;
+      }
+      await writer.write(Buffer.alloc(landed - keep, 0x20), 0, landed - keep, sizeBefore + keep);
+    } finally {
+      await writer.close();
+    }
+  } catch {
+    // The ledger stays as the failed write left it; see above.
+  }
+};
+
 export const createFileLedger = (
   workspaceFor: (agentId: string) => string,
   prepareFor: (agentId: string) => string = workspaceFor,
@@ -319,7 +370,8 @@ export const createFileLedger = (
         // Tightened before the append, like the memory file: the mode on
         // open applies only when it creates the file.
         await handle.chmod(0o600);
-        const before = parseLedger((await handle.readFile()).toString('utf8'), filePath);
+        const existing = await handle.readFile();
+        const before = parseLedger(existing.toString('utf8'), filePath);
         let paths = before;
         const changed = new Set<string>();
         for (const [absolutePath, trust] of owed) {
@@ -341,13 +393,25 @@ export const createFileLedger = (
         // Whole records per write, each write well under the size Node
         // would split into several: O_APPEND makes one write atomic, not one
         // call, so a peer's line may land between two of these chunks but
-        // never inside a record.
-        let chunk = '';
+        // never inside a record. The first write starts with a newline when
+        // the ledger's last line has none (a hand edit saved without one),
+        // or its first record would fuse with that line into one nobody can
+        // read; should a peer's record land in between, the empty line it
+        // leaves is skipped.
+        let chunk = existing.length > 0 && existing[existing.length - 1] !== 0x0a ? '\n' : '';
         const flush = async (): Promise<void> => {
           if (chunk.length > 0) {
             const bytes = Buffer.from(chunk, 'utf8');
-            const { bytesWritten } = await handle.write(bytes, 0, bytes.length);
+            const sizeBefore = (await handle.stat()).size;
+            let bytesWritten: number;
+            try {
+              ({ bytesWritten } = await handle.write(bytes, 0, bytes.length));
+            } catch (error) {
+              await blankTornRecord(handle, filePath, sizeBefore, bytes);
+              throw error;
+            }
             if (bytesWritten !== bytes.length) {
+              await blankTornRecord(handle, filePath, sizeBefore, bytes);
               throw new Error(`Short write to the filesystem provenance ledger at ${filePath}.`);
             }
             chunk = '';
