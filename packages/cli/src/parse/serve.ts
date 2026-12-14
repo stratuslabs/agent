@@ -1,7 +1,7 @@
 /*
  * `stratus serve` and `stratus dashboard`: the long-running processes.
  */
-import { type ParsedHelpCommand, readNumberOption, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readNumberOption, readOptionValue, unexpectedToken } from './shared.ts';
 
 export interface ParsedDashboardCommand {
   command: 'dashboard';
@@ -80,7 +80,7 @@ export const parseDashboardCommand = (rest: string[]): ParsedDashboardCommand | 
       openBrowser = false;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
 
   return {
@@ -168,7 +168,7 @@ export const parseServeCommand = (rest: string[]): ParsedServeCommand | ParsedHe
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return parsed;
 };

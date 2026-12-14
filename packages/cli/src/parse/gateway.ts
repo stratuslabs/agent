@@ -2,7 +2,7 @@
  * `stratus restart`, `stratus health`, `stratus events` and
  * `stratus schedules`: asking the running gateway, or telling it.
  */
-import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue, unexpectedToken } from './shared.ts';
 
 export interface ParsedRestartCommand {
   command: 'restart';
@@ -107,7 +107,7 @@ export const parseRestartCommand = (rest: string[]): ParsedRestartCommand | Pars
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return parsed;
 };
@@ -138,7 +138,7 @@ export const parseHealthCommand = (command: 'health' | 'events', rest: string[])
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return parsed;
 };

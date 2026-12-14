@@ -2,7 +2,7 @@
  * `stratus template`, `stratus skill`, `stratus skills` and `stratus plugins`:
  * what an agent is built from, added, checked and listed.
  */
-import { type ParsedHelpCommand, pluralListRest, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, pluralListRest, readFormatValue, readOptionValue, unexpectedToken } from './shared.ts';
 
 export interface ParsedTemplateAddCommand {
   command: 'template-add';
@@ -72,7 +72,7 @@ export const parsePluginsCommand = (command: 'plugins' | 'plugin', rest: string[
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return { command: 'plugins', format, ...(configPath !== undefined ? { configPath } : {}) };
 };
@@ -90,7 +90,7 @@ export const parseSkillsCommand = (command: 'skills' | 'skill', rest: string[]):
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return { command: 'skills', format };
 };
@@ -181,7 +181,7 @@ export const parseSkillCommand = (rest: string[]): ParsedSkillAddCommand | Parse
         index += 1;
         continue;
       }
-      throw new Error(`Unknown option: ${token}`);
+      throw unexpectedToken(token);
     }
     return parsed;
   }

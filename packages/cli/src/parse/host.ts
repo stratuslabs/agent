@@ -2,7 +2,7 @@
  * `stratus doctor`, `stratus update`, `stratus service` and `stratus logs`:
  * this machine's install, its service and its logs.
  */
-import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue, unexpectedToken } from './shared.ts';
 
 export interface ParsedDoctorCommand {
   command: 'doctor';
@@ -69,7 +69,7 @@ export const parseDoctorCommand = (rest: string[]): ParsedDoctorCommand | Parsed
       live = true;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return { command: 'doctor', format, ...(configPath ? { configPath } : {}), ...(live ? { live } : {}) };
 };
@@ -94,7 +94,7 @@ export const parseUpdateCommand = (rest: string[]): ParsedUpdateCommand | Parsed
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return { command: 'update', check, ...(drainTimeoutMs !== undefined ? { drainTimeoutMs } : {}) };
 };
@@ -132,7 +132,7 @@ export const parseServiceCommand = (rest: string[]): ParsedServiceCommand | Pars
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return parsed;
 };
@@ -175,7 +175,7 @@ export const parseLogsCommand = (rest: string[]): ParsedLogsCommand | ParsedHelp
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return {
     command: 'logs',

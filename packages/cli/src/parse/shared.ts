@@ -71,3 +71,12 @@ export const readFormatValue = <T extends string>(tokens: string[], index: numbe
  * and `stratus agents list` is the singular's `agent list` typed with an s.
  */
 export const pluralListRest = (rest: string[]): string[] => (rest[0] === 'list' ? rest.slice(1) : rest);
+
+/**
+ * The error for a token none of a command's rules took. An option is a
+ * word with dashes, so a bare word (an agent id typed after `stratus logs`)
+ * is an argument the command doesn't take, not an option it doesn't know.
+ */
+export const unexpectedToken = (token: string): Error => new Error(
+  token.startsWith('-') ? `Unknown option: ${token}` : `Unexpected argument: ${token}`,
+);
