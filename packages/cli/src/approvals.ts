@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline';
 import {
   AllowAllApprovalPolicy,
+  escapeControlCharacters,
   originOf,
   sessionTrustOf,
   type ApprovalContext,
@@ -38,11 +39,18 @@ const approvalOrigin = (context: ApprovalContext): string | undefined => {
  * "confirm purchase". A prompt that showed only the selector would be
  * asking someone to authorize an effect whose location it withheld, which
  * is the same reason the daemon's prompt and the Slack request name it.
+ *
+ * The input is the model's text, printed on a terminal. JSON spells out the
+ * C0 controls, but leaves C1 controls, DEL, the line separators and the
+ * bidi controls raw, and a right-to-left override in a command reorders
+ * what the person reads. So the whole line goes out with those spelled out
+ * too, each as the escape JSON reads back as the same character: what is
+ * shown is still exactly the call.
  */
 export const describeApprovalCall = (context: ApprovalContext): string => {
   const origin = approvalOrigin(context);
-  return `${context.call.toolName}${origin ? ` on ${origin}` : ''}`
-    + ` with input ${JSON.stringify(context.call.input)}`;
+  return escapeControlCharacters(`${context.call.toolName}${origin ? ` on ${origin}` : ''}`
+    + ` with input ${JSON.stringify(context.call.input)}`);
 };
 
 /**
