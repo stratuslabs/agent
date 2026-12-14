@@ -32,8 +32,14 @@ const DEFAULT_MAX_ENTRIES = 500;
 const asStrings = (value: JsonValue | undefined): string[] =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 
+/**
+ * A limit is a count of bytes, matches or entries, so it is read as a whole
+ * one, rounded down. Under one it counts as not set, as zero does: a
+ * `maxBytes` of 0.5 used to return an empty page whose `nextOffset` was its
+ * own start, and an agent reading on from there never got anywhere.
+ */
 const asNumber = (value: JsonValue | undefined, fallback: number): number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+  typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
 
 /**
  * A per-call limit may narrow the operator's cap, never raise it. The

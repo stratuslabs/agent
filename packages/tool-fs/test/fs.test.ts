@@ -205,6 +205,52 @@ test('a call may narrow the read and match caps, never raise them', async () => 
   assert.equal(matches.truncated, true);
 });
 
+test('a limit is a whole count, so a fraction under one counts as not set rather than asking for an empty page', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-fraction-'));
+  await writeFile(path.join(root, 'flat.txt'), 'n'.repeat(1_000));
+  await writeFile(path.join(root, 'needles.txt'), 'needle\n'.repeat(10));
+  await mkdir(path.join(root, 'many'));
+  for (const name of ['a', 'b', 'c', 'd', 'e']) {
+    await writeFile(path.join(root, 'many', name), name);
+  }
+  const session = sessionFor('ava');
+
+  // An agent that reads on from nextOffset has to get somewhere: a page
+  // with nothing in it that points back at its own start never ends.
+  const tools = await registryFor({ roots: [root], maxBytes: 100 });
+  for (const maxBytes of [0.5, 0.999, 1e-9]) {
+    const page = await run(tools, 'fs.read', { path: 'flat.txt', maxBytes }, session) as JsonObject;
+    assert.equal(String(page.content).length, 100, `maxBytes ${maxBytes} reads like no maxBytes`);
+    assert.equal(page.nextOffset, 100);
+  }
+  const later = await run(tools, 'fs.read', { path: 'flat.txt', maxBytes: 0.5, offset: 400 }, session) as JsonObject;
+  assert.equal(later.nextOffset, 500, 'a page from past the start moves on too');
+  const rounded = await run(tools, 'fs.read', { path: 'flat.txt', maxBytes: 10.9 }, session) as JsonObject;
+  assert.equal(String(rounded.content).length, 10, 'a fraction above one is rounded down, never up');
+
+  const searched = await run(tools, 'fs.search', { query: 'needle', path: 'needles.txt', maxMatches: 2.5 }, session) as JsonObject;
+  assert.equal((searched.matches as unknown[]).length, 2, 'maxMatches 2.5 returns no more than 2');
+  const unlimited = await run(tools, 'fs.search', { query: 'needle', path: 'needles.txt', maxMatches: 0.5 }, session) as JsonObject;
+  assert.equal((unlimited.matches as unknown[]).length, 10, 'maxMatches 0.5 searches like no maxMatches');
+
+  // The operator's own settings go through the same reading: a fraction
+  // under one there would empty every listing and every page.
+  const fractional = await registryFor({ roots: [root], maxBytes: 0.5, maxEntries: 0.5, maxMatches: 0.5 });
+  const listed = await run(fractional, 'fs.list', { path: 'many' }, session) as JsonObject;
+  assert.equal((listed.entries as unknown[]).length, 5);
+  assert.equal(listed.truncated, false);
+  const whole = await run(fractional, 'fs.read', { path: 'flat.txt' }, session) as JsonObject;
+  assert.equal(String(whole.content).length, 1_000);
+  assert.equal(whole.nextOffset, undefined);
+  const found = await run(fractional, 'fs.search', { query: 'needle', path: 'needles.txt' }, session) as JsonObject;
+  assert.equal((found.matches as unknown[]).length, 10);
+
+  const fewer = await registryFor({ roots: [root], maxEntries: 2.5 });
+  const two = await run(fewer, 'fs.list', { path: 'many' }, session) as JsonObject;
+  assert.equal((two.entries as unknown[]).length, 2);
+  assert.equal(two.truncated, true);
+});
+
 test('an agent allowed only reads cannot write, whatever the tool would have done', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-allow-'));
   await writeFile(path.join(root, 'notes.md'), 'read me');

@@ -68,6 +68,8 @@ Under the default `approvals.posture: "open"` a `gated` call runs without asking
 | `workspaceRoot` | the host's answer | Only for a host wiring this plugin by hand with no workspace layout of its own. Under the daemon the host answers per agent (`~/.stratus/agents/<id>/workspace`) and this key is not consulted at all — the ledger follows the host, so relocating one writer cannot fork it. Set on a hand-wired host, it means the old shape: one directory per agent directly under the root. |
 | `ledgerRoot` | — | Not a key you set: the loader strips it from every block it hands a plugin, the way it strips `toolRisks`. It survives only as a hand-wired host's way to name the ledger's home. |
 
+`maxBytes`, `maxMatches` and `maxEntries`, and a call's own `maxBytes` and `maxMatches`, are whole counts: a fraction is rounded down, and anything under 1 counts as not set.
+
 Every key can be set per agent in the `agents` sub-block, over the defaults
 above it, and `roots` is why the sub-block exists: a flat list would give
 every agent enabling `fs.*` the same roots, which is one agent reading
