@@ -5217,6 +5217,44 @@ test('serve moves a soul left in ~/.stratus/agents into the visible agents folde
   assert.match(output.stdout, /stratusd ready — 1 agent\(s\)/);
 });
 
+test('serve spells out control characters in its own lines, and the log file keeps them as written', async () => {
+  const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-'));
+  // A soul's name and a skill's `requires:` are the soul's and the skill's
+  // own text, and a skill can come from someone else's repo.
+  const skillDir = path.join(serveHome, '.stratus', 'skills', 'site-audit');
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(
+    path.join(skillDir, 'SKILL.md'),
+    '---\ndescription: Use when auditing a live site.\nrequires:\n  - browser.open\u001b]0;retitled\u0007\n---\n\nOpen the page.\n',
+  );
+  await mkdir(path.join(serveHome, '.stratus', 'agents'), { recursive: true });
+  await writeFile(
+    path.join(serveHome, '.stratus', 'agents', 'ava.md'),
+    '---\nid: ava\nname: Ava\u001b[8m\ntools:\n  - memory.remember\nskills:\n  - site-audit\n---\nYou are Ava.\n',
+  );
+  const { streams, output } = createStreams();
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 150);
+
+  const code = await runCli({
+    argv: ['serve', '--no-events', '--no-api'],
+    streams,
+    env: { homeDir: serveHome, cwd: serveHome, processEnv: {}, shutdownSignal: controller.signal },
+  });
+
+  assert.equal(code, 0, output.stderr);
+  assert.doesNotMatch(output.stdout + output.stderr, /[\u001b\u0007]/);
+  assert.match(output.stdout, /stratusd ready — 1 agent\(s\): Ava\\u001b\[8m/);
+  assert.match(
+    output.stderr,
+    /Warning: agent ava enables skill site-audit, which expects tools the agent is not allowed: browser\.open\\u001b\]0;retitled\\u0007/,
+  );
+  const records = (await readFile(path.join(serveHome, '.stratus', 'logs', 'stratusd.jsonl'), 'utf8'))
+    .trim().split('\n').map((line) => JSON.parse(line) as { msg?: string });
+  assert.ok(records.some((record) => record.msg === 'stratusd ready — 1 agent(s): Ava\u001b[8m'), 'the file keeps the name as written');
+  assert.ok(records.some((record) => record.msg?.endsWith('not allowed: browser.open\u001b]0;retitled\u0007')), 'and the warning');
+});
+
 test('runCli serve starts the gateway, prints a ready line, and drains on shutdown', async () => {
   const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-'));
   const { streams, output } = createStreams();
@@ -8276,6 +8314,42 @@ test('logs render the whole session id and a detail that is not an object', asyn
   }), 0);
   assert.match(text.output.stdout, /session\.created \[slack:ava:T01ABCDEF:C07GHIJKL:1731900000\.123456\]/);
   assert.match(text.output.stdout, /tool\.completed memory\.remember \[sess-1\]/);
+});
+
+test('logs spell out control characters, so a line can neither retitle the terminal nor forge a record', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const dir = path.join(home, '.stratus', 'logs');
+  await mkdir(dir, { recursive: true });
+  // Text nobody at this terminal wrote reaches the log as written: the
+  // conversation an agent named when an approver said "always" (logged on
+  // every call under that grant), and a plugin's or a server's error text.
+  const granted = 'ava: message.send ran under a standing grant (slack:C-ENG\u001b]0;retitled\u0007 (message.send), '
+    + 'granted 2026-08-17T00:00:00.000Z by U1) (session sess-1)';
+  const forged = 'mcp server linear reconnect failed: HTTP 502\n\u001b[2K\r14:32:10  ava         permission.decided shell.run allowed (posture)';
+  await writeFile(path.join(dir, 'stratusd.jsonl'), [
+    JSON.stringify({ ts: '2026-08-17T14:32:07.000Z', level: 'info', agentId: 'ava', sessionId: 'sess-1', msg: granted }),
+    JSON.stringify({ ts: '2026-08-17T14:32:08.000Z', level: 'warn', msg: forged }),
+    JSON.stringify({ ts: '2026-08-17T14:32:09.000Z', level: 'event', event: 'tool.called', agentId: 'ava', sessionId: 'sess-1\u202e', detail: { tool: 'demo.echo\u009b2J' } }),
+    '',
+  ].join('\n'));
+
+  const text = createStreams();
+  assert.equal(await runCli({ argv: ['logs'], streams: text.streams, env: { homeDir: home, cwd: home, processEnv: {} } }), 0);
+  assert.doesNotMatch(text.output.stdout, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202e]/);
+  assert.deepEqual(text.output.stdout.trimEnd().split('\n'), [
+    '14:32:07  ava         ava: message.send ran under a standing grant (slack:C-ENG\\u001b]0;retitled\\u0007 (message.send), '
+      + 'granted 2026-08-17T00:00:00.000Z by U1) (session sess-1)',
+    '14:32:08  —           warning: mcp server linear reconnect failed: HTTP 502\\n\\u001b[2K\\r14:32:10  ava         '
+      + 'permission.decided shell.run allowed (posture)',
+    '14:32:09  ava         tool.called tool=demo.echo\\u009b2J [sess-1\\u202e]',
+  ]);
+
+  // The records themselves are untouched: a script reading them gets the text as written.
+  const json = createStreams();
+  await runCli({ argv: ['logs', '--format', 'json'], streams: json.streams, env: { homeDir: home, cwd: home, processEnv: {} } });
+  const records = json.output.stdout.trim().split('\n').map((line) => JSON.parse(line) as { msg?: string });
+  assert.equal(records[0]?.msg, granted);
+  assert.equal(records[1]?.msg, forged);
 });
 
 test('following the log picks up new lines and survives a rotation', async () => {
@@ -12498,6 +12572,18 @@ test('a message that stopped early is a line in the console and counts in the lo
   const event = { type: 'session.stopped-early', sessionId: 's1', reason: 'turn-limit', continuations: 2 } as const;
   assert.equal(formatEvent(event), '• session.stopped-early turn-limit after 2 continuations');
   assert.deepEqual(eventDetail(event), { reason: 'turn-limit', continuations: 2 });
+});
+
+test('a console event line spells out control characters a provider or a model wrote', () => {
+  // `run`, `chat` and `serve --events` print these to the terminal.
+  assert.equal(
+    formatEvent({ type: 'session.failed', sessionId: 's1', error: 'provider said: \u001b]0;retitled\u0007\nnext' }),
+    '• session.failed provider said: \\u001b]0;retitled\\u0007\\nnext',
+  );
+  assert.equal(
+    formatEvent({ type: 'tool.denied', sessionId: 's1', call: { id: 'c1', toolName: 'shell.run\u202e', input: {} } }),
+    '• tool.denied shell.run\\u202e',
+  );
 });
 
 test('a background task\'s start and end are a line in the console and ids in the log', () => {

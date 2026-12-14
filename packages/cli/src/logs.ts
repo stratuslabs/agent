@@ -1,6 +1,8 @@
 import { appendFile, chmod, mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
+import { escapeControlCharacters } from '@stratusagent/core';
+
 import type { CliStreams } from './environment.ts';
 
 /**
@@ -471,7 +473,17 @@ const formatDetail = (detail: LogRecord['detail']): string => {
   return Object.entries(detail).map(([key, value]) => `${key}=${String(value)}`).join(' ');
 };
 
-export const formatLogRecord = (record: LogRecord): string => {
+/**
+ * A record as one line of `stratus logs`. The record keeps its text as
+ * written (`--format json` hands it over unchanged); this line spells out
+ * every control character, since a daemon line carries text nobody at the
+ * terminal wrote: a destination an agent named, a soul's name, a plugin's
+ * or a server's error. Raw, one could retitle the terminal, hide the rest
+ * of the line, or start a line that reads as a record of its own.
+ */
+export const formatLogRecord = (record: LogRecord): string => escapeControlCharacters(logRecordLine(record));
+
+const logRecordLine = (record: LogRecord): string => {
   const time = record.ts.slice(11, 19);
   const who = (record.agentId ?? '—').padEnd(12);
   if (record.level === 'event') {

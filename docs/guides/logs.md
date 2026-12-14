@@ -32,6 +32,16 @@ A plugin's lifecycle lines land here too — an MCP server that dropped or
 came back, a reconnect that failed — not only on the stderr the service
 manager owns.
 
+Every line shows control characters spelled out, the way JSON writes
+them (`\u001b`, `\n`), because much of what the daemon logs was written
+by someone other than you: the conversation an agent named when an
+approver said "always", a soul's name, an error a plugin or a remote
+server sent back. Raw, an escape sequence in one could retitle your
+terminal, hide the rest of its line, or start a line that reads as a
+record of its own. `stratus serve` prints its own lines the same way, as
+do the event lines of `run`, `chat` and `serve --events`. The file,
+`--format json` and `serve --log-format json` keep the text as written.
+
 Session ids are the channel's own key —
 `channel:agent:team:conversation[:thread]` — so the id in the last column
 is exactly what `--session` wants, and the same conversation keeps it
