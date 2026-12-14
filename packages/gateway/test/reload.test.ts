@@ -19,6 +19,7 @@ import {
   type RestartOutcome,
 } from '../src/index.ts';
 import { withDefaultAgent } from './default-agent.ts';
+import { until } from './until.ts';
 
 const newHome = async (): Promise<string> => withDefaultAgent(await mkdtemp(path.join(os.tmpdir(), 'stratus-gw-reload-')));
 
@@ -484,11 +485,8 @@ test('a stop that aborts a keyed turn leaves it for the next start, which contin
   });
   await next.start();
   try {
-    let stored = await next.store.get('keyed');
-    for (let i = 0; i < 200 && stored?.status !== 'completed'; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      stored = await next.store.get('keyed');
-    }
+    await until('the keyed turn to settle', async () => ['completed', 'failed'].includes((await next.store.get('keyed'))?.status ?? ''));
+    const stored = await next.store.get('keyed');
     assert.equal(stored?.status, 'completed', stored?.lastError);
     assert.equal(stored?.messages.at(-1)?.content, 'continued');
     const said = stored?.messages.filter((message) => message.role === 'user');
@@ -1517,10 +1515,7 @@ test('a recovered turn counts for abortTurns only once its runner has it, never 
 
   // The recovery goes on: the denial is recorded and the turn reaches the
   // provider, where a stop now finds it.
-  const deadline = Date.now() + 5_000;
-  while (providerCalls === 0 && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await until('the recovered turn to reach the provider', () => providerCalls > 0);
   assert.equal(providerCalls, 1);
   assert.equal(gateway.abortTurns('parked-session', 'Stopped from Slack by U2'), 1);
 

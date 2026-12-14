@@ -29,6 +29,7 @@ import { ABANDONED_TURN_ERROR, createGateway, GatewayStoppingError, SqliteSchedu
 import { ShardedSessionStore } from '../src/sessions.ts';
 import { TASK_CUT_OFF_ERROR, taskFallbackKey, taskOutcomeKey } from '../src/task-settle.ts';
 import { newTaskId, SqliteTaskStore, taskPromptDigest, type TaskRow } from '../src/tasks.ts';
+import { until } from './until.ts';
 
 // The gateway's side of `agent.delegate`'s background mode.
 // The row is claimed against the cap, the worker runs on its own session
@@ -85,22 +86,6 @@ interface Ask {
 const lastUser = (session: Session): string => {
   const message = [...session.messages].reverse().find((candidate) => candidate.role === 'user');
   return typeof message?.content === 'string' ? message.content : '';
-};
-
-/**
- * Polls `check` until it holds. The deadline only turns a hang into a
- * failure that names what never happened; it is not a speed limit. A
- * loaded CI runner can stall for seconds: tests here that take 50 to 200 ms
- * on one run have taken 2.5 to 5 s on another. So it sits well past that.
- */
-const until = async (what: string, check: () => Promise<boolean> | boolean, ms = 30_000): Promise<void> => {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
 };
 
 /**

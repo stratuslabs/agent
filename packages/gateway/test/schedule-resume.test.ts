@@ -21,22 +21,13 @@ import {
   type PreviousRun,
   type SchedulerRuntimeOptions,
 } from '../src/index.ts';
+import { until } from './until.ts';
 
 // The next firing of a schedule starts from the run that
 // stopped early. The previous session is the checkpoint, read when the
 // next firing is claimed.
 
 const newHome = async (): Promise<string> => mkdtemp(path.join(os.tmpdir(), 'stratus-resume-'));
-
-const waitFor = async (condition: () => boolean, what: string, timeoutMs = 5_000): Promise<void> => {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-};
 
 interface Fired {
   sessionId: string;
@@ -98,7 +89,7 @@ const fireOnce = async (
     ...overrides,
   });
   await runtime.start();
-  await waitFor(() => fired.length === 1, 'the firing');
+  await until('the firing', () => fired.length === 1);
   runtime.stop();
   await runtime.drain();
   const after = store.get(row.id);
@@ -212,7 +203,7 @@ test('a firing that never started resumes from the checkpoint it carried, with t
     },
   });
   await one.start();
-  await waitFor(() => first.length === 1, 'the first firing');
+  await until('the first firing', () => first.length === 1);
   one.stop();
   await one.drain();
   const lost = first[0]!.sessionId;
@@ -226,7 +217,7 @@ test('a firing that never started resumes from the checkpoint it carried, with t
   const second: Fired[] = [];
   const two = createSchedulerRuntime({ ...base, dispatch: async (input) => { second.push(input as Fired); } });
   await two.start();
-  await waitFor(() => second.length === 1, 'the next firing');
+  await until('the next firing', () => second.length === 1);
   two.stop();
   await two.drain();
   assert.match(second[0]!.userMessage, /X: did one, left two/);
@@ -265,9 +256,9 @@ test('a resumed firing that settles drops its fallback, so a removed session lat
     warn: (line) => lines.push(line),
   });
   await runtime.start();
-  await waitFor(() => fired.length === 1, 'the resumed firing');
-  await waitFor(() => store.get('sched-1')?.resumeFrom === undefined, 'the fallback to be dropped once the session exists');
-  await waitFor(() => fired.length === 2, 'the next firing');
+  await until('the resumed firing', () => fired.length === 1);
+  await until('the fallback to be dropped once the session exists', () => store.get('sched-1')?.resumeFrom === undefined);
+  await until('the next firing', () => fired.length === 2);
   runtime.stop();
   await runtime.drain();
 
@@ -318,13 +309,13 @@ test('a schedule never claims past its own run that is still going', async () =>
       warn: (line) => warnings.push(line),
     });
     await runtime.start();
-    await waitFor(() => reads >= 5, 'several ticks');
+    await until('several ticks', () => reads >= 5);
     assert.equal(fired.length, 0, `${status}: deferred while its previous run is ${status}`);
     assert.equal(store.get('sched-1')?.lastSessionId, previous, `${status}: the slot is not claimed`);
     assert.equal(warnings.filter((line) => /still going/.test(line)).length, 1, `${status}: warned once, not per tick`);
 
     runs[previous] = stopped('picked up later');
-    await waitFor(() => fired.length === 1, 'the deferred firing');
+    await until('the deferred firing', () => fired.length === 1);
     runtime.stop();
     await runtime.drain();
     assert.match(fired[0]!.userMessage, /picked up later/, `${status}: it then reads the finished run`);
@@ -358,11 +349,11 @@ test('a firing this daemon started holds back the same schedule\'s next slot, ev
     warn: () => {},
   });
   await runtime.start();
-  await waitFor(() => fired.length === 1, 'the first firing');
+  await until('the first firing', () => fired.length === 1);
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(fired.length, 1, 'no second firing of the same schedule while the first runs');
   release();
-  await waitFor(() => fired.length === 2, 'the next firing once the first settled');
+  await until('the next firing once the first settled', () => fired.length === 2);
   runtime.stop();
   await runtime.drain();
   store.close();
@@ -478,7 +469,7 @@ test('through the gateway: a firing that runs out of steps is the next firing\'s
   await gateway.start();
   let sessions: Awaited<ReturnType<typeof gateway.store.get>>[];
   try {
-    await waitFor(() => completed.length >= 3, 'three firings', 15_000);
+    await until('three firings', () => completed.length >= 3);
     sessions = await Promise.all(completed.slice(0, 3).map((id) => gateway.store.get(id)));
   } finally {
     await gateway.stop();

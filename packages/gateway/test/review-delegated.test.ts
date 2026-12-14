@@ -9,6 +9,7 @@ import { DELEGATED_BY_METADATA_KEY, DELEGATED_SESSION_ID_MARKER } from '@stratus
 
 import { createGateway, type ApprovalTransport } from '../src/index.ts';
 import { SUB_AGENT_METADATA_KEY, SUB_AGENT_SESSION_ID_MARKER } from '../src/session-keys.ts';
+import { until } from './until.ts';
 
 // Spec 964's review case for a delegated run: an `agent.delegate`
 // sub-session's request is the delegating agent's instruction, and nobody
@@ -170,11 +171,8 @@ test('a background task\'s worker is reviewed as unattended, its request the del
     const [task] = await gateway.tasks('ava');
     assert.ok(task, 'agent.delegate started a background task');
     assert.match(task.workerSessionId, new RegExp(`${DELEGATED_SESSION_ID_MARKER}bea:1:${task.id}$`));
-    let worker: Session | undefined;
-    for (let tries = 0; tries < 500 && worker?.status !== 'completed'; tries += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      worker = await gateway.store.get(task.workerSessionId);
-    }
+    await until('the worker to settle', async () => ['completed', 'failed'].includes((await gateway.store.get(task.workerSessionId))?.status ?? ''));
+    const worker = await gateway.store.get(task.workerSessionId);
     assert.equal(worker?.status, 'completed', 'the worker ran');
 
     const asked = await review(worker as Session);

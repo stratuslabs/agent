@@ -7,6 +7,7 @@ import path from 'node:path';
 import { AllowAllApprovalPolicy, FIRING_NOTE, PENDING_APPROVAL_METADATA_KEY } from '@stratusagent/core';
 import { fleetDbIn, fleetDbPath } from '@stratusagent/state';
 import { createGateway, isFiringSessionId, ShardedSessionStore, SqliteScheduleStore } from '../src/index.ts';
+import { until } from './until.ts';
 
 /*
  * A schedule's or event trigger's own firing is told so in its runtime
@@ -47,17 +48,6 @@ const homeWithAva = async (): Promise<string> => {
   await mkdir(agentsDir, { recursive: true });
   await writeFile(path.join(agentsDir, 'ava.md'), AVA);
   return home;
-};
-
-/** Resolves when `ready()` holds, or fails the test instead of hanging it. */
-const until = async (ready: () => boolean, what: string, ms = 5_000): Promise<void> => {
-  const deadline = Date.now() + ms;
-  while (!ready()) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
 };
 
 test('a firing is told it is its own standing order; a person\'s turn and the task it starts are not, and its outcome notice is', async () => {
@@ -104,7 +94,7 @@ test('a firing is told it is its own standing order; a person\'s turn and the ta
       nextFireAt: new Date(Date.now() - 5).toISOString(),
     });
     store.close();
-    await until(() => captured.some((request) => lastUserOf(request).startsWith('[Background task')), 'the outcome notice');
+    await until('the outcome notice', () => captured.some((request) => lastUserOf(request).startsWith('[Background task')));
   } finally {
     await gateway.stop();
   }
@@ -172,7 +162,7 @@ test('a firing the last stratusd left mid-turn is still told so when a restart c
   const gateway = createGateway({ env, idleTimeoutMs: 0, stateDir, log: () => {}, warn: () => {} });
   await gateway.start();
   try {
-    await until(() => captured.length >= 2, 'both keyed turns to be continued');
+    await until('both keyed turns to be continued', () => captured.length >= 2);
   } finally {
     await gateway.stop();
   }
@@ -235,7 +225,7 @@ test('a firing parked on an approval is still told so when a restart resumes it'
   });
   await gateway.start();
   try {
-    await until(() => captured.length >= 1, 'the resumed firing to call the model');
+    await until('the resumed firing to call the model', () => captured.length >= 1);
   } finally {
     await gateway.stop();
   }

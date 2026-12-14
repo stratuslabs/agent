@@ -22,6 +22,7 @@ import {
   type NewEventFiring,
   type SchedulerRuntimeOptions,
 } from '../src/index.ts';
+import { until } from './until.ts';
 
 // Event triggers end to end inside the scheduler: a trigger is a
 // schedule whose cadence is an event; a matched delivery leaves a pending
@@ -646,10 +647,7 @@ test('a signed delivery wakes the trigger\'s agent through the gateway: one turn
     const answer = await gateway.receiveEvent(request);
     assert.deepEqual(answer, { status: 200, body: { status: 'matched' } });
 
-    const deadline = Date.now() + 5_000;
-    while (posts.length === 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await until('the pre-authorized report', () => posts.length > 0);
     assert.deepEqual(posts, [{ to: 'C-ENG', text: 'The card moved.' }], 'the pre-authorized report went out, headless');
     // The firing's message opens on the time it was sent, as every turn's does.
     assert.match(prompts[0] ?? '', /^\(sent \w+day \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\nA card moved\. Tell the team\.\n\nEvent from source "board":\n\{"id":"ce-1"/);
@@ -775,10 +773,7 @@ test('a graceful stop mid-turn leaves the event\'s turn for the next start, whic
   const second = createGateway(options(answering));
   await second.start();
   try {
-    const deadline = Date.now() + 5_000;
-    while (firingStatus() !== 'fired' && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await until('the firing to be continued', () => firingStatus() === 'fired');
     assert.equal(firingStatus(), 'fired');
     assert.equal(prompts.length, 1, 'continued once, not run again');
     assert.equal(prompts[0]!.match(/"id":"ce-1"/g)?.length, 1, 'the event is in the transcript once');

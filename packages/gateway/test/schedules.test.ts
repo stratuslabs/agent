@@ -24,6 +24,7 @@ import {
   type GatewayChannelAdapter,
   type SchedulerRuntimeOptions,
 } from '../src/index.ts';
+import { until } from './until.ts';
 
 const newHome = async (): Promise<string> => mkdtemp(path.join(os.tmpdir(), 'stratus-sched-'));
 
@@ -31,20 +32,6 @@ const writeSoul = async (home: string, file: string, contents: string): Promise<
   const dir = path.join(home, '.stratus', 'agents');
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, file), contents);
-};
-
-/**
- * Wait for a condition the code under test will bring about. Bounded so a
- * regression fails the assertion that follows instead of hanging the suite.
- */
-const waitFor = async (condition: () => boolean, what: string, timeoutMs = 5_000): Promise<void> => {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
 };
 
 interface Deferred<T> {
@@ -347,8 +334,8 @@ test('the concurrency cap warns once per deferred slot, not once per tick', asyn
   store.insert(record({ id: 'waiter', agentId: 'ava', cadence: { kind: 'every', intervalMs: 3_600_000 }, nextFireAt: due }));
 
   await runtime.start();
-  await waitFor(() => dispatches === 1, 'the first firing to be held');
-  await waitFor(() => warnings.length >= 1, 'the deferral warning');
+  await until('the first firing to be held', () => dispatches === 1);
+  await until('the deferral warning', () => warnings.length >= 1);
   // Many ticks pass (tickMs is 10) while the holder stays open; the deferred
   // slot must not re-warn on each.
   await new Promise((resolve) => setTimeout(resolve, 150));
@@ -393,7 +380,7 @@ test('a deferred firing whose window passes is skipped with a line that says so,
   store.insert(record({ id: 'waiter', agentId: 'ava', cadence: { kind: 'every', intervalMs: 500 }, nextFireAt: due }));
 
   await runtime.start();
-  await waitFor(() => dispatches === 1, 'the holder to be held');
+  await until('the holder to be held', () => dispatches === 1);
   try {
     await skipped.promise;
     assert.ok(
@@ -471,9 +458,9 @@ test('the per-agent cap defers a firing while one is still running', async () =>
 
   // The witness fires again and again while ava's first turn is still
   // running — if the cap were gone, ava would have fired again too.
-  await waitFor(() => avaDispatches === 1, "ava's first firing");
+  await until("ava's first firing", () => avaDispatches === 1);
   const witnessedAt = witnessDispatches;
-  await waitFor(() => witnessDispatches >= witnessedAt + 3, 'three witness firings');
+  await until('three witness firings', () => witnessDispatches >= witnessedAt + 3);
   assert.equal(avaDispatches, 1, 'a second scheduled turn for the same agent waits for the first');
 
   // The moment the running turn finishes, the deferred slot fires.
@@ -518,7 +505,7 @@ test('a per-agent limit of 2 runs two of that agent\'s schedules at once, never 
   }
   await runtime.start();
 
-  await waitFor(() => (running.get('ava') ?? 0) === 2 && (running.get('bea') ?? 0) === 1, 'two ava firings and one bea firing');
+  await until('two ava firings and one bea firing', () => (running.get('ava') ?? 0) === 2 && (running.get('bea') ?? 0) === 1);
   // Many ticks pass with every gate held: nothing else may start.
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(peak.ava, 2, 'ava runs two scheduled turns at once, and no third');
@@ -552,11 +539,11 @@ test('one schedule never overlaps itself under a per-agent limit above 1', async
   store.insert(record({ id: 'ava-fast', cadence: { kind: 'every', intervalMs: 20 }, nextFireAt: new Date().toISOString() }));
   await runtime.start();
 
-  await waitFor(() => fired.length === 1, 'the first firing');
+  await until('the first firing', () => fired.length === 1);
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(fired.length, 1, 'the spare slot does not go to the same schedule\'s next firing');
   first.resolve();
-  await waitFor(() => fired.length === 2, 'the next firing once the first settled');
+  await until('the next firing once the first settled', () => fired.length === 2);
 
   runtime.stop();
   await runtime.drain();
@@ -585,7 +572,7 @@ test('a per-agent limit names agents by their own ids only, never by an inherite
     store.insert(record({ id, agentId: 'constructor', cadence: { kind: 'every', intervalMs: 20 }, nextFireAt: now }));
   }
   await runtime.start();
-  await waitFor(() => running >= 1, 'the first firing');
+  await until('the first firing', () => running >= 1);
   await new Promise((resolve) => setTimeout(resolve, 150));
   assert.equal(peak, 1, 'an agent called "constructor" keeps the default of 1');
 
@@ -666,7 +653,7 @@ test('a one-shot fires once and its row is retired after the firing settles', as
   await runtime.start();
   await fires.promise;
   // The row lives exactly as long as the firing it pre-authorizes.
-  await waitFor(() => store.get('once') === undefined, 'the spent one-shot to be retired');
+  await until('the spent one-shot to be retired', () => store.get('once') === undefined);
   assert.equal(dispatches, 1);
   runtime.stop();
   await runtime.drain();
@@ -689,7 +676,7 @@ test('a one-shot whose firing a stop left waiting on a person keeps its row for 
   const at = new Date(Date.now() - 5).toISOString();
   store.insert(record({ id: 'once', cadence: { kind: 'at', at }, nextFireAt: at }));
   await runtime.start();
-  await waitFor(() => firing !== undefined, 'the one-shot to fire');
+  await until('the one-shot to fire', () => firing !== undefined);
   runtime.stop();
   await runtime.drain();
   // The row is that question's scope, as the start sweep keeps it.
@@ -735,7 +722,7 @@ test('a restart during a firing does not double-run it', async () => {
     },
   });
   await second.start();
-  await waitFor(() => witnessFires >= 3, 'the second daemon to tick');
+  await until('the second daemon to tick', () => witnessFires >= 3);
   assert.equal(replays, 0, 'the interrupted firing was not re-run');
   second.stop();
   await second.drain();
@@ -1898,7 +1885,7 @@ test('while intake is paused a recurring firing is skipped to its next slot, nev
   const slot = new Date(Date.now() - 5).toISOString();
   store.insert(record({ id: 'recurring', cadence: { kind: 'every', intervalMs: 600_000 }, nextFireAt: slot }));
   await runtime.start();
-  await waitFor(() => (store.get('recurring')?.nextFireAt ?? slot) !== slot, 'the paused slot to be skipped');
+  await until('the paused slot to be skipped', () => (store.get('recurring')?.nextFireAt ?? slot) !== slot);
   runtime.stop();
   await runtime.drain();
 
@@ -2118,7 +2105,7 @@ test('no notice for a firing whose schedule was cancelled mid-run, and a notice 
   });
   await again.start();
   try {
-    await waitFor(() => notified === 1, 'the notice to be tried');
+    await until('the notice to be tried', () => notified === 1);
   } finally {
     again.stop();
     await again.drain();
@@ -2187,7 +2174,7 @@ test('end to end: a headless firing whose only send fails is told where it repor
     firing = await gateway.store.get(sessionId);
     // The notice follows the turn, so it is waited for while the channel is
     // still up: a stop takes channels down before it drains the scheduler.
-    await waitFor(() => posts.length > 0 || warnings.some((line) => line.startsWith('schedule nightly:')), 'the notice, or the line saying it failed');
+    await until('the notice, or the line saying it failed', () => posts.length > 0 || warnings.some((line) => line.startsWith('schedule nightly:')));
   } finally {
     await gateway.stop();
   }
@@ -2290,7 +2277,7 @@ test('the gateway warns when a firing completes without posting to its destinati
     try {
       // The one-shot's row is retired only after the delivery check, so its
       // absence means the check has run.
-      await waitFor(() => !gateway.schedules().some((row) => row.id === id), `${id}'s firing to finish`);
+      await until(`${id}'s firing to finish`, () => !gateway.schedules().some((row) => row.id === id));
     } finally {
       await gateway.stop();
     }
@@ -2367,11 +2354,11 @@ test('an event trigger\'s quiet firing warns even after an earlier firing in the
   await gateway.start();
   try {
     assert.equal((await gateway.receiveEvent(signed('ce-1'))).body.status, 'matched');
-    await waitFor(() => completed.length === 1 && channel.posts.length === 1, 'the first firing to post and finish');
+    await until('the first firing to post and finish', () => completed.length === 1 && channel.posts.length === 1);
     // Delivered only once the first turn is over, so it is a second turn in
     // the same session rather than a batch coalesced into the first.
     assert.equal((await gateway.receiveEvent(signed('ce-2'))).body.status, 'matched');
-    await waitFor(() => completed.length === 2 && warnings.some(quiet), 'the second firing to finish and be warned about');
+    await until('the second firing to finish and be warned about', () => completed.length === 2 && warnings.some(quiet));
   } finally {
     await gateway.stop();
   }
@@ -2497,7 +2484,7 @@ test('a cancel that lands while the delivery check reads the session still stops
   store.insert(record({ id: 'racing', nextFireAt: new Date(Date.now() - 5).toISOString(), destination: { channel: 'slack', to: 'C-ENG' } }));
   await runtime.start();
   try {
-    await waitFor(() => checked === 1, 'the delivery check to run');
+    await until('the delivery check to run', () => checked === 1);
   } finally {
     runtime.stop();
     await runtime.drain();
@@ -2541,12 +2528,12 @@ test('through the gateway: schedules.maxConcurrentByAgent lets two of one agent\
     store.close();
     await gateway.start();
     try {
-      await waitFor(() => inflight >= 1, 'the first firing\'s provider call');
+      await until('the first firing\'s provider call', () => inflight >= 1);
       // Plenty of ticks for a second firing to start if it is allowed to.
       await new Promise((resolve) => setTimeout(resolve, 300));
       const seen = peak;
       release.resolve();
-      await waitFor(() => completed.length === 2, 'both firings to complete');
+      await until('both firings to complete', () => completed.length === 2);
       return seen;
     } finally {
       release.resolve();

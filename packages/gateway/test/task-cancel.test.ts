@@ -12,6 +12,7 @@ import { ShardedSessionStore } from '../src/sessions.ts';
 import { taskOutcomeKey } from '../src/task-settle.ts';
 import { newTaskId, SqliteTaskStore, taskPromptDigest, type TaskRow } from '../src/tasks.ts';
 import type { DispatchInput, GatewayOptions } from '../src/types.ts';
+import { until } from './until.ts';
 
 // Cancelling a background task, at each point spec test 8 names.
 // The background-task host runs here on stand-ins for the gateway's
@@ -29,16 +30,6 @@ let counter = 0;
 const message = (role: Message['role'], content: string, extra: Partial<Message> = {}): Message => {
   counter += 1;
   return { id: `m${counter}`, role, content, createdAt: new Date().toISOString(), ...extra };
-};
-
-const until = async (what: string, check: () => Promise<boolean> | boolean, ms = 5_000): Promise<void> => {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
 };
 
 /** How the stand-in worker dispatch behaves. */
