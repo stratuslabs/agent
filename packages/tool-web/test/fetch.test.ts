@@ -1286,3 +1286,45 @@ test('a page is budgeted as it is sent: escapes count, and a long title is cut',
   const emoji = await tool.execute({ url: `http://localhost:${port}/emoji-title` }, session) as JsonObject;
   assert.equal(emoji.title, '😀'.repeat(200));
 });
+
+test('maxRedirects 0 follows no redirect, and a call\'s maxBytes under one counts as not set', async (t) => {
+  // An operator who sets `maxRedirects: 0` means "follow none"; it used to
+  // count as not set, so the default five applied. A call's own `maxBytes`
+  // of 0.5 used to return an empty body marked truncated; under one now
+  // counts as not set, as zero does.
+  const body = 'landed '.concat('x'.repeat(50));
+  const server = http.createServer((request, response) => {
+    const n = Number(new URL(request.url ?? '/', 'http://x').searchParams.get('n') ?? 0);
+    if (request.url?.startsWith('/hop') && n < 2) {
+      response.writeHead(302, { location: `/hop?n=${n + 1}` });
+      response.end();
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as AddressInfo).port;
+  const fetchWith = async (config: JsonObject, input: JsonObject = {}, path = '/hop') =>
+    await (await fetchTool({ allowedHosts: ['localhost'], ...config }))
+      .execute({ url: `http://localhost:${port}${path}`, ...input }, session) as JsonObject;
+
+  await assert.rejects(fetchWith({ maxRedirects: 0 }), /Too many redirects \(0\)/);
+  assert.equal((await fetchWith({ maxRedirects: 0 }, {}, '/plain')).text, body);
+  await assert.rejects(fetchWith({ maxRedirects: 1 }), /Too many redirects \(1\)/);
+  assert.equal((await fetchWith({ maxRedirects: 2 })).text, body);
+  // Not a count at all: the default.
+  assert.equal((await fetchWith({ maxRedirects: -1 })).text, body);
+  assert.equal((await fetchWith({ agents: { ava: { maxRedirects: 0 } } }, {}, '/plain')).text, body);
+  await assert.rejects(fetchWith({ agents: { ava: { maxRedirects: 0 } } }), /Too many redirects \(0\)/);
+
+  for (const maxBytes of [0.5, 0]) {
+    const whole = await fetchWith({}, { maxBytes });
+    assert.equal(whole.text, body, `maxBytes ${maxBytes}`);
+    assert.equal(whole.truncated, false);
+  }
+  const cut = await fetchWith({}, { maxBytes: 10.5 });
+  assert.equal(cut.text, body.slice(0, 10));
+  assert.equal(cut.truncated, true);
+});
