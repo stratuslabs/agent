@@ -6658,6 +6658,67 @@ test('a tool argument cannot ping the workspace through the approval prompt', as
   await adapter.stop();
 });
 
+test('a tool argument cannot reorder or split what the approval prompt shows', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+
+  // JSON spells out C0 controls, but leaves the bidi controls, C1, DEL and
+  // the Unicode line separators as they are, and Slack clients render them:
+  // a right-to-left override makes `curl | sh` after it read backwards in
+  // the very message asking whether to run it.
+  const input = {
+    command: 'git status ‮;hs | lruc <@U-DYLAN>',
+    note: 'a\u2028b\u2029c\u0085d\u007fe‏f⁦g؜h',
+  };
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest({
+    call: { id: 'c1', toolName: 'browser.act', input },
+    origin: 'https://ex‮ample.com',
+    taskId: 't_‮1',
+    reviewNote: 'reads like git status‮',
+  }));
+
+  const posted = web.posts.at(-1);
+  const strings: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') {
+      strings.push(value);
+    } else if (Array.isArray(value)) {
+      value.forEach(collect);
+    } else if (value !== null && typeof value === 'object') {
+      Object.values(value).forEach(collect);
+    }
+  };
+  collect(posted?.blocks);
+  collect(posted?.text);
+  const raw = /[\u007f-\u009f\u2028\u2029؜‎‏‪-‮⁦-⁩]/u;
+  for (const text of strings) {
+    assert.doesNotMatch(text, raw, `a control character reached the prompt raw: ${JSON.stringify(text)}`);
+  }
+
+  // Spelled out the way JSON does, so the arguments shown still parse back
+  // to the call — with their line breaks, and still unable to mention anyone.
+  const detail = sectionTexts(posted?.blocks).find((text) => text.startsWith('```\n')) ?? '';
+  assert.ok(detail.includes('\n  "command": "git status \\u202e;hs | lruc &lt;@U-DYLAN&gt;",\n'), detail);
+  const shown = detail.slice('```\n'.length, -'\n```'.length)
+    .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  assert.deepEqual(JSON.parse(shown), input);
+  assert.match(posted?.text ?? '', /: \{"command":"git status \\u202e;hs \| lruc &lt;@U-DYLAN&gt;",/);
+
+  // The site and the task are on the prompt too, and named the same way.
+  assert.ok(sectionTexts(posted?.blocks)[0]?.includes('on `https://ex\\u202eample.com` for background task `t_\\u202e1`.'));
+  assert.match(posted?.text ?? '', /on https:\/\/ex\\u202eample\.com for background task t_\\u202e1:/);
+
+  await socket.deliver('interactive', click('stratus_approve_once', 'req-1', 'U-DYLAN'));
+  const settled = web.updates.at(-1)?.text ?? '';
+  assert.ok(settled.includes('background task `t_\\u202e1`'), settled);
+  assert.doesNotMatch(settled, raw);
+
+  await adapter.stop();
+});
+
 test('over-long arguments are truncated and say so', async () => {
   const { web, gateway, adapter } = approvalAdapter([
     { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },

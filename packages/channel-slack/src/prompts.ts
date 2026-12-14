@@ -4,6 +4,7 @@
  * request. Nothing here is public: `index.ts` imports what the adapter
  * needs, and the package's one public entry is unchanged.
  */
+import { escapeControlCharacters } from '@stratusagent/core';
 import type { AlwaysMeans, ApprovalAnswer, CredentialScope, JsonObject } from '@stratusagent/core';
 
 import type { SlackBlock } from './index.ts';
@@ -116,14 +117,22 @@ export const escapeSlackText = (text: string): string =>
  *
  * Truncation is announced rather than silent for the same reason: a
  * decision made on a partial view should at least know it is partial.
+ *
+ * JSON spells out C0 controls but leaves the bidi controls, C1, DEL and
+ * the Unicode line separators as they are, and Slack clients render them:
+ * a right-to-left override in a command would make what follows it read
+ * backwards in the very message asking whether to run it. So those are
+ * spelled out too, the way JSON does, line by line so the pretty-print
+ * breaks stay; what is shown still parses back to the call. Measured
+ * after, so the limit holds for what is actually posted.
  */
 export const renderInvocation = (input: JsonObject): { detail?: string; summary: string; truncated: boolean } => {
   if (Object.keys(input).length === 0) {
     return { summary: '', truncated: false };
   }
-  const rendered = JSON.stringify(input, null, 2);
+  const rendered = JSON.stringify(input, null, 2).split('\n').map(escapeControlCharacters).join('\n');
   const truncated = rendered.length > APPROVAL_INPUT_LIMIT;
-  const oneLine = JSON.stringify(input);
+  const oneLine = escapeControlCharacters(JSON.stringify(input));
   return {
     detail: truncated ? rendered.slice(0, APPROVAL_INPUT_LIMIT) : rendered,
     summary: oneLine.length > APPROVAL_SUMMARY_LIMIT
@@ -160,8 +169,8 @@ export const approvalBlocks = (
         // **Always allow** widens exactly that site, so an approver who was
         // not shown it is being asked to grant something they cannot see.
         text: `*${escapeSlackText(agentName)}* wants to run \`${escapeSlackText(toolName)}\` (${risk})`
-          + `${origin ? ` on \`${escapeSlackText(origin)}\`` : ''}`
-          + `${taskId ? ` for background task \`${escapeSlackText(taskId)}\`` : ''}.`,
+          + `${origin ? ` on \`${escapeSlackText(escapeControlCharacters(origin))}\`` : ''}`
+          + `${taskId ? ` for background task \`${escapeSlackText(escapeControlCharacters(taskId))}\`` : ''}.`,
       },
     },
     ...(invocation.detail
@@ -179,7 +188,7 @@ export const approvalBlocks = (
     ...(reviewNote !== undefined && reviewNote.trim().length > 0
       ? [{
           type: 'context',
-          elements: [{ type: 'plain_text', text: `Review: ${reviewNote.trim().slice(0, 300)}`, emoji: false }],
+          elements: [{ type: 'plain_text', text: `Review: ${escapeControlCharacters(reviewNote.trim().slice(0, 300))}`, emoji: false }],
         }]
       : []),
     // Why there is no second button, when there is no second button — and
