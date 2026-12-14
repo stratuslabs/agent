@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, realpath, rm, stat, writeFile, type FileHandle } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { escapeControlCharacters } from '@stratusagent/core';
 import { CONFIG_INVALID_EXIT_CODE } from './supervisor.ts';
 
 /**
@@ -562,12 +563,18 @@ const readAppended = async (file: string, offset: number): Promise<string | unde
   }
 };
 
+/**
+ * The end of a daemon's error output, one indented line each. What lands
+ * there is not all Stratus's own: a plugin's stderr, a crash's message.
+ * Control characters are spelled out, so a line cannot clear the screen,
+ * retitle the terminal, or overwrite itself with a different one.
+ */
 const lastLines = (text: string): string[] => text
   .split('\n')
   .map((line) => line.trimEnd())
   .filter((line) => line.length > 0)
   .slice(-STARTUP_OUTPUT_LINES)
-  .map((line) => `  ${line}`);
+  .map((line) => `  ${escapeControlCharacters(line)}`);
 
 /**
  * What the daemon wrote, from where its stderr goes: since `mark` for a
