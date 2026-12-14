@@ -235,9 +235,9 @@ test('a usage error prints the error and one line pointing at that command\'s he
     [['memory', 'list', '--trust', 'nope'], 'Unsupported trust level: nope. Use one of user, agent, unknown, external.', 'stratus memory list --help'],
     [['agent', 'delete'], 'Unknown agent subcommand: delete. Try: stratus agent new, stratus agent list', 'stratus agent --help'],
     [['schedule', 'list', '--bogus'], 'Unknown option: --bogus', 'stratus schedule list --help'],
-    // Only `schedule list` and `schedule cancel` run, but `schedule --help` does too.
-    [['schedule', 'bogus'], 'Unknown command: schedule', 'stratus schedule --help'],
-    [['plugin', 'bogus'], 'Unknown command: plugin', 'stratus plugin --help'],
+    // The family exists, so the error names the word after it, as `agent` does.
+    [['schedule', 'bogus'], 'Unknown schedule subcommand: bogus. Try: stratus schedule list, stratus schedule cancel <id>', 'stratus schedule --help'],
+    [['plugin', 'bogus'], 'Unknown plugin subcommand: bogus. Try: stratus plugin list', 'stratus plugin --help'],
     // Options a command used to take and then ignore, where the help
     // never offered them: refused, so nobody thinks they filtered.
     [['memory', 'search', 'ava', 'deploy', '--trust', 'user'], 'Unknown option: --trust', 'stratus memory search --help'],

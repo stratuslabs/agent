@@ -249,6 +249,16 @@ export const parseCommand = (argv: string[], env: CliEnvironment = {}): ParsedCo
     return parseAgentCommand(rest);
   }
 
+  // Their real actions were dispatched above; any other word after them is
+  // a wrong subcommand of a family that exists, as `agent delete` is.
+  if (command === 'schedule') {
+    throw new Error(`Unknown schedule subcommand: ${rest[0]}. Try: stratus schedule list, stratus schedule cancel <id>`);
+  }
+
+  if (command === 'plugin') {
+    throw new Error(`Unknown plugin subcommand: ${rest[0]}. Try: stratus plugin list`);
+  }
+
   if (command === 'setup') {
     return parseSetupCommand(rest);
   }
