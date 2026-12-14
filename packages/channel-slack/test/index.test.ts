@@ -3366,6 +3366,13 @@ test('a turn nobody asked for that ends while its placeholder is still opening f
   });
   await adapter.start(gateway);
   await socket.deliver('message', channelMessage({ text: 'slow slack', ts: '1010.1', thread: '1010.0' }));
+  // Until the placeholder post is under way, not only the delivery's own
+  // wait. The post goes out from the first text's edit, whose timer does
+  // not hold the process open (a pending edit must never keep a stopping
+  // daemon up), and the turn waits on that post. A slow runner reached
+  // the first text after the delivery's wait was over, nothing else held
+  // the event loop, and Node 22 cancelled this test and every one after it.
+  await until(() => web.posts.length === 1);
   await adapter.stop();
 
   // One placeholder, edited to the reply — not a placeholder left saying
@@ -3408,6 +3415,8 @@ test('a turn nobody asked for that fails while its placeholder is still opening 
   });
   await adapter.start(gateway);
   await socket.deliver('message', channelMessage({ text: 'slow slack', ts: '1015.1', thread: '1015.0' }));
+  // Until the placeholder post is under way, as in the test above.
+  await until(() => web.posts.length === 1);
   await adapter.stop();
 
   // The placeholder it had started to open carries the failure, not
