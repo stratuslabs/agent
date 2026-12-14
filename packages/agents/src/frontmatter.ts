@@ -376,7 +376,10 @@ export const extractFrontmatter = (
   source: string,
   kind: string,
 ): { lines: string[] | undefined; body: string } => {
-  const normalized = source.replace(/\r\n/g, '\n');
+  // One leading U+FEFF is a byte order mark some editors write and
+  // readFile(..., 'utf8') keeps. YAML allows it before a document; left
+  // in, it hid the opening fence and the whole frontmatter with it.
+  const normalized = source.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const opener = /^---[ \t]*\n/.exec(normalized);
   if (!opener) {
     return { lines: undefined, body: normalized };
