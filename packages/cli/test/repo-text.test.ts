@@ -57,6 +57,26 @@ const hiddenCharacters = (text: string): string[] => {
   return found;
 };
 
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * What is wrong with a file's bytes: `undefined` for a binary file, which
+ * isn't checked (git's own rule: a NUL in its first 8,000 bytes), else
+ * `not UTF-8` or where it holds a hidden character.
+ */
+const fileProblems = (bytes: Uint8Array): string[] | undefined => {
+  if (bytes.subarray(0, 8000).includes(0)) {
+    return undefined;
+  }
+  let text: string;
+  try {
+    text = decoder.decode(bytes);
+  } catch {
+    return ['not UTF-8'];
+  }
+  return hiddenCharacters(text);
+};
+
 test('hiddenCharacters finds controls and bidi characters, and leaves ordinary text alone', () => {
   const of = (...codes: number[]): string => String.fromCodePoint(...codes);
   assert.deepEqual(hiddenCharacters(`a${of(0x202e)}b`), ['1:2 U+202E']);
@@ -77,6 +97,19 @@ test('hiddenCharacters finds controls and bidi characters, and leaves ordinary t
   assert.deepEqual(hiddenCharacters('caf\u00e9 \u2192 na\u00efve'), []);
 });
 
+test('fileProblems reads the bytes as they are: a byte order mark, other encodings, binary files', () => {
+  // A decoder drops a leading byte order mark unless told not to.
+  assert.deepEqual(fileProblems(Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x0a])), ['1:1 U+FEFF']);
+  assert.deepEqual(fileProblems(Buffer.from([0xef, 0xbb, 0xbf, 0x61, 0x1b])), ['1:1 U+FEFF', '1:3 U+001B']);
+  // "cafe" with a Latin-1 e acute.
+  assert.deepEqual(fileProblems(Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])), ['not UTF-8']);
+  assert.deepEqual(fileProblems(Buffer.from('plain text', 'utf8')), []);
+  assert.equal(fileProblems(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x1b])), undefined);
+  // A NUL past the first 8,000 bytes is text with a NUL in it.
+  assert.deepEqual(fileProblems(Buffer.concat([Buffer.alloc(8000, 0x61), Buffer.from([0x00])])), ['1:8001 U+0000']);
+  assert.deepEqual(fileProblems(new Uint8Array()), []);
+});
+
 test('no tracked text file holds a raw control or bidi character', async (t) => {
   try {
     await access(path.join(REPO_ROOT, '.git'));
@@ -87,7 +120,6 @@ test('no tracked text file holds a raw control or bidi character', async (t) => 
   const { stdout } = await promisify(execFile)('git', ['ls-files', '-z'], { cwd: REPO_ROOT, maxBuffer: 16 * 1024 * 1024 });
   const files = stdout.split('\0').filter((file) => file.length > 0);
   assert.ok(files.length > 0, 'git ls-files listed nothing');
-  const decoder = new TextDecoder('utf-8', { fatal: true });
   const problems: string[] = [];
   let checked = 0;
   for (const file of files) {
@@ -105,21 +137,13 @@ test('no tracked text file holds a raw control or bidi character', async (t) => 
     if (!stats.isFile()) {
       continue;
     }
-    const bytes = await readFile(absolute);
-    // Git's own rule for a binary file: a NUL in its first 8,000 bytes.
-    if (bytes.subarray(0, 8000).includes(0)) {
+    const found = fileProblems(await readFile(absolute));
+    if (found === undefined) {
       continue;
     }
     checked += 1;
-    let text: string;
-    try {
-      text = decoder.decode(bytes);
-    } catch {
-      problems.push(`${file}: not UTF-8`);
-      continue;
-    }
-    for (const place of hiddenCharacters(text)) {
-      problems.push(`${file}:${place}`);
+    for (const place of found) {
+      problems.push(place === 'not UTF-8' ? `${file}: ${place}` : `${file}:${place}`);
     }
   }
   assert.ok(checked > 0, 'no tracked text file was checked');
