@@ -8056,6 +8056,29 @@ test('doctor names a config key that loading ignores, without its value', async 
   assert.doesNotMatch(output.stdout, /claude-opus-5/);
 });
 
+test('doctor reads a config saved with a UTF-8 byte order mark like any other, ignored keys included', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  await writeFile(
+    path.join(home, '.stratus', 'config.json'),
+    `\uFEFF${JSON.stringify({ provider: 'demo', modle: 'claude-opus-5' })}`,
+    { mode: 0o600 },
+  );
+
+  const { streams, output } = createStreams();
+  await runCli({
+    argv: ['doctor'],
+    streams,
+    env: { cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')), homeDir: home, processEnv: {} },
+  });
+
+  assert.doesNotMatch(output.stdout + output.stderr, /can't be used/);
+  assert.match(output.stdout, /provider {2}demo/);
+  // Doctor reads the file a second time for keys loading ignores; that
+  // read takes the mark too, rather than quietly finding nothing.
+  assert.match(output.stdout, /has a key Stratus doesn't read: "modle"/);
+});
+
 test('doctor treats a malformed config as fatal instead of showing defaults', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });

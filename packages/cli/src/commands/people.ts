@@ -9,6 +9,7 @@ import path from 'node:path';
 import {
   ConfigFileError,
   globalConfigPath,
+  parseConfigText,
   selectedConfigFile,
   resolveAgentApprovals,
   resolveAgentPrincipals,
@@ -359,7 +360,7 @@ export const runPeople = async (command: ParsedPeopleCommand, streams: CliStream
         throw error;
       }
     }
-    const parsed: unknown = text === undefined ? {} : JSON.parse(text);
+    const parsed: unknown = text === undefined ? {} : parseConfigText(text);
     validateConfigFile(parsed, configPath);
     config = parsed as Raw;
   } catch (error) {

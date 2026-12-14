@@ -21,6 +21,7 @@ import {
   ignoredConfigKeys,
   ConfigFileError,
   loadConfigFile,
+  parseConfigText,
   resolveAgentPrincipals,
   trustedConfigError,
   gatewayInfoPath,
@@ -304,7 +305,7 @@ const VALUE_TYPE_PHRASE = {
 const ignoredConfigKeyProblems = async (configPath: string): Promise<string[]> => {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await readFile(configPath, 'utf8'));
+    parsed = parseConfigText(await readFile(configPath, 'utf8'));
   } catch {
     return [];
   }
