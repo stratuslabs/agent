@@ -15,6 +15,7 @@ import {
   type GatewayChannelAdapter,
 } from '../src/index.ts';
 import { withDefaultAgent } from './default-agent.ts';
+import { until } from './until.ts';
 
 const newHome = async (): Promise<string> => withDefaultAgent(await mkdtemp(path.join(os.tmpdir(), 'stratus-intake-')));
 
@@ -225,10 +226,7 @@ test('a held gateway fires no schedule until promoted', async () => {
     assert.equal(gateway.schedules().find((row) => row.id === 'held-sched')?.nextFireAt, slot, 'nothing fired while held');
 
     await gateway.promote();
-    const deadline = Date.now() + 5_000;
-    while (gateway.schedules().find((row) => row.id === 'held-sched')?.nextFireAt === slot && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await until('the slot to fire once promoted', () => gateway.schedules().find((row) => row.id === 'held-sched')?.nextFireAt !== slot);
     assert.notEqual(gateway.schedules().find((row) => row.id === 'held-sched')?.nextFireAt, slot, 'the slot fired once promoted');
   } finally {
     await gateway.stop();

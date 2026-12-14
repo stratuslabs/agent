@@ -20,6 +20,7 @@ import {
   type EventIntakeOptions,
   type EventTrigger,
 } from '../src/index.ts';
+import { until } from './until.ts';
 
 // A plugin source (a GitHub poller, an MCP bridge) feeds
 // the same dedup, rule filter and firing path a signed delivery takes,
@@ -220,10 +221,7 @@ test('a plugin\'s event wakes the trigger\'s agent through the daemon, on a daem
     assert.ok(logged.some((line) => line.startsWith('plugin stratus-plugin-polltest loaded') && line.includes('event source github')), logged.join('\n'));
     assert.deepEqual(await events.ingest('github', review('poll-1')), { status: 'matched' });
 
-    const deadline = Date.now() + 5_000;
-    while (posts.length === 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await until('the report', () => posts.length > 0);
     assert.deepEqual(posts, [{ to: 'C-ENG', text: 'Handled the review on 490.' }]);
     assert.match(prompts[0] ?? '', /^\(sent \w+day \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\nCodex reviewed your PR\. Handle it\.\n\nEvent from source "github":/);
     assert.deepEqual(await events.ingest('github', review('poll-1')), { status: 'duplicate' });

@@ -29,22 +29,13 @@ import { ShardedSessionStore } from '../src/sessions.ts';
 import { taskOutcomeKey } from '../src/task-settle.ts';
 import { SqliteTaskStore, type TaskRow } from '../src/tasks.ts';
 import type { DispatchInput, GatewayOptions } from '../src/types.ts';
+import { until } from './until.ts';
 
 // agent.messageTask: a follow-up from the conversation that started a
 // background task reaches the task's running turn at its next tool step,
 // through the steering path a person's follow-up takes. Only that
 // conversation may send one. One the task never read is listed in its
 // outcome notice. An ended task takes none, and one call is passed on once.
-
-const until = async (what: string, check: () => Promise<boolean> | boolean, ms = 5_000): Promise<void> => {
-  const deadline = Date.now() + ms;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-};
 
 const writeSoul = async (home: string, file: string, contents: string): Promise<void> => {
   const dir = path.join(home, '.stratus', 'agents');

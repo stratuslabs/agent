@@ -7,6 +7,7 @@ import path from 'node:path';
 import { carriesKey, type StratusEvent } from '@stratusagent/core';
 import { withCredentialsFileLock, withSoulFileLock } from '@stratusagent/state';
 import { createGateway, type GatewayChannelAdapter } from '../src/index.ts';
+import { until } from './until.ts';
 
 const openAiText = (text: string): Response =>
   new Response(
@@ -1024,17 +1025,6 @@ test('asking for a key already held, in a variable, is refused with the one comm
   }
 });
 
-/** Polls `check` until it holds, failing with `what` after a few seconds. */
-const waitFor = async (what: string, check: () => Promise<boolean>): Promise<void> => {
-  const deadline = Date.now() + 5_000;
-  while (!(await check())) {
-    if (Date.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-};
-
 /** The messages in `sessionId` a credential answer's turn started. */
 const pickedUp = async (gateway: { store: { get(id: string): Promise<{ messages: Parameters<typeof carriesKey>[0][] } | undefined> } }, sessionId: string, requestId: string) =>
   ((await gateway.store.get(sessionId))?.messages ?? []).filter((message) => carriesKey(message, `credential:${requestId}`));
@@ -1051,7 +1041,7 @@ test('once an approver answers the form, the conversation that asked picks back 
 
     const result = await gateway.provideCredential({ requestId, value: 'ghp-secret-value', actor: 'U-DYLAN' });
     assert.equal(result.ok, true);
-    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p1') === 2);
+    await until('the turn the answer started', async () => turnEnded(events, 'kai-p1') === 2);
 
     const notices = await pickedUp(gateway, 'kai-p1', requestId);
     assert.equal(notices.length, 1, 'one turn for the answer');
@@ -1078,7 +1068,7 @@ test('a replaced key picks the conversation back up too, and says the new value 
     await gateway.dispatch({ sessionId: 'kai-p2', agentId: 'kai', userMessage: 'rotate', metadata: SLACK });
     const requestId = requestedIn(events)?.requestId ?? '';
     assert.equal((await gateway.provideCredential({ requestId, value: 'ghp-new', actor: 'U-DYLAN' })).ok, true);
-    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p2') === 2);
+    await until('the turn the answer started', async () => turnEnded(events, 'kai-p2') === 2);
     const notices = await pickedUp(gateway, 'kai-p2', requestId);
     assert.equal(notices.length, 1);
     assert.match(String(notices[0]?.content), /replaced the credential github\.token with a new value/);
@@ -1099,7 +1089,7 @@ test('an answer the form refuses starts no turn, and the one that lands later do
     assert.equal(modelCalls(), 2);
 
     assert.equal((await gateway.provideCredential({ requestId, value: 'ghp-real', actor: 'U-DYLAN' })).ok, true);
-    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p3') === 2);
+    await until('the turn the answer started', async () => turnEnded(events, 'kai-p3') === 2);
     assert.equal((await pickedUp(gateway, 'kai-p3', requestId)).length, 1);
   } finally {
     await gateway.stop();
@@ -1120,7 +1110,7 @@ test('an answer while the asking turn still runs is stored at once, and its turn
   });
   try {
     const first = gateway.dispatch({ sessionId: 'kai-p4', agentId: 'kai', userMessage: 'open a PR', metadata: SLACK });
-    await waitFor('the request', async () => requestedIn(events) !== undefined && modelCalls() === 2);
+    await until('the request', async () => requestedIn(events) !== undefined && modelCalls() === 2);
     const requestId = requestedIn(events)?.requestId ?? '';
 
     // Stored without waiting on either turn.
@@ -1131,7 +1121,7 @@ test('an answer while the asking turn still runs is stored at once, and its turn
 
     release();
     await first;
-    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p4') === 2);
+    await until('the turn the answer started', async () => turnEnded(events, 'kai-p4') === 2);
     const contents = ((await gateway.store.get('kai-p4'))?.messages ?? [])
       .filter((message) => message.role === 'assistant' && typeof message.content === 'string' && message.content !== '')
       .map((message) => message.content);
@@ -1154,7 +1144,7 @@ test('a key stored whose grant failed picks the conversation up to say it cannot
     await chmod(agentsDir, 0o755);
     assert.equal(result.ok, false);
     assert.match(result.ok ? '' : result.message, /was stored, but could not be added/);
-    await waitFor('the turn the answer started', async () => turnEnded(events, 'kai-p5') === 2);
+    await until('the turn the answer started', async () => turnEnded(events, 'kai-p5') === 2);
     const notices = await pickedUp(gateway, 'kai-p5', requestId);
     assert.equal(notices.length, 1);
     assert.match(String(notices[0]?.content), /stored the credential github\.token, but it could not be added to your soul's credentials list .*so you cannot use it yet/);
