@@ -552,6 +552,31 @@ test('schedule.at refuses the past and malformed timestamps', async () => {
   assert.equal(handle.created[0]?.cadence.kind, 'at');
 });
 
+test('schedule.at refuses a date its month does not have instead of rolling it into the next month', async () => {
+  const handle = fakeHandle();
+  const at = toolNamed(createScheduleTools(handle), 'schedule.at');
+  const session = sessionFor('ava');
+  // Date reads each of these as a real time days later (2031-03-01, 07-01,
+  // 03-02), so each would fire on a day nobody named.
+  await assert.rejects(
+    () => at.execute({ at: '2031-02-29T07:00:00', prompt: 'x' }, session),
+    /^Error: There is no 2031-02-29: February 2031 has 28 days\.$/,
+  );
+  await assert.rejects(() => at.execute({ at: '2031-06-31T07:00', prompt: 'x' }, session), /June 2031 has 30 days/);
+  await assert.rejects(() => at.execute({ at: '2031-02-30T07:00:00Z', prompt: 'x' }, session), /There is no 2031-02-30/);
+  await assert.rejects(() => at.execute({ at: '2031-02-30T07:00:00+05:00', prompt: 'x' }, session), /There is no 2031-02-30/);
+  await assert.rejects(() => at.execute({ at: '2031/02/30 07:00', prompt: 'x' }, session), /There is no 2031\/02\/30/);
+  await assert.rejects(() => at.execute({ at: '2100-02-29T07:00:00', prompt: 'x' }, session), /February 2100 has 28 days/);
+  assert.equal(handle.created.length, 0);
+
+  // Real dates still schedule, at the time Date gives them.
+  for (const text of ['2032-02-29T07:00:00', '2400-02-29T07:00:00', '2031-01-31T07:00:00', '2031-04-30T24:00:00', '2031-12-31T23:59:00Z']) {
+    await at.execute({ at: text, prompt: 'x' }, session);
+    assert.equal((handle.created.at(-1)?.cadence as { at: string }).at, new Date(text).toISOString(), text);
+  }
+  assert.equal(handle.created.length, 5);
+});
+
 test('schedule.list and schedule.cancel act as the calling agent, never another', async () => {
   const records: ScheduleRecord[] = [
     {
