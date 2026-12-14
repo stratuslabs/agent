@@ -80,6 +80,27 @@ const MONTH_NAMES = [
 ];
 
 /**
+ * A year-first date with `-` or `/` between its parts. The year may take
+ * ISO's expanded form (`+010000`), so a date past 9999 is refused for being
+ * too far out rather than for its shape.
+ */
+const AT_DATE = String.raw`(?:[+-]\d{6}|\d{4})([-/])\d{1,2}\1\d{1,2}`;
+
+/** That date alone, with no time. */
+const AT_DATE_ONLY = new RegExp(`^${AT_DATE}$`);
+
+/**
+ * That date with a time: `T` or a space, hours and minutes, optional
+ * seconds, optional `Z` or offset (none is this host's local time). `Date`
+ * reads these the ISO way. Whatever else it parses it reads by its own
+ * rules, and a person approved the text as typed: `01/02/2031` is month
+ * first, `2031` is January 1 at midnight UTC, `Feb 30 2031 7:00` rolls into
+ * March, and a date alone is midnight UTC, the evening before west of
+ * Greenwich (or local midnight, once it has slashes).
+ */
+const AT_TIMESTAMP = new RegExp(String.raw`^${AT_DATE}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$`, 'i');
+
+/**
  * Why a timestamp's leading year-month-day can't be scheduled, when its
  * month has no such day. `Date` refuses month 13 and day 0 but rolls
  * `2031-02-30` over to March 2, so a one-shot set for a day that doesn't
@@ -187,7 +208,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
       parameters: {
         type: 'object',
         properties: {
-          at: { type: 'string', description: 'When to fire, ISO-8601 (e.g. 2026-09-01T07:00:00). Must be in the future.' },
+          at: { type: 'string', description: 'When to fire, ISO-8601 with a time (e.g. 2026-09-01T07:00:00, this host\'s local time unless it ends in Z or an offset). Must be in the future.' },
           prompt: { type: 'string', description: 'The instruction the firing runs, phrased to stand alone.' },
           destination: SCHEDULE_DESTINATION_PARAMETER,
           topLevel: TOP_LEVEL_PARAMETER,
@@ -197,7 +218,11 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
       async execute(input: JsonObject, session: Session, context?: ExecutionContext) {
         const at = typeof input.at === 'string' ? input.at.trim() : '';
         const parsed = new Date(at);
-        if (!at || Number.isNaN(parsed.getTime())) {
+        if (!AT_TIMESTAMP.test(at) || Number.isNaN(parsed.getTime())) {
+          if (AT_DATE_ONLY.test(at) && !Number.isNaN(parsed.getTime())) {
+            throw new Error(`${at} names a day but no time. Add one, like 2026-09-01T09:00:00 for 9 AM on this host's clock, `
+              + 'or end it with Z or an offset for another zone.');
+          }
           throw new Error(`Not a timestamp: "${at}". Use ISO-8601, e.g. 2026-09-01T07:00:00.`);
         }
         const missingDay = missingDayOf(at);
