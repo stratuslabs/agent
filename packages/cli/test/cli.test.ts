@@ -7507,6 +7507,35 @@ test('doctor says a provider was taken from the only sign-in when nothing set on
   assert.match(output.stdout, /the only provider signed in — nothing set one/);
 });
 
+test('doctor with no provider named and no single sign-in says where one would come from', async () => {
+  // The first lines a new user sees if they run doctor before setup. The
+  // source line reads "from <where>", like every other source.
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  const fresh = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const twoSignIns = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  await mkdir(path.join(twoSignIns, '.stratus'), { recursive: true });
+  // Synthetic values only. Two sign-ins and nothing naming either: no
+  // run picks one for you.
+  await writeFile(path.join(twoSignIns, '.stratus', 'credentials.json'), JSON.stringify({
+    anthropic: { type: 'api_key', value: 'synthetic-anthropic' },
+    openai: { type: 'api_key', value: 'synthetic-openai' },
+  }), { mode: 0o600 });
+  const where = 'nowhere — no STRATUS_PROVIDER, soul or config file names one';
+
+  for (const home of [fresh, twoSignIns]) {
+    const text = createStreams();
+    assert.equal(await runCli({ argv: ['doctor'], streams: text.streams, env: { cwd, homeDir: home, processEnv: {} } }), 1);
+    assert.match(text.output.stdout, /provider {2}none \(unreachable\)\n {12}from nowhere — no STRATUS_PROVIDER, soul or config file names one\n/);
+    assert.doesNotMatch(text.output.stdout, /nothing set a provider/);
+    assert.match(text.output.stdout, /No run can start/);
+
+    const json = createStreams();
+    assert.equal(await runCli({ argv: ['doctor', '--format', 'json'], streams: json.streams, env: { cwd, homeDir: home, processEnv: {} } }), 1);
+    const report = JSON.parse(json.output.stdout) as { provider: { value: string; source: string } };
+    assert.deepEqual(report.provider, { value: 'none (unreachable)', source: where });
+  }
+});
+
 test('doctor keeps the provider taken from the only sign-in when that run then fails', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));

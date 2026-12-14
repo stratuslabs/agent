@@ -871,7 +871,8 @@ export const collectDoctorReport = async (
           ? `${providerUnknown.path}, which ${providerUnknown.state}`
           : soleSignIn !== undefined
             ? 'the only provider signed in — nothing set one'
-            : 'nothing set a provider';
+            // Read after "from", like every source above it.
+            : 'nowhere — no STRATUS_PROVIDER, soul or config file names one';
   // When resolution fails the intended provider is still worth reporting:
   // "why is it anthropic" is exactly the question, and the problems below
   // already say no run can start.
