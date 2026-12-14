@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises';
 
 import { canonicalDestination, describeCadence, describeSchedule, type ScheduleRecord } from '@stratusagent/agents';
+import { escapeControlCharacters } from '@stratusagent/core';
 import { fleetDbPath, legacySessionDbPath, stratusHomePath } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { writeLine } from '../io.ts';
@@ -126,6 +127,14 @@ const pathExists = async (filePath: string): Promise<boolean> => {
   }
 };
 
+// Every stored string below is printed escaped. A prompt, a destination and
+// its thread are whatever the agent that set the schedule wrote, so a raw
+// newline could print a row for a schedule that doesn't exist and an ANSI
+// escape could hide the part of a prompt that fires, on the one surface
+// that shows what will. The same rule `stratus sessions` and `stratus
+// events` follow. JSON escapes them already.
+const safe = escapeControlCharacters;
+
 /**
  * List and cancel what the fleet has scheduled — against the daemon's own
  * database, the way `stratus logs` reads the daemon's own log. WAL makes a
@@ -144,12 +153,12 @@ export const runSchedules = async (
     const id = command.scheduleId ?? '';
     const record = await cancelEverywhere(env, id);
     if (!record) {
-      writeLine(streams.stderr, `No schedule with id ${id}. \`stratus schedules\` lists what exists.`);
+      writeLine(streams.stderr, `No schedule with id ${safe(id)}. \`stratus schedules\` lists what exists.`);
       return 1;
     }
-    writeLine(streams.stdout, `Cancelled ${id} (${record.agentId}, ${describeCadence(record.cadence)}).`);
+    writeLine(streams.stdout, `Cancelled ${safe(id)} (${safe(record.agentId)}, ${safe(describeCadence(record.cadence))}).`);
     if (record.destination) {
-      writeLine(streams.stdout, `Its pre-authorized destination ${canonicalDestination(record.destination)} is revoked with it.`);
+      writeLine(streams.stdout, `Its pre-authorized destination ${safe(canonicalDestination(record.destination))} is revoked with it.`);
     }
     return 0;
   }
@@ -165,18 +174,18 @@ export const runSchedules = async (
   }
   for (const record of schedules) {
     const destination = record.destination
-      ? `  →  ${canonicalDestination(record.destination)}${record.destination.thread ? ` (thread ${record.destination.thread})` : ''}`
+      ? `  →  ${safe(canonicalDestination(record.destination))}${record.destination.thread ? ` (thread ${safe(record.destination.thread)})` : ''}`
       : '';
     // A schedule its agent slowed shows the cadence a person approved too.
-    const approved = record.approvedCadence ? ` (approved as ${describeCadence(record.approvedCadence)})` : '';
-    writeLine(streams.stdout, `${record.id}  [${record.agentId}]  ${describeCadence(record.cadence)}${approved}${destination}`);
+    const approved = record.approvedCadence ? ` (approved as ${safe(describeCadence(record.approvedCadence))})` : '';
+    writeLine(streams.stdout, `${safe(record.id)}  [${safe(record.agentId)}]  ${safe(describeCadence(record.cadence))}${approved}${destination}`);
     // An event trigger has no slot by design; only a one-shot
     // without one is spent.
     const next = record.cadence.kind === 'event'
       ? `when a ${record.cadence.source} event matches`
       : record.nextFireAt ?? '(spent — awaiting cleanup)';
-    writeLine(streams.stdout, `  next: ${next}${record.lastFiredAt ? `   last: ${record.lastFiredAt}` : ''}`);
-    writeLine(streams.stdout, `  prompt: ${record.prompt}`);
+    writeLine(streams.stdout, `  next: ${safe(next)}${record.lastFiredAt ? `   last: ${safe(record.lastFiredAt)}` : ''}`);
+    writeLine(streams.stdout, `  prompt: ${safe(record.prompt)}`);
   }
   return 0;
 };

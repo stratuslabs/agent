@@ -71,6 +71,13 @@ the pre-spec Stratus key form, and a bundled `scripts/` directory. A skill's
 `compatibility` line, when it has one, is printed too — it is written for
 exactly this moment.
 
+Whoever published a skill wrote its description, its `compatibility` line
+and its directory name, so `skill add`, `skill validate` and
+`stratus skills` print them with control characters and Unicode bidi
+controls spelled out (`\u001b`, `\u202e`): a description can't hide part
+of itself, retitle your terminal or clear the screen.
+`stratus skills --format json` gives the text as written.
+
 The same check runs without installing, for an author about to publish or
 an operator asking why something was refused. It takes a skill directory,
 a directory of skills, or the id of an installed skill, and exits 1 if

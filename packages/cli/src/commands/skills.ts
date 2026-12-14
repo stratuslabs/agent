@@ -1,7 +1,7 @@
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { SkillRegistry, STRATUS_SKILL_ID, matchesSkillAllowlist, type Skill } from '@stratusagent/core';
+import { SkillRegistry, STRATUS_SKILL_ID, escapeControlCharacters, matchesSkillAllowlist, type Skill } from '@stratusagent/core';
 import { formatSoul, isLoadableSkillId, loadStratusSkill, STRATUS_SKILL_PATH, type ParsedSoul } from '@stratusagent/agents';
 import {
   agentsDirPath,
@@ -24,7 +24,7 @@ import {
   readGatewayInfo,
 } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine, writeWarning } from '../io.ts';
 import type {
   ParsedSkillAddCommand,
   ParsedSkillValidateCommand,
@@ -33,6 +33,13 @@ import type {
 } from '../parse.ts';
 import { rosterSoulsWithConfigured } from '../roster.ts';
 import { resolveSource, redactedSourceUrl, cloneSource } from '../source.ts';
+
+// A skill's description, compatibility line and directory name are
+// written by whoever published it, and reach the terminal here. Every
+// one goes through the rule the other listings follow, so an escape
+// sequence in them can't hide words, retitle the window or clear the
+// screen. JSON output carries the text as written.
+const safe = escapeControlCharacters;
 
 export const runSkillAdd = async (
   command: ParsedSkillAddCommand,
@@ -71,11 +78,11 @@ export const runSkillAdd = async (
     });
 
     for (const skill of result.installed) {
-      writeLine(streams.stdout, `installed ${skill.id} — ${skill.description}`);
+      writeLine(streams.stdout, `installed ${skill.id} — ${safe(skill.description)}`);
       // The spec's compatibility field is written for exactly this reader:
       // the person deciding whether this environment can carry the skill.
       if (skill.compatibility !== undefined) {
-        writeLine(streams.stdout, `  compatibility: ${skill.compatibility}`);
+        writeLine(streams.stdout, `  compatibility: ${safe(skill.compatibility)}`);
       }
     }
     // What installed with a caveat — a field another host owns, the
@@ -83,16 +90,16 @@ export const runSkillAdd = async (
     // per skill: the operator deciding to enable it is the one who needs
     // to hear it, and this is the moment they are looking.
     for (const warning of result.warnings) {
-      writeLine(streams.stderr, `Warning: ${warning.id}: ${warning.message}`);
+      writeWarning(streams.stderr, `${safe(warning.id)}: ${safe(warning.message)}`);
     }
     // Present already is a no-op, not a failure — and exactly what the
     // "rerun with --agent" hint below produces, so these stay eligible
     // for the enablement step.
     for (const skill of result.alreadyInstalled) {
-      writeLine(streams.stdout, `already installed ${skill.id} — ${skill.description}`);
+      writeLine(streams.stdout, `already installed ${skill.id} — ${safe(skill.description)}`);
     }
     for (const skip of result.skipped) {
-      writeLine(streams.stderr, `Warning: skipped ${skip.id}: ${skip.reason}`);
+      writeWarning(streams.stderr, `skipped ${safe(skip.id)}: ${safe(skip.reason)}`);
     }
     if (result.installed.length === 0 && result.alreadyInstalled.length === 0) {
       writeLine(streams.stderr, result.skipped.length > 0
@@ -124,7 +131,7 @@ export const runSkillAdd = async (
       return 0;
     }
 
-    const { entries: roster } = await rosterSoulsWithConfigured(env, (line) => writeLine(streams.stderr, `Warning: ${line}`));
+    const { entries: roster } = await rosterSoulsWithConfigured(env, (line) => writeWarning(streams.stderr, line));
     const entry = roster.find((candidate) => candidate.soul.agent.id === command.agentId);
     if (!entry) {
       writeLine(streams.stderr, `Error: no agent with id ${command.agentId} in ${agentsDirPath(env)} or the configured soul. The skills are installed; enable them by editing a soul.`);
@@ -211,14 +218,14 @@ export const runSkillValidate = async (
     const caveat = candidate.warnings.length > 0
       ? ` — ${candidate.warnings.length} warning${candidate.warnings.length === 1 ? '' : 's'}`
       : '';
-    writeLine(streams.stdout, `${candidate.id}: ok${caveat}`);
+    writeLine(streams.stdout, `${safe(candidate.id)}: ok${caveat}`);
     for (const warning of candidate.warnings) {
-      writeLine(streams.stdout, `  warning: ${warning}`);
+      writeLine(streams.stdout, `  warning: ${safe(warning)}`);
     }
   }
   for (const skip of skipped) {
-    writeLine(streams.stdout, `${skip.id}: refused`);
-    writeLine(streams.stdout, `  error: ${skip.reason}`);
+    writeLine(streams.stdout, `${safe(skip.id)}: refused`);
+    writeLine(streams.stdout, `  error: ${safe(skip.reason)}`);
   }
   if (skipped.length > 0) {
     const noun = skipped.length === 1 ? 'skill' : 'skills';
@@ -262,15 +269,15 @@ export const runSkillReload = async (
 ): Promise<number> => {
   const base = await runningGatewayBase(env, command);
   if (!base) {
-    writeLine(streams.stderr, `Error: ${noRunningDaemonMessage(
+    writeError(streams.stderr, noRunningDaemonMessage(
       env,
       `A daemon loads the skills in ${skillsDirPath(env)} when it starts, so there is nothing to reload.`,
-    )}`);
+    ));
     return 1;
   }
   const response = await callRunningGateway(env, command, base, '/api/v1/skills/reload');
   if (!response.ok) {
-    writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+    writeError(streams.stderr, await gatewayErrorMessage(response));
     return 1;
   }
   const { skills } = await response.json() as { skills?: Array<{ id: string }> };
@@ -291,12 +298,12 @@ const loadSkillEnablement = async (
   streams: CliStreams,
 ): Promise<{ roster: Awaited<ReturnType<typeof loadRosterSouls>>; rosterUnreadable: boolean }> => {
   try {
-    const resolved = await rosterSoulsWithConfigured(env, (line) => writeLine(streams.stderr, `Warning: ${line}`));
+    const resolved = await rosterSoulsWithConfigured(env, (line) => writeWarning(streams.stderr, line));
     return { roster: resolved.entries, rosterUnreadable: !resolved.complete };
   } catch (error) {
-    writeLine(
+    writeWarning(
       streams.stderr,
-      `Warning: cannot say who enables what — the roster did not load: ${error instanceof Error ? error.message : String(error)}`,
+      `cannot say who enables what — the roster did not load: ${error instanceof Error ? error.message : String(error)}`,
     );
     return { roster: [], rosterUnreadable: true };
   }
@@ -356,7 +363,7 @@ export const runSkills = async (
   }
   const registry = new SkillRegistry();
   const skills = await loadOperatorSkills(env, registry, (line) => {
-    writeLine(streams.stderr, `Warning: ${line}`);
+    writeWarning(streams.stderr, safe(line));
   });
 
   if (command.format === 'json') {
@@ -393,7 +400,7 @@ export const runSkills = async (
         .map((entry) => entry.soul.agent.name);
       suffix = enabledBy.length > 0 ? ` — enabled by ${enabledBy.join(', ')}` : ' — enabled by nobody yet';
     }
-    writeLine(streams.stdout, `${skill.id.padEnd(24)}${skill.description}${suffix}`);
+    writeLine(streams.stdout, `${skill.id.padEnd(24)}${safe(skill.description)}${suffix}`);
   }
   return 0;
 };

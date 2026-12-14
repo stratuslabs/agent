@@ -106,13 +106,13 @@ on the `Tool` declares it for every call (`web.fetch`, `browser.read`), and
 receives marks one call, for a tool whose output is only sometimes from
 outside (`fs.read` of a file the agent downloaded, `memory.recall` of an
 `external` entry). The executor promotes whichever fired into
-`ToolResult.trust`; a tool that uses neither is labelled `agent`, its own
+`ToolResult.trust`; a tool that uses neither is labeled `agent`, its own
 work. Declaring `external` also changes what the model reads: every provider
 sends such a result, failures included, wrapped as `{ untrusted,
 untrustedNote, output }` (`renderToolResultContent` in core), so a tool
 need not word a marker of its own. The transcript keeps the output as
 returned. The rule is a rule, not a list the kernel keeps — a newly registered
-third-party tool that declares itself a producer is labelled with no change
+third-party tool that declares itself a producer is labeled with no change
 to kernel code, which is what makes the ecosystem's tools first-class here.
 
 A tool also says **whether it changes anything**. `readOnly: true` on the
@@ -432,7 +432,7 @@ so a plugin's code never sees it. Two plugins write the filesystem
 provenance ledger (`tool-fs` and `plugin-mcp`), and an operator who
 relocates one writer's output must not thereby give it a second ledger:
 `fs.read` consults exactly one, and a file recorded in the other reads back
-unlabelled. Both bind the ledger to the seam and ignore their own
+unlabeled. Both bind the ledger to the seam and ignore their own
 `workspaceRoot` for it, so there is one ledger by construction rather than
 by the loader holding a key down.
 
@@ -1100,7 +1100,7 @@ say-so may declare `Tool.riskAfterExternalContent`: once the session's label is
 `external`, the runner judges its calls at that risk instead (`resolveCallRisk`),
 and it never lowers `risk`. `agent.delegate` and `credential.request` declare
 `gated` there. Such a tool
-never runs beside its read-only neighbours, so the label it is judged against
+never runs beside its read-only neighbors, so the label it is judged against
 includes every call before it.
 
 Two more packages ship from this repository today, both added before any

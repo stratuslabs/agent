@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { formatSoul } from '@stratusagent/agents';
 import { writeNewSoulFile } from '../agents-home.ts';
-import { saveConfigFile } from '../config-file.ts';
+import { ConfigFileError, saveConfigFile } from '../config-file.ts';
 import type { StratusConfigFile } from '../config.ts';
 import { type StateEnvironment, readProcessEnv, readWorkingDirectory } from '../environment.ts';
 import { LEGACY_DEFAULT_AGENT_IDS } from '../home-memory.ts';
@@ -114,7 +114,8 @@ const readTrustedConfigs = async (env: StateEnvironment): Promise<TrustedConfig[
         configs.push({ path: filePath, config: config ?? {} });
       }
     } catch (error) {
-      configs.push({ path: filePath, reason: error instanceof Error ? error.message : String(error) });
+      // The reason alone, in words: Node's own message names the path again.
+      configs.push({ path: filePath, reason: new ConfigFileError(filePath, error).reason });
     }
   }
   return configs;
@@ -291,7 +292,7 @@ export const applyStratusSoul = async (env: StateEnvironment): Promise<string | 
   const configs = await readTrustedConfigs(env);
   for (const { path: configPath, reason } of configs) {
     if (reason !== undefined) {
-      notes.push(`could not read ${configPath} (${reason}), so stratus was not made the default agent there`);
+      notes.push(`${configPath} can't be used (${reason}), so stratus was not made the default agent there`);
     }
   }
   const configSouls = configs.map(({ config }) => defaultSoulOf(config)).filter((soul) => soul !== undefined);

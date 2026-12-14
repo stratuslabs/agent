@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { gatewayInfoPath, withoutTrailingSlashes } from '@stratusagent/state';
 import { gatewayToken, GatewayTokenMissingError, readGatewayInfo, gatewayAnswering, HomeHeldError } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { asSentence, writeError, writeLine, writeWarning } from '../io.ts';
 import { packageInstalled } from '../loaders.ts';
 import { CLI_VERSION, defaultPackageInstaller } from '../npm.ts';
 import type { ParsedDashboardCommand } from '../parse.ts';
@@ -362,7 +362,7 @@ export const runDashboard = async (
           ? 'Error: another daemon holds this home but never published its address. It may still be starting or '
             + 'draining — try again in a moment, or check `stratus service status`.'
           : daemonFailure
-            ? `Error: the daemon could not start: ${daemonFailure instanceof Error ? daemonFailure.message : String(daemonFailure)}`
+            ? `Error: the daemon could not start: ${asSentence(daemonFailure instanceof Error ? daemonFailure.message : String(daemonFailure))}`
             : 'Error: the daemon did not start serving its control API. Is @stratusagent/control-api installed?',
       );
       return 1;
@@ -381,7 +381,7 @@ export const runDashboard = async (
   } catch (error) {
     ownDaemon.abort();
     await serving?.catch(() => 0);
-    writeLine(streams.stderr, `Error: ${error instanceof Error ? error.message : String(error)}`);
+    writeError(streams.stderr, error instanceof Error ? error.message : String(error));
     return 1;
   }
 
@@ -393,7 +393,7 @@ export const runDashboard = async (
       await (env.openExternal ?? openExternalUrl)(url);
       writeLine(streams.stdout, 'Opened your default browser.');
     } catch (error) {
-      writeLine(streams.stderr, `Warning: Could not open the browser automatically: ${error instanceof Error ? error.message : String(error)}`);
+      writeWarning(streams.stderr, `Could not open the browser automatically: ${error instanceof Error ? error.message : String(error)}`);
       writeLine(streams.stdout, `Open this yourself: ${url}`);
     }
   } else {

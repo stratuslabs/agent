@@ -5,7 +5,7 @@ import {
   noRunningDaemonMessage,
 } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine } from '../io.ts';
 import type { ParsedSessionCommand } from '../parse.ts';
 
 /**
@@ -20,12 +20,12 @@ export const runSessionRollover = async (
 ): Promise<number> => {
   const base = await runningGatewayBase(env, command);
   if (!base) {
-    writeLine(streams.stderr, `Error: ${noRunningDaemonMessage(env)}`);
+    writeError(streams.stderr, noRunningDaemonMessage(env));
     return 1;
   }
   const response = await callRunningGateway(env, command, base, `/api/v1/sessions/${encodeURIComponent(command.sessionId)}/rollover`);
   if (!response.ok) {
-    writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+    writeError(streams.stderr, await gatewayErrorMessage(response));
     return 1;
   }
   const outcome = await response.json() as { sessionId?: string; archivedAs?: string };

@@ -1,3 +1,4 @@
+import { escapeControlCharacters } from '@stratusagent/core';
 import {
   createFileCommandWhitelist,
   describeAgentGrants,
@@ -22,9 +23,18 @@ import { configCovers, createOperatorCommands } from '../operator-commands.ts';
 import { loadServeApprovals } from '../trusted-config.ts';
 import { callRunningGateway, gatewayErrorMessage, readGatewayInfo } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine, writeWarning } from '../io.ts';
 import type { ParsedGrantsCommand } from '../parse.ts';
 import { offRosterLine, offRosterNote } from '../roster.ts';
+
+// Each grant row is printed escaped. A command scope keeps the tokens of
+// the command an agent ran and a conversation grant the destination it
+// named, stored as written when someone answered "always allow", so a raw
+// escape could clear or hide the rows around it and a newline could print
+// a grant that doesn't exist, on the surface meant for auditing what an
+// agent may do unattended. The same rule `stratus schedules` and `stratus
+// sessions` follow. JSON escapes them already.
+const row = (text: string): string => `    ${escapeControlCharacters(text)}`;
 
 /** What `GET /agents/:id/grants` answers, and what the files answer when no daemon is serving. */
 interface GrantsListing extends AgentGrantsListing {
@@ -68,14 +78,17 @@ export const runGrants = async (
           ? { destination: command.destination }
           : { origin: command.origin ?? '' }
     : undefined;
-  const named = revocation?.tool ?? revocation?.scope ?? revocation?.destination ?? revocation?.origin ?? '';
+  // Echoed escaped like the listing: revoking a grant whose text holds an
+  // escape means typing that escape, and the confirmation mustn't run it.
+  const named = escapeControlCharacters(revocation?.tool ?? revocation?.scope ?? revocation?.destination ?? revocation?.origin ?? '');
+  const scopeShown = escapeControlCharacters(revocation?.scope ?? '');
 
   const fromFiles = async (): Promise<number> => {
     declared = await localDeclared();
     const store = createFileCommandWhitelist({
       directory: agentsDirPath(env),
       stateHome: stratusHomePath(env),
-      warn: (line) => writeLine(streams.stderr, `Warning: ${line}`),
+      warn: (line) => writeWarning(streams.stderr, line),
     });
     if (revocation) {
       // Held from the read this revoke decides on until its bytes land. A
@@ -169,14 +182,14 @@ export const runGrants = async (
       writeLine(streams.stdout, `Revoked ${named} for ${agentId}.`);
       writeLine(
         streams.stderr,
-        `"${revocation.scope}" is also in approvals.commands in config, so it still runs without asking. Remove it there and restart the daemon.`,
+        `"${scopeShown}" is also in approvals.commands in config, so it still runs without asking. Remove it there and restart the daemon.`,
       );
       return 0;
     }
     if (!revoked && revocation?.scope !== undefined && coveredByConfig(revocation.scope)) {
       writeLine(
         streams.stderr,
-        `"${revocation.scope}" comes from approvals.commands in config, not from an approval. Remove it there and restart the daemon.`,
+        `"${scopeShown}" comes from approvals.commands in config, not from an approval. Remove it there and restart the daemon.`,
       );
       return 1;
     }
@@ -204,7 +217,7 @@ export const runGrants = async (
     // could not be read must not look like a file that allows nothing.
     const location = await resolveConfigLocation(command.configPath ? { configPath: command.configPath } : {}, env);
     configSource = location?.path ?? globalConfigPath(env);
-    const warn = (line: string): void => writeLine(streams.stderr, `Warning: ${line}`);
+    const warn = (line: string): void => writeWarning(streams.stderr, line);
     return createOperatorCommands(await loadServeApprovals(env, command.configPath, warn), warn).declaredFor(agentId);
   };
 
@@ -224,7 +237,7 @@ export const runGrants = async (
           : `${agentId} runs these without asking, from approvals.commands in ${configSource} (a daemon started with another --config reads that file instead):`,
       );
       for (const entry of declared) {
-        writeLine(streams.stdout, `    ${entry}`);
+        writeLine(streams.stdout, row(entry));
       }
     }
     const destinations = listing.destinations;
@@ -241,26 +254,26 @@ export const runGrants = async (
       for (const grant of listing.tools) {
         const by = grant.grantedBy ? ` by ${grant.grantedBy}` : '';
         const stale = grant.stale ? `  — stale: ${grant.stale}` : '';
-        writeLine(streams.stdout, `    ${describeToolGrant(grant)}  (granted ${grant.grantedAt}${by})${stale}`);
+        writeLine(streams.stdout, row(`${describeToolGrant(grant)}  (granted ${grant.grantedAt}${by})${stale}`));
       }
     }
     if (listing.commands.length > 0) {
       writeLine(streams.stdout, '  commands by name (any arguments, inside its workspace)');
       for (const grant of listing.commands) {
         const by = grant.grantedBy ? ` by ${grant.grantedBy}` : '';
-        writeLine(streams.stdout, `    ${grant.command}  (granted ${grant.grantedAt}${by})`);
+        writeLine(streams.stdout, row(`${grant.command}  (granted ${grant.grantedAt}${by})`));
       }
     }
     if (listing.scopes.length > 0) {
       writeLine(streams.stdout, '  commands');
-      for (const row of listing.scopes) {
-        writeLine(streams.stdout, `    ${row.description}`);
+      for (const scope of listing.scopes) {
+        writeLine(streams.stdout, row(scope.description));
       }
     }
     if (listing.origins.length > 0) {
       writeLine(streams.stdout, '  sites');
-      for (const row of listing.origins) {
-        writeLine(streams.stdout, `    ${row.description}`);
+      for (const origin of listing.origins) {
+        writeLine(streams.stdout, row(origin.description));
       }
     }
     if (destinations.length > 0) {
@@ -268,7 +281,7 @@ export const runGrants = async (
       for (const grant of destinations) {
         const by = grant.grantedBy ? ` by ${grant.grantedBy}` : '';
         const stale = grant.stale ? `  — stale: ${grant.stale}` : '';
-        writeLine(streams.stdout, `    ${grant.description}  (granted ${grant.grantedAt}${by})${stale}`);
+        writeLine(streams.stdout, row(`${grant.description}  (granted ${grant.grantedAt}${by})${stale}`));
       }
     }
     writeLine(streams.stdout, `Take one back: stratus grants revoke ${agentId} --tool <name> | --scope "<command>" | --origin <origin> | --destination <channel:id>`);
@@ -325,7 +338,7 @@ export const runGrants = async (
       writeLine(streams.stderr, `${agentId} has no such grant. \`stratus grants ${agentId}\` lists what exists.`);
       writeLine(
         streams.stderr,
-        `Warning: could not ask the daemon whether approvals.commands in its config allows "${revocation.scope}".`,
+        `Warning: could not ask the daemon whether approvals.commands in its config allows "${scopeShown}".`,
       );
       return 1;
     }
@@ -333,7 +346,7 @@ export const runGrants = async (
     return reportRevocation(false);
   }
   if (!response.ok) {
-    writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+    writeError(streams.stderr, await gatewayErrorMessage(response));
     return 1;
   }
   if (revocation) {
@@ -344,7 +357,7 @@ export const runGrants = async (
         writeLine(streams.stdout, `Revoked ${named} for ${agentId}.`);
         writeLine(
           streams.stderr,
-          `Warning: could not ask the daemon whether approvals.commands in its config still allows "${revocation.scope}". `
+          `Warning: could not ask the daemon whether approvals.commands in its config still allows "${scopeShown}". `
           + `\`stratus grants ${agentId}\` lists what config allows.`,
         );
         return 0;

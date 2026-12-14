@@ -8,7 +8,7 @@ import {
   runningGatewayBase,
 } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine } from '../io.ts';
 import type { ParsedTasksCommand } from '../parse/tasks.ts';
 
 /** What `POST /api/v1/tasks/:id/cancel` answers. */
@@ -72,7 +72,7 @@ export const runTasks = async (
 ): Promise<number> => {
   const base = await runningGatewayBase(env, command);
   if (!base) {
-    writeLine(streams.stderr, `Error: ${noRunningDaemonMessage(env)}`);
+    writeError(streams.stderr, noRunningDaemonMessage(env));
     return 1;
   }
 
@@ -82,12 +82,12 @@ export const runTasks = async (
     try {
       const response = await callRunningGateway(env, command, base, `/api/v1/tasks/${encodeURIComponent(id)}/cancel`, undefined, 'POST');
       if (!response.ok) {
-        writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+        writeError(streams.stderr, await gatewayErrorMessage(response));
         return 1;
       }
       answer = (await response.json()) as CancelAnswer;
     } catch (error) {
-      writeLine(streams.stderr, `Error: ${errorOf(error)}`);
+      writeError(streams.stderr, errorOf(error));
       return 1;
     }
     if (command.format === 'json') {
@@ -108,12 +108,12 @@ export const runTasks = async (
     const query = command.agentId === undefined ? '' : `?${new URLSearchParams({ agent: command.agentId }).toString()}`;
     const response = await callRunningGateway(env, command, base, `/api/v1/tasks${query}`, undefined, 'GET');
     if (!response.ok) {
-      writeLine(streams.stderr, `Error: ${await gatewayErrorMessage(response)}`);
+      writeError(streams.stderr, await gatewayErrorMessage(response));
       return 1;
     }
     rows = ((await response.json()) as { tasks?: TaskListing[] }).tasks ?? [];
   } catch (error) {
-    writeLine(streams.stderr, `Error: ${errorOf(error)}`);
+    writeError(streams.stderr, errorOf(error));
     return 1;
   }
 

@@ -1,7 +1,7 @@
 import { gatewayInfoPath } from '@stratusagent/state';
 import { callRunningGateway, gatewayErrorMessage, runningGatewayBase, unpublishedDaemon, UPDATING_MESSAGE, withoutApiMessage } from '../daemon.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { asSentence, writeError, writeLine } from '../io.ts';
 import type { ParsedHealthCommand } from '../parse.ts';
 
 /**
@@ -66,7 +66,7 @@ export const runHealth = async (
     if (command.format === 'json') {
       writeLine(streams.stdout, JSON.stringify({ ok: false, error: message }));
     } else {
-      writeLine(streams.stderr, `Error: ${message}`);
+      writeError(streams.stderr, message);
     }
     return 1;
   };
@@ -112,7 +112,9 @@ export const runHealth = async (
       HEALTH_TIMEOUT_MS,
     );
     if (!response.ok) {
-      return fail(`The gateway at ${base} answered /health with ${await gatewayErrorMessage(response)}. Check \`stratus logs\` for why.`);
+      // The daemon's own sentence, or the bare status when it sent none:
+      // quoted after a colon, so it reads as its own sentence with one stop.
+      return fail(`The gateway at ${base} answered /health with an error: ${asSentence(await gatewayErrorMessage(response))} Check \`stratus logs\` for why.`);
     }
     payload = await response.json() as HealthPayload;
   } catch (error) {

@@ -4,7 +4,7 @@ import type { Session } from '@stratusagent/core';
 import { defaultPosture, unflaggedApprovals } from '../trusted-config.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { formatEvent } from '../events.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine } from '../io.ts';
 import { defaultApprovalMode, type ParsedChatCommand } from '../parse.ts';
 import { stratusHeaderLines } from '../prompter.ts';
 import { noAgentToRun, resolveRuntimeConfig, warnOnCredentialOverride, warnOnSkippedConfig, warnOnUntrustedConfig, createAgentRuntime } from '../runtime.ts';
@@ -46,7 +46,7 @@ export const runChat = async (
   }, env);
   warnOnUntrustedConfig(runtime, streams);
   if (runtime.soul === undefined) {
-    writeLine(streams.stderr, await noAgentToRun(env));
+    writeError(streams.stderr, await noAgentToRun(env));
     return 1;
   }
   const soul = runtime.soul;
@@ -233,7 +233,7 @@ export const runChat = async (
       }
       writeLine(streams.stdout, `${bold(`${agent.name} ›`)} ${lastAssistantReply(session)}`);
     } catch (error) {
-      writeLine(streams.stderr, `Error: ${error instanceof Error ? error.message : String(error)}`);
+      writeError(streams.stderr, error instanceof Error ? error.message : String(error));
       writeLine(streams.stdout, dim('(that turn failed — the conversation is still here, try again)'));
     } finally {
       turnInFlight = false;

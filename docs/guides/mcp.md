@@ -31,7 +31,7 @@ soul's allowlist — `tools: [mcp.linear.*]` grants one server:
   itself — the operator's per-tool `toolRisks` entry is the only thing that
   lowers one. A server's self-description is not a security decision your
   daemon inherits.
-- **A server's replies are labelled `external` unless you vouch for it.**
+- **A server's replies are labeled `external` unless you vouch for it.**
   Everything an agent remembers after reading one carries that label, so
   for a server you run yourself, set `"outputTrust": "agent"` on its entry
   (or `"unknown"` if it relays text from elsewhere). Only you can, since

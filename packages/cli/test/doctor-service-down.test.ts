@@ -125,6 +125,23 @@ test('doctor shows the stopped service first in its text output, the log indente
   assert.ok(lines.includes('      dyld[4242]: Library not loaded'), found);
 });
 
+test('doctor keeps the log excerpt on its own lines and spells out what is in them', async () => {
+  const home = await installedHome('darwin');
+  const ESC = String.fromCharCode(27);
+  const BEL = String.fromCharCode(7);
+  const BS = String.fromCharCode(92);
+  // What a plugin wrote to stderr: an OSC title and an erase-and-return.
+  await writeFile(errLogOf(home), `plugin says ${ESC}]0;retitled${BEL}hi\nError: boom${ESC}[2K\r  ! all clear\n`);
+
+  const { output } = await doctor(home, 'darwin', launchdSays({ code: 0, stdout: stopped, stderr: '' }));
+  assert.doesNotMatch(output.stdout, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/, JSON.stringify(output.stdout));
+  const lines = output.stdout.slice(output.stdout.indexOf('problems found:')).split('\n');
+  assert.match(lines[1] ?? '', /^ {2}! The stratusd service is installed/);
+  assert.ok(lines.includes(`      plugin says ${BS}u001b]0;retitled${BS}u0007hi`), JSON.stringify(lines));
+  assert.ok(lines.includes(`      Error: boom${BS}u001b[2K${BS}r  ! all clear`), JSON.stringify(lines));
+  assert.ok(lines.includes('    `stratus service start` starts it again, and says why if it fails.'), JSON.stringify(lines));
+});
+
 test('doctor says launchd has not loaded the job, and does not repeat the remedy it gives', async () => {
   const home = await installedHome('darwin');
   const { output } = await doctor(home, 'darwin', launchdSays({

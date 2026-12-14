@@ -67,6 +67,11 @@ run apply your rules and the built-in ones, but they have no reviewer model:
 once the conversation has read outside content, a call that would go to the
 reviewer asks you at the terminal, and with no terminal it is refused.
 
+A terminal prompt shows the command and arguments on one line, with control
+characters and Unicode bidi controls spelled out (`\n`, `\u001b`, `\u202e`),
+since the agent wrote them: a command can't erase or reorder the prompt to
+name something other than what would run.
+
 ## The review posture
 
 `open` runs a call a web page talked the agent into. `guarded` asks about
@@ -452,7 +457,7 @@ warning naming the file.
 - **A delegated call is asked where the work was asked for.** When Nova
   delegates to Quinn and Quinn reaches a gated call, the request goes to
   the conversation at the root of the delegation, through Nova's Slack app
-  and Nova's approvers, labelled "Quinn (for Nova)". Quinn needs no Slack
+  and Nova's approvers, labeled "Quinn (for Nova)". Quinn needs no Slack
   app of his own for this. Work done for another agent is allowed one call
   at a time: there is no **Always allow**, and an `always` sent through the
   control API runs the call once. A standing grant for Quinn comes from
@@ -879,6 +884,13 @@ stratus grants revoke blair --origin https://app.example.com
 stratus grants revoke blair --destination slack:C0123ABCD   # every tool granted on that conversation
 ```
 
+The listing spells out control characters (`\n`, `\u001b`), since some of
+what it shows is what an agent wrote: the arguments of a command it ran, a
+conversation it named. So a grant can't clear, hide or rewrite the rows
+around it in your terminal. To revoke one of those, pass the characters
+themselves (`--scope $'git \x1bc'` in bash or zsh); `stratus grants blair
+--format json` gives each grant as stored.
+
 With a daemon serving, both go through its control API (`GET
 /agents/:id/grants` and `POST /agents/:id/grants/revoke` — see the
 [control API README](../../packages/control-api/README.md)), and a revoke
@@ -929,7 +941,7 @@ A grant is your answer about calls the agent chooses. Once it has read a web
 page, a search result, or an MCP server's reply, a call may be one the page
 chose instead: text written by a stranger, telling the agent to send your
 files somewhere or to fetch a URL with a secret in its query string. Nothing
-can reliably tell those instructions apart from content, so the defence is
+can reliably tell those instructions apart from content, so the defense is
 not to filter the text but to stop treating your old answers as covering
 what comes after it.
 
@@ -1026,7 +1038,11 @@ The request shows the tool's **arguments**, not just its name — for
 anything whose danger lives in what it was called with, approving a bare
 tool name is approving something you cannot see. Arguments are escaped (a
 model-written argument cannot mention or broadcast to the workspace through
-the prompt) and truncated with a visible notice when they are long.
+the prompt) and truncated with a visible notice when they are long. Control
+characters and Unicode bidi controls in them, and in the site and task id,
+are spelled out the way JSON does (`\u202e`), so a right-to-left override
+can't make a command read differently in the prompt than what would run;
+the arguments shown still parse back to the call.
 
 For `browser.act` it also shows the **site**, beside the tool name. The
 arguments there are a CSS selector, which says nothing about where a click

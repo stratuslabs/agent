@@ -15,7 +15,7 @@ import {
   readWorkingDirectory,
   type RosterEntry,
 } from '@stratusagent/state';
-import { asSentence, writeLine } from '../../io.ts';
+import { writeWarning } from '../../io.ts';
 import type { SetupBase } from './context.ts';
 
 /**
@@ -42,7 +42,7 @@ export const createSharedSetup = ({
    * connectable.
    */
   const channelRoster = async (): Promise<{ entries: ChannelRosterEntry[]; loaded: boolean }> => {
-    const warnOnce = (message: string): void => writeLine(streams.stderr, `Warning: ${asSentence(message)}`);
+    const warnOnce = (message: string): void => writeWarning(streams.stderr, message);
     const entries: ChannelRosterEntry[] = [];
     // loadRosterSouls refuses a roster whose files collide, so what comes
     // back here is already unambiguous.

@@ -46,8 +46,8 @@ Schema 2 is the first stamp that exists only to be refused: since
 [provenance](../concepts/memory.md#where-a-fact-came-from) landed, memory
 entries, sessions, schedules, and the filesystem provenance ledger carry
 trust labels, and a build from before them would read an `external` fact as
-the agent's own conclusion and keep writing unlabelled state beside the
-labelled kind. Nothing is rewritten on the way up; on the way down, a build
+the agent's own conclusion and keep writing unlabeled state beside the
+labeled kind. Nothing is rewritten on the way up; on the way down, a build
 that understands schema 1 refuses to write. A daemon from *before* this
 build that is still running when the stamp advances never re-reads it — a
 stamp is checked by a build that knows to check — so it keeps serving until

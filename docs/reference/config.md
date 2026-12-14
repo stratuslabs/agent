@@ -267,7 +267,7 @@ restart carries on with the steps it had already spent.
 A provider that ignores the no-tools request and calls a tool anyway on
 that last call fails the turn with `Session exceeded the maximum of N
 provider turns`, and the call is not run. The first-party providers all
-honour it.
+honor it.
 
 **A loop ends sooner than the ceiling.** Three turns in a row where every
 call fails with the same tool, the same input, and the same error stop the
@@ -517,7 +517,7 @@ has no per-agent form — its keys are exactly `enabled`, `host`, `port`, and
 `publicUrl`.
 
 `baseUrl` is the one setting a project config may still set and have
-honoured — pointing a repository at a local model is the reason it exists —
+honored — pointing a repository at a local model is the reason it exists —
 but **no API key is sent to an endpoint an untrusted config named**, a
 stored sign-in and an exported environment variable alike. The run is
 refused rather than quietly redirected to the provider's official endpoint,

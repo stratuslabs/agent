@@ -497,7 +497,7 @@ What the recipe sets, and what it leaves to you.
 - [ ] **An outbound proxy, if you have one.** The provider SDKs and the
   Slack Web API client call Node's
   `fetch`, which ignores `HTTPS_PROXY` unless `NODE_USE_ENV_PROXY=1` is set
-  too — honoured from Node 22.21.0 on the 22.x line, so check `node
+  too — honored from Node 22.21.0 on the 22.x line, so check `node
   --version` on a host install; the image's Node is newer. `web.fetch` and
   the browser never go through it: they connect directly to the address
   they checked, which is what the check is worth. Put both variables in the

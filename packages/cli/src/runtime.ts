@@ -8,6 +8,7 @@ import {
   ToolRegistry,
   missingSkillRequirements,
   describeToolAllowlistFinding,
+  escapeControlCharacters,
   redactSecrets,
   unmatchedToolAllowlist,
   type AgentDefinition,
@@ -66,7 +67,7 @@ import {
 import { createApprovalPolicy } from './approvals.ts';
 import type { CliStreams, CliEnvironment } from './environment.ts';
 import { formatEvent } from './events.ts';
-import { writeLine, stringifyValue } from './io.ts';
+import { writeLine, writeWarning, stringifyValue } from './io.ts';
 import { quoteShellArg } from './prompter.ts';
 import type { CliApprovalMode, ParsedRunCommand } from './parse.ts';
 import { externalContentGated, loadServePlugins, loadServeRuntimeSelection, reviewSettingsIn } from './trusted-config.ts';
@@ -102,7 +103,8 @@ export const warnOnSkippedConfig = async (
   if (skipped !== undefined) {
     writeLine(
       streams.stderr,
-      `Warning: skipping ${skipped.path}, which can't be used (${skipped.reason}). `
+      // The reason can quote the file: Node's JSON errors do.
+      `Warning: skipping ${escapeControlCharacters(skipped.path)}, which can't be used (${escapeControlCharacters(skipped.reason)}). `
         + `This run uses ${location?.path ?? 'the built-in defaults'} instead.`,
     );
   }
@@ -315,12 +317,12 @@ export const createAgentRuntime = async (
     writeLine(streams.stderr, `Warning: the built-in stratus skill did not load (${error instanceof Error ? error.message : String(error)}). Reinstall Stratus.`);
   }
   await loadOperatorSkills(runEnv, skills, (line) => {
-    writeLine(streams.stderr, `Warning: ${line}`);
+    writeWarning(streams.stderr, line);
   });
 
   const bus = new EventBus({
     onError: (error) => {
-      writeLine(streams.stderr, `Warning: event handler failed: ${error instanceof Error ? error.message : String(error)}`);
+      writeWarning(streams.stderr, `event handler failed: ${error instanceof Error ? error.message : String(error)}`);
     },
   });
   if (options.onEvent) {
@@ -342,7 +344,7 @@ export const createAgentRuntime = async (
   // tool that is missing is missing in both. A local test that silently ran
   // a different toolset than the daemon would be worse than no local test.
   const pluginsConfig = await loadServePlugins(runEnv, options.configPath, (line) => {
-    writeLine(streams.stderr, `Warning: ${line}`);
+    writeWarning(streams.stderr, line);
   });
   const loadedPlugins: LoadedPlugin[] = [];
   const providers = new ContributionRegistry<ProviderContribution>();
@@ -376,7 +378,7 @@ export const createAgentRuntime = async (
     });
     loadedPlugins.push(...result.loaded);
     for (const failure of result.failures) {
-      writeLine(streams.stderr, `Warning: plugin ${failure.package} did not load: ${failure.reason}`);
+      writeWarning(streams.stderr, `plugin ${failure.package} did not load: ${failure.reason}`);
     }
   }
 
@@ -392,9 +394,9 @@ export const createAgentRuntime = async (
       try {
         await plugin.instance.dispose?.();
       } catch (error) {
-        writeLine(
+        writeWarning(
           streams.stderr,
-          `Warning: plugin ${plugin.package} failed to shut down: ${error instanceof Error ? error.message : String(error)}`,
+          `plugin ${plugin.package} failed to shut down: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
@@ -406,7 +408,7 @@ export const createAgentRuntime = async (
     // when the operator selected a sandbox would be the local test lying
     // about what the daemon does.
     const warnTrusted = (line: string): void => {
-      writeLine(streams.stderr, `Warning: ${line}`);
+      writeWarning(streams.stderr, line);
     };
     const executorName = (await loadServeRuntimeSelection('executor', runEnv, options.configPath, warnTrusted)) ?? BUILTIN_EXECUTOR_NAME;
     let executor: Executor | undefined;
@@ -457,7 +459,7 @@ export const createAgentRuntime = async (
         const secrets = await failureSecrets(session).catch(() => runtimeKeys);
         writeLine(
           streams.stderr,
-          `Warning: the default model failed (${redactSecrets(error instanceof Error ? error.message : String(error), secrets)}); falling back to ${fallback?.model ?? 'the fallback model'}.`,
+          `Warning: the default model failed (${escapeControlCharacters(redactSecrets(error instanceof Error ? error.message : String(error), secrets))}); falling back to ${fallback?.model ?? 'the fallback model'}.`,
         );
       },
       async (session, call, context) => {
@@ -522,7 +524,9 @@ export const createAgentRuntime = async (
     for (const { skill, missing } of missingSkillRequirements(agent, skills)) {
       writeLine(
         streams.stderr,
-        `Warning: agent ${agent.id} enables skill ${skill.id}, which expects tools the agent is not allowed: ${missing.join(', ')}`,
+        // `requires:` is the skill's own text, and a skill can come from
+        // someone else's repo.
+        `Warning: agent ${agent.id} enables skill ${skill.id}, which expects tools the agent is not allowed: ${escapeControlCharacters(missing.join(', '))}`,
       );
     }
 
@@ -558,7 +562,7 @@ export const createAgentRuntime = async (
       },
     );
     for (const line of finding ? describeToolAllowlistFinding(agent.id, finding) : []) {
-      writeLine(streams.stderr, `Warning: ${line}`);
+      writeWarning(streams.stderr, line);
     }
     // The kernel leaves this one to the host, because only the host knows
     // which process it is not.
@@ -621,10 +625,13 @@ export const runSingleLoop = async (
     maxTurns?: number;
     env?: CliEnvironment;
     configPath?: string;
+    /** Called once the runtime is built, just before the run starts. */
+    onReady?: () => void;
   },
 ): Promise<Session> => {
   const { runner, agent, metadata, runtimeContext, disposePlugins } = await createAgentRuntime(streams, options);
   try {
+    options.onReady?.();
     return await runner.run({
       sessionId: randomUUID(),
       agent,
@@ -670,6 +677,8 @@ export const formatRuntimeBanner = (runtime: RuntimeConfig): string => {
     return `Starting Stratus Agent local loop with provider=demo${soulSuffix}`;
   }
 
+  // A plugin's provider may leave its model unset, and its own default serves.
+  const modelSuffix = runtime.model !== undefined ? ` model=${runtime.model}` : '';
   const fallbackSuffix = runtime.fallback ? ` fallback=${runtime.fallback.model}` : '';
-  return `Starting Stratus Agent local loop with provider=${runtime.provider} model=${runtime.model}${fallbackSuffix}${soulSuffix}`;
+  return `Starting Stratus Agent local loop with provider=${runtime.provider}${modelSuffix}${fallbackSuffix}${soulSuffix}`;
 };

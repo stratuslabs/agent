@@ -7,7 +7,7 @@ import {
 } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { channelReloadLine, reloadRunningDaemonChannels } from '../daemon.ts';
-import { writeLine, readSecretFromStdin } from '../io.ts';
+import { writeLine, writeWarning, readSecretFromStdin } from '../io.ts';
 import type { ParsedChannelCommand } from '../parse.ts';
 import { createSetupPrompter } from '../prompter.ts';
 import { rosterSoulsWithConfigured } from '../roster.ts';
@@ -156,6 +156,6 @@ const sayWhenItApplies = async (streams: CliStreams, env: CliEnvironment, kind: 
     writeLine(streams.stdout, `${done} ${channelReloadLine(reload, kind)}`);
   } else {
     writeLine(streams.stdout, done);
-    writeLine(streams.stderr, `Warning: ${reload.warning}`);
+    writeWarning(streams.stderr, reload.warning);
   }
 };

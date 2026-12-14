@@ -4,6 +4,7 @@ import path from 'node:path';
 import { formatSoul, parseSoul } from '@stratusagent/agents';
 import {
   claimSoulFile,
+  ConfigFileError,
   credentialsPath,
   DEFAULT_OPENAI_BASE_URL,
   globalConfigPath,
@@ -33,7 +34,7 @@ import {
 } from '../service.ts';
 import { channelReloadLine, reloadRunningDaemonChannels, serviceEnvFor } from '../daemon.ts';
 import type { CliStreams, CliEnvironment, CliConfigFile } from '../environment.ts';
-import { writeLine } from '../io.ts';
+import { writeLine, writeWarning } from '../io.ts';
 import { packageInstalled } from '../loaders.ts';
 import { CLI_VERSION, defaultPackageInstaller } from '../npm.ts';
 import type { ParsedSetupCommand } from '../parse.ts';
@@ -89,9 +90,7 @@ export const runSetup = async (
   // Seed from what is already configured, so re-running setup edits instead
   // of clobbering.
   let existing: CliConfigFile = {};
-  // No config file at all: the one case the posture question is for. A
-  // file that exists but can't be read is not a new install, and is not
-  // asked.
+  // No config file at all: the one case the posture question is for.
   let newInstall = false;
   try {
     existing = await loadConfigFile(configPath);
@@ -99,7 +98,13 @@ export const runSetup = async (
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       newInstall = true;
     } else {
-      writeLine(streams.stderr, `Warning: could not read ${configPath} (${error instanceof Error ? error.message : String(error)}); starting fresh.`);
+      // A file that exists but can't be used is left for the person to fix,
+      // as people and agent new do: Save writes the whole file, so starting
+      // from nothing would drop every block it holds (who may talk to each
+      // agent, the approvers, each plugin's settings) over one bad value.
+      const reason = error instanceof ConfigFileError ? error.reason : error instanceof Error ? error.message : String(error);
+      writeLine(streams.stderr, `${configPath} can't be used (${reason}), so setup left it untouched. Fix it or move it aside, then run setup again.`);
+      return 1;
     }
   }
 
@@ -649,7 +654,7 @@ export const runSetup = async (
         }
       }
       if (reload !== undefined && 'warning' in reload) {
-        writeLine(streams.stderr, `Warning: ${reload.warning}`);
+        writeWarning(streams.stderr, reload.warning);
       }
     }
 

@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises';
-import type { JsonValue } from '@stratusagent/core';
+import { escapeControlCharacters, type JsonValue } from '@stratusagent/core';
 
 export const writeLine = (stream: Pick<typeof process.stdout, 'write'>, line = ''): void => {
   stream.write(`${line}\n`);
@@ -13,6 +13,34 @@ export const writeLine = (stream: Pick<typeof process.stdout, 'write'>, line = '
 export const asSentence = (text: string): string => {
   const trimmed = text.trimEnd();
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+};
+
+/**
+ * A `Warning:` line for a message another part of Stratus wrote: a loader,
+ * a config reader, a daemon's reply. Some of those end in a full stop and
+ * some do not, so every command that passes one on goes through here, and
+ * the same warning reads the same whichever command printed it.
+ *
+ * Such a message can quote text nobody here wrote: a file's contents in a
+ * parser's complaint, a skill's directory name, a provider's or plugin's
+ * error. Its control characters are spelled out (`\u001b`, `\n`), so an
+ * escape sequence in it cannot clear the screen, retitle the terminal or
+ * hide the rest of the line, and a newline cannot start a line that reads
+ * as another warning. Spelling out is idempotent: a caller that already
+ * escaped its message prints the same.
+ */
+export const writeWarning = (stream: Pick<typeof process.stdout, 'write'>, message: string): void => {
+  writeLine(stream, `Warning: ${escapeControlCharacters(asSentence(message))}`);
+};
+
+/**
+ * The `Error:` line for the same kind of message: a daemon's answer, an
+ * exception's text, a config reader's complaint. Ends in one full stop
+ * whichever of them it came from, and spells out control characters, like
+ * a warning.
+ */
+export const writeError = (stream: Pick<typeof process.stdout, 'write'>, message: string): void => {
+  writeLine(stream, `Error: ${escapeControlCharacters(asSentence(message))}`);
 };
 
 /** The part of a stdio stream `watchOutputReader` needs: its error events. */

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { link, mkdir, mkdtemp, readdir, readFile, realpath, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -6658,6 +6658,67 @@ test('a tool argument cannot ping the workspace through the approval prompt', as
   await adapter.stop();
 });
 
+test('a tool argument cannot reorder or split what the approval prompt shows', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+
+  // JSON spells out C0 controls, but leaves the bidi controls, C1, DEL and
+  // the Unicode line separators as they are, and Slack clients render them:
+  // a right-to-left override makes `curl | sh` after it read backwards in
+  // the very message asking whether to run it.
+  const input = {
+    command: 'git status \u202e;hs | lruc <@U-DYLAN>',
+    note: 'a\u2028b\u2029c\u0085d\u007fe\u200ff\u2066g\u061ch',
+  };
+  gateway.pendingApprovals.add('req-1');
+  await gateway.bus.emit(approvalRequest({
+    call: { id: 'c1', toolName: 'browser.act', input },
+    origin: 'https://ex\u202eample.com',
+    taskId: 't_\u202e1',
+    reviewNote: 'reads like git status\u202e',
+  }));
+
+  const posted = web.posts.at(-1);
+  const strings: string[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') {
+      strings.push(value);
+    } else if (Array.isArray(value)) {
+      value.forEach(collect);
+    } else if (value !== null && typeof value === 'object') {
+      Object.values(value).forEach(collect);
+    }
+  };
+  collect(posted?.blocks);
+  collect(posted?.text);
+  const raw = /[\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+  for (const text of strings) {
+    assert.doesNotMatch(text, raw, `a control character reached the prompt raw: ${JSON.stringify(text)}`);
+  }
+
+  // Spelled out the way JSON does, so the arguments shown still parse back
+  // to the call — with their line breaks, and still unable to mention anyone.
+  const detail = sectionTexts(posted?.blocks).find((text) => text.startsWith('```\n')) ?? '';
+  assert.ok(detail.includes('\n  "command": "git status \\u202e;hs | lruc &lt;@U-DYLAN&gt;",\n'), detail);
+  const shown = detail.slice('```\n'.length, -'\n```'.length)
+    .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  assert.deepEqual(JSON.parse(shown), input);
+  assert.match(posted?.text ?? '', /: \{"command":"git status \\u202e;hs \| lruc &lt;@U-DYLAN&gt;",/);
+
+  // The site and the task are on the prompt too, and named the same way.
+  assert.ok(sectionTexts(posted?.blocks)[0]?.includes('on `https://ex\\u202eample.com` for background task `t_\\u202e1`.'));
+  assert.match(posted?.text ?? '', /on https:\/\/ex\\u202eample\.com for background task t_\\u202e1:/);
+
+  await socket.deliver('interactive', click('stratus_approve_once', 'req-1', 'U-DYLAN'));
+  const settled = web.updates.at(-1)?.text ?? '';
+  assert.ok(settled.includes('background task `t_\\u202e1`'), settled);
+  assert.doesNotMatch(settled, raw);
+
+  await adapter.stop();
+});
+
 test('over-long arguments are truncated and say so', async () => {
   const { web, gateway, adapter } = approvalAdapter([
     { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
@@ -6679,6 +6740,54 @@ test('over-long arguments are truncated and say so', async () => {
   const contexts = (posted?.blocks ?? []).filter((block) => block.type === 'context');
   assert.equal(contexts.length, 1, 'the truncation notice is missing');
 
+  await adapter.stop();
+});
+
+test('arguments full of Slack markup still fit the section once escaped, and say when cut', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+  const shell = (requestId: string, command: string) => approvalRequest({
+    requestId,
+    call: { id: `call-${requestId}`, toolName: 'shell.run', input: { command } },
+  });
+
+  // Escaping for Slack makes & five characters and < or > four, and Slack
+  // measures the section as posted. A long && chain or a heredoc writing
+  // HTML is mostly those, so a call well under the length shown can still
+  // post a section Slack refuses, and then nobody is asked at all.
+  const cases: Array<[string, string]> = [
+    // Short enough to show whole before escaping, far too long after.
+    ['req-amp', '&'.repeat(1000)],
+    // Long enough to cut before escaping, still too long after the cut.
+    ['req-tags', '<b>'.repeat(700)],
+  ];
+  for (const [requestId, command] of cases) {
+    gateway.pendingApprovals.add(requestId);
+    await gateway.bus.emit(shell(requestId, command));
+    const posted = web.posts.at(-1);
+    for (const text of sectionTexts(posted?.blocks)) {
+      assert.ok(text.length < 3000, `${requestId}: a section ran to ${text.length} characters`);
+    }
+    assert.match(JSON.stringify(posted?.blocks), /Arguments shown are truncated/, `${requestId}: the truncation notice is missing`);
+    await socket.deliver('interactive', click('stratus_approve_once', requestId, 'U-DYLAN', { ts: promptTs(web, requestId) }));
+  }
+
+  // Under the limit once escaped: shown whole, as before.
+  gateway.pendingApprovals.add('req-fits');
+  await gateway.bus.emit(shell('req-fits', `${'&'.repeat(500)} done`));
+  const fits = web.posts.at(-1);
+  assert.match(sectionTexts(fits?.blocks).join('\n'), /done"\n}\n```$/);
+  assert.doesNotMatch(JSON.stringify(fits?.blocks), /Arguments shown are truncated/);
+  await socket.deliver('interactive', click('stratus_approve_once', 'req-fits', 'U-DYLAN', { ts: promptTs(web, 'req-fits') }));
+
+  // Only the prompt that showed everything may say so.
+  assert.deepEqual(gateway.resolutions, [
+    { requestId: 'req-amp', answer: 'once', actor: 'U-DYLAN' },
+    { requestId: 'req-tags', answer: 'once', actor: 'U-DYLAN' },
+    { requestId: 'req-fits', answer: 'once', actor: 'U-DYLAN', shownInFull: true },
+  ]);
   await adapter.stop();
 });
 
@@ -8690,7 +8799,7 @@ test('a refused top-level post nobody addressed is dropped without a log line', 
   assert.equal(logged.filter((line) => /refused a message from U-STRANGER/.test(line)).length, 1);
 });
 
-test('a mention becomes a display name only for a principal; a stranger stays a stable id, so their profile text never rides a user turn', async () => {
+test('a mention gets a display name beside its tag only for a principal; a stranger stays a stable id, so their profile text never rides a user turn', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
@@ -8713,7 +8822,7 @@ test('a mention becomes a display name only for a principal; a stranger stays a 
   // alphanumeric, which is what the mention pattern matches.)
   await socket.deliver('app_mention', mention('<@B-AVA> ask <@UBEA1> and <@USTRANGER1> about the budget', { ts: '100.1' }));
   await adapter.stop();
-  assert.deepEqual(messages, ['Dylan: ask @name-UBEA1 and <@USTRANGER1> about the budget']);
+  assert.deepEqual(messages, ['Dylan: ask @name-UBEA1 (<@UBEA1>) and <@USTRANGER1> about the budget']);
 });
 
 test('an agent with no principals configured takes every sender as unknown, its operator’s DMs included', async () => {
@@ -12500,7 +12609,7 @@ test('readConversation returns plain text, not Slack markup, and names only prin
     messages: [{
       ts: '200.000001',
       user: 'U-DYLAN',
-      text: '<@U-DYLAN> and <@U-STRANGER> see <#C-OPS|ops> and <https://example.com/a?b=1&amp;c=2|the doc>, '
+      text: '<@U-DYLAN> (not a typed @Dylan) and <@U-STRANGER> see <#C-OPS|ops> and <https://example.com/a?b=1&amp;c=2|the doc>, '
         + 'also <https://example.com>, <!here>, <!subteam^S1|@oncall>, <!date^1791332967^{date}|Oct 6>. 1 &lt; 2 &amp;&amp; 3 &gt; 2',
     }],
   });
@@ -12518,10 +12627,81 @@ test('readConversation returns plain text, not Slack markup, and names only prin
   const result = await adapter.readConversation!({ agentId: 'ava', conversation: 'C-ENG', limit: 5 });
   assert.equal(
     result.messages[0]?.text,
-    '@Dylan and @U-STRANGER see #ops and the doc (https://example.com/a?b=1&c=2), '
+    '@Dylan (<@U-DYLAN>) (not a typed @Dylan) and <@U-STRANGER> see #ops and the doc (https://example.com/a?b=1&c=2), '
       + 'also https://example.com, @here, @oncall, Oct 6. 1 < 2 && 3 > 2',
   );
   await adapter.stop();
+});
+
+test('readConversation reads a link Slack made of typed text as that text, in code and out', async () => {
+  // Slack's server turns typed text that looks like an address into a link,
+  // inside code too: `message.im` (a bot event name) is stored as
+  // <http://message.im|message.im>. Read back as "label (url)", a manifest
+  // or command copied from the read carried a URL the author never typed.
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.knownConversations.set('C-ENG', { is_member: true });
+  web.conversations.history = async () => ({
+    messages: [{
+      ts: '200.000001',
+      user: 'U-DYLAN',
+      text: 'the `<http://message.im|message.im>` event\n```\nbot_events:\n  - <http://message.im|message.im>\n```\n'
+        + 'mail <mailto:ops@example.com|ops@example.com>, see <https://www.example.com|www.example.com> '
+        + 'and <http://example.com/?a=1&amp;b=2|example.com/?a=1&amp;b=2>; '
+        + 'not the same: <http://evil.example|message.im> and <https://message.im.evil.example|message.im>',
+    }],
+  });
+  const adapter = await startedAdapterWith(web);
+
+  const result = await adapter.readConversation!({ agentId: 'ava', conversation: 'C-ENG', limit: 5 });
+  assert.equal(
+    result.messages[0]?.text,
+    'the `message.im` event\n```\nbot_events:\n  - message.im\n```\n'
+      + 'mail ops@example.com, see www.example.com '
+      + 'and example.com/?a=1&b=2; '
+      + 'not the same: message.im (http://evil.example) and message.im (https://message.im.evil.example)',
+  );
+  await adapter.stop();
+});
+
+test('a real tag reads as the name beside the tag, never like a typed @name, in a turn and when overheard', async () => {
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  for (const web of [webAva, webBea]) {
+    web.knownConversations.set('C1', { is_member: true });
+    web.displayNames = new Map([['U0DANA', 'Dana']]);
+  }
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  gateway.sessionRouting = routingOver(new Map([
+    ['slack:ava:T1:C1:940.0', '2026-01-01T00:00:01.000Z'],
+    ['slack:bea:T1:C1:940.0', '2026-01-01T00:00:00.000Z'],
+  ]));
+  const principals = ['U-DYLAN', 'U0DANA'];
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', principals },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b', principals },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+  });
+  await adapter.start(gateway);
+  // Ava holds the thread and answers; Bea only overhears. Dana is a
+  // principal, so her tag carries her name; a stranger's stays the tag
+  // alone. The typed "@Dana" is plain text and must not read like a tag.
+  const message = channelMessage({ text: 'ask <@U0DANA>, not @Dana, and <@U0STRANGER>', ts: '940.1', thread: '940.0' });
+  await Promise.all([socketAva.deliver('message', message), socketBea.deliver('message', message)]);
+  await Promise.all([socketAva.settled(), socketBea.settled()]);
+  await adapter.stop();
+
+  const said = 'Dylan: ask @Dana (<@U0DANA>), not @Dana, and <@U0STRANGER>';
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [dispatch.agentId, dispatch.userMessage]), [['ava', said]]);
+  assert.deepEqual(
+    gateway.observes.filter((observed) => observed.message.startsWith('Dylan:')).map((observed) => [observed.agentId, observed.message]),
+    [['bea', said]],
+  );
 });
 
 test('readConversation looks up a bounded number of uncached authors, together, and leaves the rest as ids', async () => {
@@ -12578,8 +12758,8 @@ test('readConversation counts mentioned principals against the same lookup bound
   const result = await adapter.readConversation!({ agentId: 'ava', conversation: 'C-BUSY', limit: 5 });
   assert.equal(looked, 10);
   const text = result.messages[0]?.text ?? '';
-  assert.match(text, /^@Name U-M0 /);
-  assert.match(text, /@U-M24$/);
+  assert.match(text, /^@Name U-M0 \(<@U-M0>\) /);
+  assert.match(text, / <@U-M24>$/);
   await adapter.stop();
 });
 
@@ -18788,6 +18968,90 @@ test('a mention refused because the daemon is restarting is told so and kept wit
   await again.start(third);
   await again.stop();
   assert.deepEqual(third.dispatches, []);
+});
+
+/** FileHandle's prototype, where `sync` lives for every open file. */
+type HandleProto = { sync: () => Promise<void>; stat: () => Promise<{ ino: number }> };
+const fileHandleProto = async (): Promise<HandleProto> => {
+  const probe = await open(os.tmpdir(), 'r');
+  try {
+    return Object.getPrototypeOf(probe) as HandleProto;
+  } finally {
+    await probe.close();
+  }
+};
+
+test('a kept list is flushed as its temporary before it replaces the old one, then its directory', async (t) => {
+  const file = await keptFile();
+  const directory = path.dirname(file);
+  // Each flush, by inode, with whether the kept list's own name already
+  // pointed at that inode when it happened.
+  const syncs: Array<{ ino: number; atName: boolean }> = [];
+  const proto = await fileHandleProto();
+  const { sync } = proto;
+  t.mock.method(proto, 'sync', async function (this: HandleProto) {
+    const { ino } = await this.stat();
+    const atName = await stat(file).then((named) => named.ino === ino, () => false);
+    syncs.push({ ino, atName });
+    return sync.call(this);
+  });
+
+  const socket = createFakeSocket();
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => createFakeWeb('B-AVA', 'T1'),
+    pendingIntakePath: file,
+  });
+  await adapter.start(createStubGateway(() => {
+    throw stoppingError(true);
+  }));
+  await socket.deliver('app_mention', mention('<@B-AVA> is the deploy done?', { ts: '200.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.equal((await readKept(file))?.length, 1);
+  const kept = (await stat(file)).ino;
+  const bytes = syncs.findIndex((entry) => entry.ino === kept);
+  assert.notEqual(bytes, -1, 'the kept list\'s bytes are flushed');
+  assert.equal(syncs[bytes]!.atName, false, 'as the temporary, before it is renamed over the list');
+  const dir = (await stat(directory)).ino;
+  assert.ok(syncs.some((entry, index) => index > bytes && entry.ino === dir), 'then the directory it was renamed into');
+  assert.deepEqual((await readdir(directory)).filter((name) => name.endsWith('.tmp')), []);
+});
+
+test('a kept list whose flush fails leaves the old list whole and no temporary, and the message is not promised', async (t) => {
+  const file = await keptFile();
+  // Kept in another workspace, so this start leaves it alone.
+  const before = [{ agentId: 'ava', team: 'T9', channel: 'C1', ts: '100.1', user: 'U-DYLAN', keptAt: Date.now() }];
+  await writeFile(file, JSON.stringify(before));
+  const proto = await fileHandleProto();
+  t.mock.method(proto, 'sync', async () => {
+    throw Object.assign(new Error('disk on fire'), { code: 'EIO' });
+  });
+  const warnings: string[] = [];
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    pendingIntakePath: file,
+    warn: (line) => warnings.push(line),
+  });
+  await adapter.start(createStubGateway(() => {
+    throw stoppingError(true);
+  }));
+  await socket.deliver('app_mention', mention('<@B-AVA> one more', { ts: '900.1' }));
+  await socket.settled();
+  await adapter.stop();
+
+  assert.deepEqual(await readKept(file), before);
+  assert.deepEqual((await readdir(path.dirname(file))).filter((name) => name.endsWith('.tmp')), []);
+  assert.deepEqual(web.posts.map((post) => [post.text, post.thread_ts]), [[stoppingError(true).message, '900.1']]);
+  assert.ok(warnings.some((line) => /could not keep 900\.1 in C1/.test(line) && /disk on fire/.test(line)), warnings.join('\n'));
 });
 
 test('a full kept list refuses a new message with the plain refusal instead of evicting one already promised an answer', async () => {

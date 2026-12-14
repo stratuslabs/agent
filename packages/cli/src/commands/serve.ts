@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import type { ApprovalPolicy } from '@stratusagent/core';
+import { escapeControlCharacters, type ApprovalPolicy } from '@stratusagent/core';
 import { createFileLedger } from '@stratusagent/plugins';
 import { agentShellGrantRoot, autonomyDirectory } from '../autonomy.ts';
 import type {
@@ -57,7 +57,7 @@ import { createOperatorCommands } from '../operator-commands.ts';
 import { HomeHeldError, legacyDaemonServing, describeHeldHome, exposedApiWarning } from '../daemon.ts';
 import type { CliStreams, CliEnvironment, DashboardSession } from '../environment.ts';
 import { createTurnClock, formatEvent, eventDetail } from '../events.ts';
-import { writeLine } from '../io.ts';
+import { writeError, writeLine } from '../io.ts';
 import { hostChannelClaimsFor, loadSlackAdapter, type GatewayFactory, loadControlApi, loadEventListener } from '../loaders.ts';
 import { companionsBehindMessage, readCompanions } from '../companions.ts';
 import { providerPackagesMissingMessage, missingProviderPackages } from '../provider-packages.ts';
@@ -245,7 +245,7 @@ export const runServe = async (
   // worse failure there.
   const configError = await trustedConfigError(env, command.configPath);
   if (configError) {
-    writeLine(streams.stderr, `Error: ${configError.message}`);
+    writeError(streams.stderr, configError.message);
     writeLine(
       streams.stderr,
       'stratusd will not start on a config it cannot read: every agent would come up without its soul, plugins, '
@@ -350,9 +350,12 @@ const serveHeldHome = async (
     }
     return logWriter?.write(entry) ?? Promise.resolve();
   };
+  // The terminal's copy of a line spells out its control characters, as
+  // `stratus logs` does (see `formatLogRecord`); the record keeps the text
+  // as written.
   const log: DaemonLine = (line, about) => {
     if (!jsonOut) {
-      writeLine(streams.stdout, line);
+      writeLine(streams.stdout, escapeControlCharacters(line));
     }
     void record(daemonLogRecord('info', line, about));
   };
@@ -366,7 +369,7 @@ const serveHeldHome = async (
       startupWarnings.push(line);
     }
     if (!jsonOut) {
-      writeLine(streams.stderr, `Warning: ${line}`);
+      writeLine(streams.stderr, `Warning: ${escapeControlCharacters(line)}`);
     }
     void record(daemonLogRecord('warn', line, about));
   };

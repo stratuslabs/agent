@@ -84,7 +84,7 @@ records the path — and any directory it creates — in a per-agent ledger,
 (`~/.stratus/agents/<id>/workspace/` under the daemon; owner-only, append-only, one
 record per line like the memory file, so the daemon and a `stratus run`
 writing at once lose nothing) — before the bytes land, so a crash or a ledger
-that cannot be written leaves a labelled path with no file rather than a file
+that cannot be written leaves a labeled path with no file rather than a file
 with no label — and a later `fs.read`, `fs.search`, or `fs.list` that puts
 that file's contents — or its name, or the name of a directory on its path,
 which the tainted session chose — in front of the model labels the call at
@@ -92,16 +92,16 @@ the recorded level — so
 the reading session, and every fact it remembers afterwards, carries it. A
 record never clears — the path was the tainted session's choice as much as
 the bytes, and a clearing is the one record a tainted write from another
-process could race into leaving tainted bytes unlabelled — so a clean session
+process could race into leaving tainted bytes unlabeled — so a clean session
 rewriting the file leaves the label standing. Over-marking is the safe
 direction; to reclaim a path, remove its lines from the ledger by hand.
 The ledger is the daemon's record, and `fs.write` refuses to edit it even
 inside a root that covers it; a read or search that shows what it holds is
-labelled at the lowest label in it, because its contents are the paths
+labeled at the lowest label in it, because its contents are the paths
 tainted sessions chose.
 
 Labels are keyed by path, so a file moved with `shell.run mv` arrives at its
-new path unlabelled. `fs.move` is the supported way for an agent to move its
+new path unlabeled. `fs.move` is the supported way for an agent to move its
 own files: before the rename it appends a record at the destination for the
 moved entry, at the lowest label a read of it carried (its own record or a
 directory above it), and one for every recorded path beneath a moved
@@ -128,7 +128,7 @@ host where an agent's workspace is rather than joining an id onto a root of
 their own, which is what makes it *the same* file: an operator who points
 one plugin's output somewhere else does not thereby give it a second
 ledger, because `fs.read` consults exactly one and a file recorded in the
-other reads back unlabelled. Loaded with neither the host's answer nor a
+other reads back unlabeled. Loaded with neither the host's answer nor a
 `workspaceRoot` — a host wiring the plugin by hand rather than through the
 loader — the ledger is process-local, and the read-back-next-week case
 survives only as long as the process does. The

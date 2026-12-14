@@ -68,7 +68,7 @@ manifest declares the namespace (`toolsDiscovered: [{ "namespace": "mcp.*",
 first connect and identically on reconnect.
 
 Provenance is a different question: whatever a bridged tool returns is the
-server's text, so by default every bridged result is labelled `external`,
+server's text, so by default every bridged result is labeled `external`,
 and the session that read it — and every fact it remembers afterwards —
 carries the label
 ([Memory](../../docs/concepts/memory.md#where-a-fact-came-from)). `toolRisks`
@@ -84,10 +84,10 @@ The setting lives in the `plugins` block, which is read only from a trusted
 config, so neither a cloned repository nor the server can raise it.
 
 What a server *advertises* — its tool names, descriptions, and input
-schemas — is not labelled. It reaches the model as part of the tool
+schemas — is not labeled. It reaches the model as part of the tool
 definitions on every turn, and the operator put it there: mounting a server
 in a trusted config vouches for its tool surface the way installing a plugin
-vouches for the descriptions that plugin ships, and labelling text inside the
+vouches for the descriptions that plugin ships, and labeling text inside the
 prompt is what the provenance step rules out. Only what a call *returns* is
 content the operator did not choose. A server whose descriptions you would
 not want in front of your agent is a server not to mount.
@@ -206,7 +206,7 @@ actually run. One deliberate difference: an empty entry *inside* `PATHEXT`
 (`".EXE;"`) makes `isexe` treat every extension as executable, and does not
 here. A grant is not widened by the punctuation that ends it.
 
-A **relative** entry is honoured, and it means what it has always meant:
+A **relative** entry is honored, and it means what it has always meant:
 `PATH: "bin"` on a server with a `cwd` is `<cwd>/bin`, the shape running
 `npx` out of a project checkout takes. It is resolved against the directory
 the server will actually run in — its `cwd`, or the daemon's when it sets

@@ -1,5 +1,6 @@
 import { defineAgent, formatSoul, generateAgentName } from '@stratusagent/agents';
 import {
+  ConfigFileError,
   EVERY_TOOL,
   claimSoulFile,
   defaultModelFor,
@@ -168,7 +169,8 @@ export const runAgentNew = async (
             globalConfig = {};
           } else {
             // A malformed config is recoverable by hand — never overwrite it.
-            writeLine(streams.stdout, `Could not read ${globalConfigPath(env)} (${error instanceof Error ? error.message : String(error)}), so it was left untouched. Fix it, then make ${agent.name} the default from stratus setup.`);
+            const { reason } = error instanceof ConfigFileError ? error : new ConfigFileError(globalConfigPath(env), error);
+            writeLine(streams.stdout, `${globalConfigPath(env)} can't be used (${reason}), so it was left untouched. Fix it, then make ${agent.name} the default from stratus setup.`);
           }
         }
         if (globalConfig !== undefined) {

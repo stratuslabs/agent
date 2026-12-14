@@ -2,12 +2,13 @@
  * Reaching a person: the terminal prompt, the remote request, and giving up
  * on either the moment the turn is cancelled.
  */
-import type {
-  AlwaysMeans,
-  ApprovalContext,
-  ApprovalOutcome,
-  JsonObject,
-  JsonValue,
+import {
+  escapeControlCharacters,
+  type AlwaysMeans,
+  type ApprovalContext,
+  type ApprovalOutcome,
+  type JsonObject,
+  type JsonValue,
 } from '@stratusagent/core';
 
 import type { ApprovalRequester, PermissionPolicyOptions } from './options.ts';
@@ -149,6 +150,15 @@ export const awaitPrompt = async (
   // The origin goes in front of the arguments rather than into them: a
   // selector says nothing about where a click lands, and this is the half
   // of the question "always" widens.
+  //
+  // Every part below except the fixed words is somebody else's text — the
+  // command and arguments the model wrote, a destination or scope it named,
+  // the reviewer's note — and the person reads it on a terminal. Printed
+  // raw, `<ESC>[2K<CR>git status` after a `curl … | sh` erases the line and
+  // leaves a prompt naming `git status`, so a yes would run a command the
+  // prompt never showed. Each part goes out with its control characters
+  // spelled out (`\u001b`, `\n`), on one line, the way `stratus grants`
+  // and `stratus schedules` print what an agent wrote.
   const acting = origin === undefined ? call.toolName : `${call.toolName} on ${origin}`;
   const what = command !== undefined
     ? `${call.toolName}: ${command}`
@@ -158,8 +168,10 @@ export const awaitPrompt = async (
   // What was printed is the whole call only when nothing was cut and no
   // other field hid behind the command scope.
   const shownInFull = command === undefined && (argumentSummary === undefined || argumentSummary.whole);
+  const shown = escapeControlCharacters;
   const pending = ask(
-    `${note === undefined ? '' : `Review: ${note}\n`}Allow ${what} for ${session.agent.name}? [y]es / [a]lways (${alwaysMeans}) / [N]o: `,
+    `${note === undefined ? '' : `Review: ${shown(note)}\n`}Allow ${shown(what)} for ${shown(session.agent.name)}? `
+    + `[y]es / [a]lways (${shown(alwaysMeans)}) / [N]o: `,
   );
   // The answer is never read after this point if the turn ends first,
   // so a late yes cannot execute a tool for work that no longer exists.

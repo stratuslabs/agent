@@ -803,6 +803,51 @@ test('config file errors are typed and preserve the underlying fs code', async (
   );
 });
 
+test('a config file error names the file once, and a missing one in plain words', async () => {
+  const { loadConfigFile, ConfigFileError } = await import('../src/index.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-cfg-once-'));
+  const occurrences = (text: string, part: string): number => text.split(part).length - 1;
+  const failure = async (file: string): Promise<InstanceType<typeof ConfigFileError>> => {
+    try {
+      await loadConfigFile(file);
+    } catch (error) {
+      assert.ok(error instanceof ConfigFileError, String(error));
+      return error;
+    }
+    assert.fail(`${file} loaded`);
+  };
+
+  // Node's own text names the path again and leads with the errno code.
+  const missing = path.join(dir, 'missing.json');
+  const gone = await failure(missing);
+  assert.equal(gone.message, `Could not use config ${missing}: no such file or directory`);
+  assert.equal(gone.code, 'ENOENT');
+  assert.equal((gone.cause as NodeJS.ErrnoException).code, 'ENOENT', 'the fs error stays the cause');
+
+  const folder = path.join(dir, 'folder.json');
+  await mkdir(folder);
+  assert.equal((await failure(folder)).message, `Could not use config ${folder}: illegal operation on a directory`);
+
+  // Validation errors already say which config they are about.
+  const badExecutor = path.join(dir, 'executor.json');
+  await writeFile(badExecutor, JSON.stringify({ executor: 'Bad Name' }));
+  const invalid = await failure(badExecutor);
+  assert.match(invalid.message, /^Invalid executor in config .*executor\.json: "Bad Name"\./);
+  assert.equal(occurrences(invalid.message, badExecutor), 1, invalid.message);
+
+  const notObject = path.join(dir, 'array.json');
+  await writeFile(notObject, '[1]');
+  assert.equal((await failure(notObject)).message, `Config file must contain a JSON object: ${notObject}`);
+
+  // A cause that does not name the file keeps the prefix that does.
+  const broken = path.join(dir, 'broken.json');
+  await writeFile(broken, '{ "soul": ');
+  const unparsed = await failure(broken);
+  assert.match(unparsed.message, /^Could not use config .*broken\.json: .*JSON/);
+  assert.equal(occurrences(unparsed.message, broken), 1, unparsed.message);
+  assert.equal(unparsed.code, undefined);
+});
+
 test('the configured soul resolves from a preset config snapshot without reading a file', async () => {
   const { resolveConfiguredSoul } = await import('../src/index.ts');
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-preset-soul-'));
@@ -838,7 +883,7 @@ test('an auto-found project config that cannot be used is skipped for the truste
   const broken: Array<[string, () => Promise<void>, RegExp]> = [
     ['bad JSON', () => writeFile(projectPath, '{ "provider": "demo",, }'), /JSON/],
     ['not an object', () => writeFile(projectPath, '[]'), /JSON object/],
-    ['a directory', () => mkdir(projectPath), /EISDIR/],
+    ['a directory', () => mkdir(projectPath), /directory/],
   ];
   for (const [label, make, reason] of broken) {
     await make();
@@ -885,6 +930,90 @@ test('an auto-found project config that cannot be used is skipped for the truste
   await rm(globalPath);
   await mkdir(globalPath);
   await assert.rejects(() => discoverConfigLocation({}, env), (error: unknown) => error instanceof ConfigFileError && error.configPath === globalPath);
+});
+
+test('a skipped project config says why without naming the file again', async () => {
+  const { discoverConfigLocation } = await import('../src/index.ts');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skip-why-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-skip-why-proj-'));
+  const env = { homeDir: home, cwd: project, processEnv: {} };
+  const projectPath = path.join(project, 'stratus.config.json');
+  await mkdir(path.dirname(globalConfigPath(env)), { recursive: true });
+  await writeFile(globalConfigPath(env), JSON.stringify({ provider: 'demo' }));
+
+  // Every caller that says the skip names the file itself, so the reason
+  // is only why: no path, and no errno code in front of Node's words.
+  const kinds: Array<[string, () => Promise<void>, string | RegExp]> = [
+    ['a setting that is not valid', () => writeFile(projectPath, JSON.stringify({ maxTurns: 0 })), 'Invalid maxTurns: 0. Use a whole number of provider turns, 1 or more.'],
+    ['a provider that is not valid', () => writeFile(projectPath, JSON.stringify({ provider: 'Not One' })), /^Unsupported provider: Not One\. /],
+    ['not an object', () => writeFile(projectPath, '[1]'), 'Config file must contain a JSON object'],
+    ['a directory', () => mkdir(projectPath), 'illegal operation on a directory'],
+    ['bad JSON', () => writeFile(projectPath, '{ "provider": "demo",, }'), /JSON/],
+  ];
+  if (process.getuid?.() !== 0) {
+    kinds.push(['a file that cannot be read', async () => {
+      await writeFile(projectPath, JSON.stringify({ provider: 'demo' }));
+      await chmod(projectPath, 0o000);
+    }, 'permission denied']);
+  }
+  for (const [label, make, reason] of kinds) {
+    await make();
+    const { skipped } = await discoverConfigLocation({}, env);
+    assert.equal(skipped?.path, projectPath, label);
+    if (typeof reason === 'string') {
+      assert.equal(skipped?.reason, reason, label);
+    } else {
+      assert.match(skipped?.reason ?? '', reason, label);
+    }
+    assert.ok(!(skipped?.reason ?? '').includes(project), `${label}: ${skipped?.reason}`);
+    assert.doesNotMatch(skipped?.reason ?? '', /^E[A-Z]+:/, label);
+    await rm(projectPath, { recursive: true, force: true });
+  }
+});
+
+test('a config read only as a hint is passed over with its path named once and what is wrong with it', async () => {
+  const { discoverActiveConfig } = await import('../src/index.ts');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-hint-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-hint-proj-'));
+  const env = { homeDir: home, cwd: project, processEnv: {} };
+  const globalPath = globalConfigPath(env);
+  const projectPath = path.join(project, 'stratus.config.json');
+  await mkdir(path.dirname(globalPath), { recursive: true });
+
+  // Each way the file can't be used, from each of the three places the
+  // warning comes from: the file in use doesn't load, discovery stops on
+  // the global file, and discovery skips the project file. A file that
+  // parses but holds a bad value is not unreadable, so no warning says so.
+  const cases: Array<[string, () => Promise<void>, string, string | RegExp]> = [
+    ['a bad value in the global config', () => writeFile(globalPath, JSON.stringify({ maxTurns: 0 })), globalPath,
+      'Invalid maxTurns: 0. Use a whole number of provider turns, 1 or more.'],
+    ['bad JSON in the global config', () => writeFile(globalPath, '{ nope'), globalPath, /JSON/],
+    ['a global config that is a directory', () => mkdir(globalPath), globalPath, 'illegal operation on a directory'],
+    ['bad JSON in the project config', async () => {
+      await writeFile(globalPath, JSON.stringify({ provider: 'demo' }));
+      await writeFile(projectPath, '{ nope');
+    }, projectPath, /JSON/],
+  ];
+  for (const [label, make, named, reason] of cases) {
+    await rm(globalPath, { recursive: true, force: true });
+    await rm(projectPath, { recursive: true, force: true });
+    await make();
+    const warnings: string[] = [];
+    await discoverActiveConfig(env, (message) => warnings.push(message));
+    assert.equal(warnings.length, 1, `${label}: ${warnings.join(' | ')}`);
+    const [warning = ''] = warnings;
+    const prefix = `ignoring ${named}, which can't be used (`;
+    assert.ok(warning.startsWith(prefix), `${label}: ${warning}`);
+    assert.ok(warning.endsWith(')'), `${label}: ${warning}`);
+    const why = warning.slice(prefix.length, -1);
+    if (typeof reason === 'string') {
+      assert.equal(why, reason, label);
+    } else {
+      assert.match(why, reason, label);
+    }
+    assert.equal(warning.split(named).length - 1, 1, `${label}: ${warning}`);
+    assert.doesNotMatch(warning, /unreadable|Could not use config/, label);
+  }
 });
 
 test('the fallback switch persists before the fallback attempt begins', async () => {
@@ -2223,12 +2352,16 @@ test('a config that is simply not there leaves the id check with nothing to repo
   await mkdir(path.dirname(configPath), { recursive: true });
   await writeFile(configPath, '{ not json');
   const broken = await declaredAgentIds({ homeDir: home, cwd: home, processEnv: {} }, configPath);
-  assert.deepEqual(broken.unread, ['the configured default soul']);
+  // Reported as the config's fault: the soul it names was never reached.
+  assert.deepEqual(broken.unread, []);
+  assert.equal(broken.unusableConfig?.configPath, configPath);
+  assert.ok(broken.holds('ava'), 'the roster is still checked');
 
   // So is a config that reads but names a soul that is gone.
   await writeFile(configPath, JSON.stringify({ soul: path.join(home, 'missing.md') }));
   const dangling = await declaredAgentIds({ homeDir: home, cwd: home, processEnv: {} }, configPath);
   assert.deepEqual(dangling.unread, ['the configured default soul']);
+  assert.equal(dangling.unusableConfig, undefined);
 });
 
 test('the slack block sets each agent\'s reply mode, per agent over the default, and final when unset', () => {

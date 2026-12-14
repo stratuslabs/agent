@@ -110,7 +110,7 @@ room](../../packages/channel-slack/README.md#what-the-agent-is-told-about-the-ro
 
 ### How an agent listens
 
-That rule is a rule and not judgement: in a thread where people are mostly
+That rule is a rule and not judgment: in a thread where people are mostly
 talking to each other, an agent that answers every untagged reply will
 answer ones that were not meant for it. `listens:` in the soul's frontmatter
 picks how the agent handles a reply that did not name it — part of what the
@@ -239,7 +239,10 @@ machines, turn on `agentMentions`:
   agent id, or one listed in `team`, by its name there, in any case. The
   name anywhere else, inside code or a link, or the agent's own name stays
   plain text. People aren't matched by name; a person is tagged with
-  their `<@U…>`.
+  their `<@U…>`. That tag is in what the agent reads: a real mention of a
+  principal reads `@Name (<@U…>)`, anyone else's `<@U…>`, in a message
+  said to it, one it overhears and a `message.read`, so a typed "@Name"
+  that notified nobody never looks like a tag.
 - The reply goes in the thread the other agent posted in. Each daemon's own
   Slack app hears the mention, so this works across machines.
 - A tag carries the files its sender posted just above it. An agent that
@@ -255,7 +258,7 @@ machines, turn on `agentMentions`:
   asker's tag and includes it when the asker needs to see the answer; an
   untagged reply reaches only the people in the thread. For the asker to
   hear a tagged answer, it needs `agentMentions` on as well.
-- What another agent says is labelled `unknown`, below an operator, even if
+- What another agent says is labeled `unknown`, below an operator, even if
   its bot is listed as a principal. Nothing here can see what its words were
   built from. It can't stop a turn, and approvals still go to the people in
   `approvals`.
@@ -452,7 +455,7 @@ a long one is split across messages, as a long reply is. Mentions and broadcasts
 in a card (`@here`, `@channel`, a mention of a person) are shown as text
 and notify nobody; the reply is where an agent mentions someone.
 
-A tool's card is never taken from a result labelled
+A tool's card is never taken from a result labeled
 [`external`](tools.md), such as an MCP server's: a server's words would
 read as the agent's own. Approval and credential buttons also answer only
 from their own message: a lookalike elsewhere settles nothing.
@@ -723,7 +726,7 @@ already turns on for approval buttons; no scope is added.
   there (Enter keeps it), and saves a first list for this agent alone
   while another Slack agent is in a different workspace. `stratus doctor` flags
   an agent nobody is listed for. `"admit": "anyone"` in the same block opens the
-  door to every workspace member, labelled `unknown`, and every fact the
+  door to every workspace member, labeled `unknown`, and every fact the
   agent remembers from them carries that label. How and why is in [Who counts as the
   operator](../../packages/channel-slack/README.md#who-counts-as-the-operator)
   and [Memory](../concepts/memory.md#where-a-fact-came-from).

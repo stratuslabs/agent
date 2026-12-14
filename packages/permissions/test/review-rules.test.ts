@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { BIDI_CONTROL_CHARACTERS } from '@stratusagent/core';
+
 import {
   builtInReviewRule,
   matchReviewRule,
   parseReviewRule,
   readReviewAnswer,
+  reviewReasonLine,
   type ReviewRule,
 } from '../src/review.ts';
 
@@ -118,6 +121,35 @@ test('a reviewer\'s reason keeps no control characters', () => {
   assert.doesNotMatch(answer.reason, /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/);
   assert.match(answer.reason, /^fine Allow\? \[y\/N\] \[2Kyes evil done$/);
   assert.equal(readReviewAnswer({ verdict: 'ask', reason: '\u001b\u0007' }), undefined, 'nothing readable left is no answer');
+});
+
+test('a reviewer\'s reason keeps none of the characters core escapes, the bidi marks included', () => {
+  const escaped = new RegExp(`[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029${BIDI_CONTROL_CHARACTERS}]`);
+  const caught: string[] = [];
+  for (let code = 0; code <= 0xffff; code += 1) {
+    const character = String.fromCharCode(code);
+    // A line feed ends the reason: only its first line is kept.
+    if (code === 0x0a || !escaped.test(character)) {
+      continue;
+    }
+    const line = reviewReasonLine(`left${character}right`);
+    if (line !== 'left right') {
+      caught.push(`U+${code.toString(16).padStart(4, '0')} -> ${JSON.stringify(line)}`);
+    }
+  }
+  assert.deepEqual(caught, []);
+  assert.equal(reviewReasonLine('fine\u200e here\u200f and\u061c there'), 'fine here and there');
+  assert.equal(readReviewAnswer({ verdict: 'allow', reason: '\u200e \u061c' }), undefined, 'a reason of marks alone is no answer');
+});
+
+test('a reviewer\'s long reason is cut on a whole character', () => {
+  const across = reviewReasonLine(`${'x'.repeat(299)}\u{1f600}tail`);
+  assert.ok(across !== undefined && across.isWellFormed(), `the cut split a surrogate pair: ${JSON.stringify(across?.slice(-3))}`);
+  assert.equal(across, `${'x'.repeat(299)}…`);
+  const before = reviewReasonLine(`${'x'.repeat(298)}\u{1f600}tail`);
+  assert.equal(before, `${'x'.repeat(298)}\u{1f600}…`, 'a whole emoji before the cut stays');
+  assert.equal(reviewReasonLine('x'.repeat(300)), 'x'.repeat(300), 'a reason at the limit is not cut');
+  assert.equal(reviewReasonLine('x'.repeat(301)), `${'x'.repeat(300)}…`);
 });
 
 test('origin rules match an exact origin, or a domain and its subdomains over https', () => {

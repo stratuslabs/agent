@@ -1,5 +1,7 @@
 import path from 'node:path';
+import { escapeControlCharacters } from '@stratusagent/core';
 import {
+  ConfigFileError,
   readNonEmptyString,
   readProcessEnv,
   readWorkingDirectory,
@@ -41,7 +43,7 @@ import type { ParsedServiceCommand } from '../parse.ts';
 export const installedUnitConfigError = async (
   env: CliEnvironment,
   serviceEnv: ServiceEnvironment,
-): Promise<Error | undefined> => {
+): Promise<ConfigFileError | undefined> => {
   const unit = await readServiceCommand(serviceEnv);
   const { STRATUS_CONFIG: _selected, ...processEnv } = readProcessEnv(env);
   return trustedConfigError(
@@ -49,6 +51,13 @@ export const installedUnitConfigError = async (
     unit?.configPath,
   );
 };
+
+/**
+ * A config the daemon would refuse, in the words run, serve and doctor
+ * use: the file named once, then why it can't be used.
+ */
+export const unusableConfig = (error: ConfigFileError): string =>
+  `${error.configPath} can't be used (${error.reason}).`;
 
 export const runService = async (
   command: ParsedServiceCommand,
@@ -112,7 +121,7 @@ export const runService = async (
           // whoever installs from this folder may well mean that file.
           writeLine(
             streams.stderr,
-            `Warning: skipping ${skipped.path}, which can't be used (${skipped.reason}). `
+            `Warning: skipping ${escapeControlCharacters(skipped.path)}, which can't be used (${escapeControlCharacters(skipped.reason)}). `
               + `The daemon will skip it too and use ${location?.path ?? 'the built-in defaults'}; fix it or remove it.`,
           );
         }
@@ -120,7 +129,7 @@ export const runService = async (
         // Discovery throws when the global config exists but cannot be
         // read. Treating that as "no config" would install a daemon that
         // hits the same error on its first dispatch.
-        writeLine(streams.stderr, `Not installing: ${error instanceof Error ? error.message : String(error)}`);
+        writeLine(streams.stderr, `Not installing: ${error instanceof ConfigFileError ? unusableConfig(error) : error instanceof Error ? error.message : String(error)}`);
         writeLine(streams.stderr, 'The daemon would fail the same way on startup. Fix the file, or move it aside.');
         return 1;
       }
@@ -129,7 +138,7 @@ export const runService = async (
       try {
         await loadConfigFile(configToCheck);
       } catch (error) {
-        writeLine(streams.stderr, `Not installing: ${configToCheck} cannot be used (${error instanceof Error ? error.message : String(error)}).`);
+        writeLine(streams.stderr, `Not installing: ${unusableConfig(error instanceof ConfigFileError ? error : new ConfigFileError(configToCheck, error))}`);
         writeLine(streams.stderr, 'The daemon would exit on startup and be restarted in a loop. Fix the file, or move it aside.');
         return 1;
       }
@@ -140,7 +149,7 @@ export const runService = async (
     // a broken global one makes the daemon exit 78 on its first start.
     const trustedError = await trustedConfigError(env, selectedConfig ? String(selectedConfig) : undefined);
     if (trustedError) {
-      writeLine(streams.stderr, `Not installing: ${trustedError.message}`);
+      writeLine(streams.stderr, `Not installing: ${unusableConfig(trustedError)}`);
       writeLine(streams.stderr, 'The daemon refuses to start on a trusted config it cannot read. Fix the file, then install again.');
       return 1;
     }
@@ -149,7 +158,7 @@ export const runService = async (
   if (command.action === 'start') {
     const unitError = await installedUnitConfigError(env, serviceEnv);
     if (unitError) {
-      writeLine(streams.stderr, `Not starting: ${unitError.message}`);
+      writeLine(streams.stderr, `Not starting: ${unusableConfig(unitError)}`);
       writeLine(streams.stderr, 'The daemon refuses to start on a trusted config it cannot read. Fix the file, then start it again.');
       return 1;
     }

@@ -21,6 +21,7 @@ import {
   ConfigFileError,
   loadConfigFile,
   resolveAgentPrincipals,
+  trustedConfigError,
   gatewayInfoPath,
   gatewayTokenPath,
   resolveRuntimeConfig as resolveStateRuntimeConfig,
@@ -43,11 +44,12 @@ import {
   probeProviderModel,
   withoutTrailingSlashes,
 } from '@stratusagent/state';
+import { escapeControlCharacters } from '@stratusagent/core';
 import { homebrewNodeLink, readServiceCommand, readServiceStatus, recentServiceOutput, type ServiceEnvironment } from '../service.ts';
 import { callRunningGateway, EXPOSED_API_WARNING_PREFIX, GatewayCallError, gatewayErrorMessage, RESTART_FOR_TOKEN_ADVICE, serviceEnvFor, unpublishedDaemon } from '../daemon.ts';
 import { configDigest } from '../config-digest.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { asSentence, writeLine, pathExists } from '../io.ts';
+import { writeLine, writeWarning, pathExists } from '../io.ts';
 import { ignoredConfigRemedy } from '../runtime.ts';
 import { loadSlackAdapter } from '../loaders.ts';
 import { companionsBehindMessage, readCompanions } from '../companions.ts';
@@ -184,6 +186,12 @@ export interface DoctorReport {
   provider: DoctorSetting;
   model?: DoctorSetting;
   soul?: DoctorSetting;
+  /**
+   * Set instead of `soul` when the config in use can't be used and nothing
+   * that outranks it names a soul: which default soul a run would use is
+   * unknown, not unset. Says which file and what is wrong with it.
+   */
+  soulUnknown?: string;
   agent?: string;
   /** The model a failing run retries on, when one is configured. */
   fallback?: { provider: string; model: string };
@@ -454,6 +462,11 @@ const inspectDaemon = async (env: CliEnvironment, problems: string[], agentsOnDi
   const intake = health.intake;
   const startupPauseOver = intake?.paused === false || (intake?.paused === true && intake.unreadable === false);
   for (const line of warnings) {
+    // Quoted into a sentence of doctor's own, so it stays on one line: a
+    // start warning can carry a skill's requires: entry or a plugin's
+    // error text, and a line break in it would add a line to the report
+    // that doctor never wrote.
+    const quoted = escapeControlCharacters(line);
     // A note under Daemon, not a problem: see EXPOSED_API_WARNING_PREFIX.
     if (line.startsWith(EXPOSED_API_WARNING_PREFIX)) {
       continue;
@@ -474,13 +487,13 @@ const inspectDaemon = async (env: CliEnvironment, problems: string[], agentsOnDi
     if (line.startsWith(INTAKE_WARNING_PREFIX)) {
       if (!startupPauseOver) {
         problems.push(
-          `The running daemon started with intake paused and is still refusing new work: ${line.slice(INTAKE_WARNING_PREFIX.length)} `
+          `The running daemon started with intake paused and is still refusing new work: ${escapeControlCharacters(line.slice(INTAKE_WARNING_PREFIX.length))} `
           + 'Resume it with PUT /api/v1/intake {"paused": false}; a restart reads the same file and pauses again.',
         );
       }
       continue;
     }
-    problems.push(`The running daemon warned at start: ${line}. It runs on what it loaded until \`stratus restart\`.`);
+    problems.push(`The running daemon warned at start: ${quoted}. It runs on what it loaded until \`stratus restart\`.`);
   }
   const configs = startedConfigs(startup?.configs);
   const current = await Promise.all(configs.map(async (file) => (await configDigest(file.path)) ?? null));
@@ -563,6 +576,13 @@ const chatgptSignInLine = (signIn: ChatGPTSignInSummary, now: number): string =>
 };
 
 /**
+ * How one problem goes on over lines of its own (the service-down
+ * problem's log excerpt): the only line break doctor's text output keeps
+ * inside a problem. Everything between these breaks is spelled out.
+ */
+const PROBLEM_CONTINUATION = '\n    ';
+
+/**
  * An installed service the manager says is stopped, with why and the end of
  * what it wrote, as one finding. Undefined when there is no unit (a daemon
  * run by hand, or none at all, is not a fault) or when the manager did not
@@ -580,7 +600,7 @@ const serviceDownProblem = async (env: ServiceEnvironment): Promise<string | und
     ...await recentServiceOutput(env, status.platform),
     // Some reasons already end with it.
     ...(reason.includes('`stratus service start`') ? [] : ['`stratus service start` starts it again, and says why if it fails.']),
-  ].join('\n    ');
+  ].join(PROBLEM_CONTINUATION);
 };
 
 /**
@@ -619,6 +639,10 @@ export const collectDoctorReport = async (
       ];
   const present: Array<{ path: string; label: string }> = [];
   let unreadable: { path: string; label: string } | undefined;
+  // A file --config or STRATUS_CONFIG names that is not there. A real run
+  // loads it and stops, so like an unreadable one it is the config in use,
+  // not the built-in defaults, and nothing past it resolves.
+  let missingNamed: { path: string; label: string } | undefined;
   // A project file that won't load, which discovery passes over for the
   // next candidate (`discoverConfigLocation`): it is not the config in use.
   let skippedProject: { path: string; reason: string } | undefined;
@@ -629,8 +653,10 @@ export const collectDoctorReport = async (
         present.push(candidate);
       } catch (error) {
         if ((error as ConfigFileError).code !== 'ENOENT') {
-          const cause = error instanceof ConfigFileError ? error.cause : error;
-          skippedProject = { path: candidate.path, reason: cause instanceof Error ? cause.message : String(cause) };
+          const reason = error instanceof ConfigFileError
+            ? error.reason
+            : error instanceof Error ? error.message : String(error);
+          skippedProject = { path: candidate.path, reason };
         }
       }
       continue;
@@ -640,12 +666,19 @@ export const collectDoctorReport = async (
       present.push(candidate);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && present.length > 0) {
+        // Discovery stopped at the project file, which loaded, so a run
+        // started here never reads this one: it is neither the config in
+        // use nor a reason runs fail. Serve does read it, for approvers,
+        // and its refusal to start is reported below.
+        continue;
+      }
       if (code !== 'ENOENT') {
         // resolveConfigLocation throws here rather than trying the next
         // candidate, so discovery stops: a lower-priority file that a real
         // run never reaches must not be reported as the config in use.
         unreadable = candidate;
-        problems.push(`${candidate.path} exists but cannot be read (${(error as Error).message}). Every run fails here — discovery never reaches a lower-priority config.`);
+        problems.push(`${candidate.path} exists but cannot be read (${new ConfigFileError(candidate.path, error).reason}). Every run fails here — discovery never reaches a lower-priority config.`);
         break;
       }
       if (explicit) {
@@ -653,6 +686,7 @@ export const collectDoctorReport = async (
         // an explicitly named config has no next one: a real run calls
         // loadConfigFile on it and fails. Reporting built-in defaults here
         // would describe a run that cannot happen, and hide the typo.
+        missingNamed = candidate;
         problems.push(
           `${candidate.path} does not exist, but ${candidate.label} names it — every run with this setting fails. `
           + 'Fix the path, or drop the setting to fall back to config discovery.',
@@ -660,7 +694,7 @@ export const collectDoctorReport = async (
       }
     }
   }
-  const winner = unreadable ?? present[0];
+  const winner = unreadable ?? missingNamed ?? present[0];
   const shadowed = unreadable ? [] : present.slice(1);
   if (skippedProject !== undefined) {
     problems.push(
@@ -676,8 +710,10 @@ export const collectDoctorReport = async (
   }
 
   let fileConfig: StratusConfigFile = {};
-  let configFatal = unreadable !== undefined;
-  if (winner && !unreadable) {
+  // The resolver below would only repeat the finding already made for
+  // these, as "No run can start".
+  let configFatal = unreadable !== undefined || missingNamed !== undefined;
+  if (winner && !configFatal) {
     try {
       fileConfig = await loadConfigFile(winner.path);
     } catch (error) {
@@ -685,8 +721,11 @@ export const collectDoctorReport = async (
       // credential resolution, so presenting defaults as resolved settings
       // would describe a run that cannot happen.
       configFatal = true;
-      problems.push(`${winner.path} could not be parsed (${(error as Error).message}). Every run fails until it is fixed or removed.`);
-      warn(`ignoring unreadable config ${winner.path}`);
+      const reason = error instanceof ConfigFileError
+        ? error.reason
+        : error instanceof Error ? error.message : String(error);
+      problems.push(`${winner.path} can't be used (${reason}). Every run fails until it is fixed or removed.`);
+      warn(`ignoring ${winner.path}, which can't be used (${reason})`);
     }
   }
   if (winner && !configFatal) {
@@ -768,6 +807,16 @@ export const collectDoctorReport = async (
   // explains a provider nobody wrote in a config file. Whether a run works
   // is still the resolver's verdict below.
   const soul = soulPath ? await loadSoulFile(soulPath).catch(() => undefined) : undefined;
+  // A config doctor can't use is not an empty one: what it sets stays
+  // unknown, and fileConfig's empty stand-in must not be reported as its
+  // settings. Only what outranks the file can still be attributed. A
+  // project-local file names no soul in any case.
+  const unusableConfig = configFatal && winner
+    ? { path: winner.path, state: winner === missingNamed ? 'does not exist' : "can't be used" }
+    : undefined;
+  const soulUnknown = unusableConfig && envSoul === undefined && winner?.label !== 'project'
+    ? `${unusableConfig.path} ${unusableConfig.state}`
+    : undefined;
 
   let resolved: RuntimeConfig | undefined;
   if (!configFatal) {
@@ -811,8 +860,9 @@ export const collectDoctorReport = async (
   // Worked out here too, so a run that picked it and then failed still
   // reports it rather than "none".
   const namedProvider = envProviderPick?.value ?? soul?.provider ?? fileConfig.provider;
+  const providerUnknown = namedProvider === undefined ? unusableConfig : undefined;
   const soleSignIn = resolved?.inferredProvider
-    ?? (!resolved && namedProvider === undefined
+    ?? (!resolved && namedProvider === undefined && !providerUnknown
       ? await signedInProviders(env).then((names) => (names.length === 1 ? names[0] : undefined)).catch(() => undefined)
       : undefined);
   const providerSource = envProviderPick
@@ -821,13 +871,15 @@ export const collectDoctorReport = async (
       ? `${soulPath} (soul frontmatter)`
       : fileConfig.provider
         ? (winner?.path ?? 'config')
-        : soleSignIn !== undefined
-          ? 'the only provider signed in — nothing set one'
-          : 'nothing set a provider';
+        : providerUnknown
+          ? `${providerUnknown.path}, which ${providerUnknown.state}`
+          : soleSignIn !== undefined
+            ? 'the only provider signed in — nothing set one'
+            : 'nothing set a provider';
   // When resolution fails the intended provider is still worth reporting:
   // "why is it anthropic" is exactly the question, and the problems below
   // already say no run can start.
-  const intendedProvider = namedProvider ?? soleSignIn ?? 'none';
+  const intendedProvider = namedProvider ?? soleSignIn ?? (providerUnknown ? 'unknown' : 'none');
   const provider: DoctorSetting = resolved
     ? { value: resolved.provider, source: providerSource }
     : { value: `${intendedProvider} (unreachable)`, source: providerSource };
@@ -993,16 +1045,40 @@ export const collectDoctorReport = async (
   if (soul) {
     rosterIds.add(soul.agent.id);
   }
-  // Only against a roster that actually loaded. "No agent has this id" is
-  // a claim about the roster, and a refused one cannot support it — every
-  // stored token would be reported as orphaned, and this advises clearing
-  // them. Advice is not deletion, but an operator who follows it loses the
-  // same credentials by hand.
-  const orphans = rosterLoaded ? slackAgents.filter((id) => !rosterIds.has(id)) : [];
+  // Asked here, and reported below: see startRefusal's finding.
+  const startRefusal = await trustedConfigError(env, command.configPath);
+  // The configured default agent is the one the config's `soul` names, and
+  // it can live outside the agents directory. While the config can't be
+  // used (the one runs read here, or the one serve reads) or the soul it
+  // names didn't load, that agent's id is unknown, so the roster above may
+  // be missing it.
+  const configuredAgentUnknown = configFatal || startRefusal !== undefined || (soulPath !== undefined && soul === undefined);
+  // Only against a roster that actually loaded, with the configured agent
+  // known. "No agent has this id" is a claim about the roster, and a refused
+  // or partial one cannot support it — the configured agent's own tokens
+  // would be reported as orphaned, and this advises clearing them. Advice
+  // is not deletion, but an operator who follows it loses the same
+  // credentials by hand, when the fix was the config or the soul path.
+  const orphans = rosterLoaded && !configuredAgentUnknown ? slackAgents.filter((id) => !rosterIds.has(id)) : [];
   if (orphans.length > 0) {
     problems.push(
       `Slack tokens are stored for ${orphans.join(', ')}, which no agent matches — \`stratus serve\` skips them. `
       + 'Clear them from `stratus setup` → Channels.',
+    );
+  }
+
+  // `stratus serve` checks the config it reads before anything else and
+  // refuses to start on one it can't use, so nothing below happens: what
+  // it would warn at start, or an agent that ignores every message,
+  // describes a daemon that never comes up. Asked of serve's own gate, not
+  // a copy of its rules. A config already reported as fatal above needs
+  // nothing more. The global file behind a project config that wins here
+  // is the case only this names: runs here never read it, serve does.
+  if (startRefusal !== undefined && !configFatal) {
+    problems.push(
+      `\`stratus serve\` won't start: ${startRefusal.configPath} can't be used (${startRefusal.reason}). `
+      + `${winner?.label === 'project' ? 'The daemon reads its approvers, people and plugins from it even when a project config wins here. ' : ''}`
+      + 'Fix it before you start the daemon.',
     );
   }
 
@@ -1011,12 +1087,13 @@ export const collectDoctorReport = async (
   // Read the way `serve` reads them (`loadServePrincipals`): from a trusted
   // config only, falling back to the global file when an auto-discovered
   // project config wins discovery, and closed when unreadable.
-  // Its warnings are what serve would log at start, and the only place that
-  // says why a shadowed global file's list did not take effect.
-  const trustedPrincipals = await loadServePrincipals(env, command.configPath, (line) => {
-    problems.push(`At start, serve would warn: ${line.replace(/\.$/, '')}.`);
-  });
-  const unreachable = slackAgents.filter((id) => !orphans.includes(id)).filter((id) => {
+  // Its warnings are what serve would log at start.
+  const trustedPrincipals = startRefusal !== undefined
+    ? undefined
+    : await loadServePrincipals(env, command.configPath, (line) => {
+        problems.push(`At start, serve would warn: ${line.replace(/\.$/, '')}.`);
+      });
+  const unreachable = trustedPrincipals === undefined ? [] : slackAgents.filter((id) => !orphans.includes(id)).filter((id) => {
     const resolved = resolveAgentPrincipals(trustedPrincipals, id);
     return resolved.admit === 'principals' && (resolved.slackUsers ?? []).length === 0;
   });
@@ -1165,9 +1242,11 @@ export const collectDoctorReport = async (
   // No soul to answer as and none on the roster: run and chat stop with "No
   // agent to run", and a daemon fails every turn it is handed. A running
   // daemon reports what it serves itself (above), so this speaks only
-  // without one, and a roster that would not load is its own finding.
+  // without one, and a roster that would not load is its own finding. Nor
+  // while the config naming the default agent can't be used: it may name
+  // one, and that finding is the fix.
   const noSoul = resolved ? resolved.soul === undefined : soulPath === undefined;
-  if (noSoul && rosterLoaded && rosterIds.size === 0 && daemon.state !== 'running') {
+  if (noSoul && rosterLoaded && !configuredAgentUnknown && rosterIds.size === 0 && daemon.state !== 'running') {
     problems.push(
       'No agents yet, so no run can start: `stratus run` and `stratus chat` have no soul to answer as, '
       + 'and a daemon would fail every turn it is handed. Create your first agent with `stratus setup` or '
@@ -1192,6 +1271,7 @@ export const collectDoctorReport = async (
     provider,
     ...(model ? { model } : {}),
     ...(soulPath ? { soul: { value: soulPath, source: soulSource } } : {}),
+    ...(soulUnknown ? { soulUnknown } : {}),
     ...(soul ? { agent: `${soul.agent.name} (${soul.agent.id})` } : {}),
     ...(fallback ? { fallback: { provider: fallback.provider, model: fallback.model } } : {}),
     signIns,
@@ -1211,7 +1291,7 @@ export const runDoctor = async (
   env: CliEnvironment = {},
 ): Promise<number> => {
   const report = await collectDoctorReport(command, (message) => {
-    writeLine(streams.stderr, `Warning: ${asSentence(message)}`);
+    writeWarning(streams.stderr, message);
   }, env);
 
   if (command.format === 'json') {
@@ -1219,44 +1299,58 @@ export const runDoctor = async (
     return report.problems.length > 0 ? 1 : 0;
   }
 
+  // Every line below can carry text the operator didn't write: a soul's
+  // name, a plugin's error, what the daemon reported on /health. Spelled
+  // out the way `stratus logs` does, so none of it can retitle the
+  // terminal, rewrite a line or add one. --format json keeps the text as
+  // written, apart from a start warning quoted into a problem (see
+  // inspectDaemon).
+  const show = (text = ''): void => {
+    writeLine(streams.stdout, escapeControlCharacters(text));
+  };
+
   const field = (label: string, setting?: DoctorSetting): void => {
     if (!setting) {
       return;
     }
-    writeLine(streams.stdout, `  ${label.padEnd(10)}${setting.value}`);
-    writeLine(streams.stdout, `  ${''.padEnd(10)}from ${setting.source}`);
+    show(`  ${label.padEnd(10)}${setting.value}`);
+    show(`  ${''.padEnd(10)}from ${setting.source}`);
   };
 
-  writeLine(streams.stdout, 'Stratus Agent — what a run would use right now');
-  writeLine(streams.stdout);
+  show('Stratus Agent — what a run would use right now');
+  show();
   field('provider', report.provider);
   field('model', report.model);
   field('soul', report.soul);
   if (report.agent) {
-    writeLine(streams.stdout, `  ${'agent'.padEnd(10)}${report.agent}`);
+    show(`  ${'agent'.padEnd(10)}${report.agent}`);
   } else if (report.soul) {
     // A soul is configured but did not load — saying "built-in" here would
     // describe a run that cannot happen.
-    writeLine(streams.stdout, `  ${'agent'.padEnd(10)}unresolved — the configured soul could not be read`);
+    show(`  ${'agent'.padEnd(10)}unresolved — the configured soul could not be read`);
+  } else if (report.soulUnknown !== undefined) {
+    // Neither "none" line: the config may name one, so setting or creating
+    // one is not the fix. The config's own finding below is.
+    show(`  ${'agent'.padEnd(10)}unknown — ${report.soulUnknown}, so its default soul isn't known`);
   } else if (report.rosterCount > 0) {
     // Agents exist, just none is the default: making another would not help.
-    writeLine(streams.stdout, `  ${'agent'.padEnd(10)}none — no default soul is set, so \`stratus run\` and \`stratus chat\` need --soul. \`stratus setup\` → Agent picks one`);
+    show(`  ${'agent'.padEnd(10)}none — no default soul is set, so \`stratus run\` and \`stratus chat\` need --soul. \`stratus setup\` → Agent picks one`);
   } else {
-    writeLine(streams.stdout, `  ${'agent'.padEnd(10)}none — no default soul is set. \`stratus setup\` creates your first agent`);
+    show(`  ${'agent'.padEnd(10)}none — no default soul is set. \`stratus setup\` creates your first agent`);
   }
 
-  writeLine(streams.stdout);
-  writeLine(streams.stdout, 'Files');
-  writeLine(streams.stdout, `  config    ${report.configInUse ?? 'none found — built-in defaults apply'}`);
+  show();
+  show('Files');
+  show(`  config    ${report.configInUse ?? 'none found — built-in defaults apply'}`);
   for (const shadowedPath of report.configShadowed) {
-    writeLine(streams.stdout, `            (${shadowedPath} exists but is outranked)`);
+    show(`            (${shadowedPath} exists but is outranked)`);
   }
   if (report.configSkipped !== undefined) {
-    writeLine(streams.stdout, `            (${report.configSkipped} skipped: it can't be used)`);
+    show(`            (${report.configSkipped} skipped: it can't be used)`);
   }
-  writeLine(streams.stdout, `  agents    ${report.rosterCount} soul file${report.rosterCount === 1 ? '' : 's'}`);
+  show(`  agents    ${report.rosterCount} soul file${report.rosterCount === 1 ? '' : 's'}`);
   const folder = report.agentsFolder;
-  writeLine(streams.stdout, `            ${folder === undefined
+  show(`            ${folder === undefined
     ? 'agents folder unknown'
     : 'reason' in folder
       ? `no visible agents folder (${folder.reason}), so souls and workspaces stay in ~/.stratus/agents`
@@ -1265,21 +1359,21 @@ export const runDoctor = async (
         : `${folder.path} is created on the next start${folder.pending > 0 ? `, and ${folder.pending} soul(s) or workspace(s) move there` : ''}`}`);
 
   if (report.fallback) {
-    writeLine(streams.stdout, `  ${'fallback'.padEnd(10)}${report.fallback.provider} · ${report.fallback.model}`);
-    writeLine(streams.stdout, `  ${''.padEnd(10)}used when the default model errors mid-run`);
+    show(`  ${'fallback'.padEnd(10)}${report.fallback.provider} · ${report.fallback.model}`);
+    show(`  ${''.padEnd(10)}used when the default model errors mid-run`);
   }
 
-  writeLine(streams.stdout);
-  writeLine(streams.stdout, 'Sign-ins');
+  show();
+  show('Sign-ins');
   for (const entry of report.signIns) {
-    writeLine(streams.stdout, `  ${entry.provider.padEnd(10)}${entry.status}`);
+    show(`  ${entry.provider.padEnd(10)}${entry.status}`);
   }
 
   if (report.keyChecks) {
-    writeLine(streams.stdout);
-    writeLine(streams.stdout, 'Live check');
+    show();
+    show('Live check');
     if (report.keyChecks.length === 0) {
-      writeLine(streams.stdout, '  no provider sign-in to check');
+      show('  no provider sign-in to check');
     }
     for (const check of report.keyChecks) {
       const what = check.status === 'accepted'
@@ -1298,34 +1392,34 @@ export const runDoctor = async (
             : check.model.status === 'no answer'
               ? ` · ${check.model.id} did not answer (${check.model.detail ?? 'unreachable'}); the model was not judged`
               : ` · ${check.model.id} not checked: ${check.model.detail ?? ''}`;
-      writeLine(streams.stdout, `  ${check.provider.padEnd(10)}${what}${model}${check.role === 'fallback' ? ' (fallback)' : ''}`);
+      show(`  ${check.provider.padEnd(10)}${what}${model}${check.role === 'fallback' ? ' (fallback)' : ''}`);
     }
   }
 
-  writeLine(streams.stdout);
-  writeLine(streams.stdout, 'Channels');
-  writeLine(streams.stdout, `  slack     ${report.slackAgents.length === 0
+  show();
+  show('Channels');
+  show(`  slack     ${report.slackAgents.length === 0
     ? 'no agents connected'
     : `${report.slackAgents.length} connected (${report.slackAgents.join(', ')})`}`);
-  writeLine(streams.stdout, `            @stratusagent/channel-slack ${report.slackPackageInstalled ? 'installed' : 'not installed'}`);
+  show(`            @stratusagent/channel-slack ${report.slackPackageInstalled ? 'installed' : 'not installed'}`);
 
-  writeLine(streams.stdout);
-  writeLine(streams.stdout, 'Daemon');
+  show();
+  show('Daemon');
   const daemon = report.daemon;
   if (daemon.state === 'no-api') {
     // Nothing holds the home, or this process may not read the lock (a
     // sandboxed shell), in which case it does not guess.
-    writeLine(streams.stdout, `  ${'daemon'.padEnd(10)}${daemon.lockUnreadable ? 'none found (no control API published)' : 'none running'}`);
+    show(`  ${'daemon'.padEnd(10)}${daemon.lockUnreadable ? 'none found (no control API published)' : 'none running'}`);
   } else if (daemon.state === 'without-api') {
-    writeLine(streams.stdout, `  ${'daemon'.padEnd(10)}running without a control API`);
+    show(`  ${'daemon'.padEnd(10)}running without a control API`);
     if (daemon.packageMissing) {
-      writeLine(streams.stdout, `  ${''.padEnd(10)}@stratusagent/control-api isn't installed, so health, sessions, tasks, restart and dashboard can't reach it.`);
-      writeLine(streams.stdout, `  ${''.padEnd(10)}To add it: npm install -g @stratusagent/control-api@${CLI_VERSION}, then restart stratusd.`);
+      show(`  ${''.padEnd(10)}@stratusagent/control-api isn't installed, so health, sessions, tasks, restart and dashboard can't reach it.`);
+      show(`  ${''.padEnd(10)}To add it: npm install -g @stratusagent/control-api@${CLI_VERSION}, then restart stratusd.`);
     } else {
-      writeLine(streams.stdout, `  ${''.padEnd(10)}It is still starting or restarting, or runs with --no-api or api.enabled: false.`);
+      show(`  ${''.padEnd(10)}It is still starting or restarting, or runs with --no-api or api.enabled: false.`);
     }
   } else if (daemon.state === 'updating') {
-    writeLine(streams.stdout, `  ${'daemon'.padEnd(10)}stopped while \`stratus update\` migrates this home`);
+    show(`  ${'daemon'.padEnd(10)}stopped while \`stratus update\` migrates this home`);
   } else if (daemon.state === 'unreachable') {
     writeLine(
       streams.stdout,
@@ -1336,12 +1430,12 @@ export const runDoctor = async (
       ...(daemon.version !== undefined ? [daemon.version] : []),
       ...(daemon.startedAt !== undefined ? [`started ${daemon.startedAt}`] : []),
     ];
-    writeLine(streams.stdout, `  ${'daemon'.padEnd(10)}running${facts.length > 0 ? ` ${facts.join(', ')}` : ''}`);
+    show(`  ${'daemon'.padEnd(10)}running${facts.length > 0 ? ` ${facts.join(', ')}` : ''}`);
     if (daemon.configPath !== undefined) {
-      writeLine(streams.stdout, `  ${''.padEnd(10)}loaded ${daemon.configPath}`);
+      show(`  ${''.padEnd(10)}loaded ${daemon.configPath}`);
     }
     if (daemon.exposedOn !== undefined) {
-      writeLine(streams.stdout, `  ${''.padEnd(10)}API on ${daemon.exposedOn}: other machines can reach it unless a firewall or port mapping stops them`);
+      show(`  ${''.padEnd(10)}API on ${daemon.exposedOn}: other machines can reach it unless a firewall or port mapping stops them`);
     }
     if (daemon.agents !== undefined) {
       // As the daemon resolves them, pins applied: the top section is what
@@ -1361,19 +1455,19 @@ export const runDoctor = async (
       };
       const lines = daemon.agents.length === 0 ? ['none'] : daemon.agents.map(describe);
       lines.forEach((line, index) => {
-        writeLine(streams.stdout, `  ${(index === 0 ? 'agents' : '').padEnd(10)}${line}`);
+        show(`  ${(index === 0 ? 'agents' : '').padEnd(10)}${line}`);
       });
     }
   }
 
-  writeLine(streams.stdout);
+  show();
   if (report.problems.length === 0) {
-    writeLine(streams.stdout, 'No problems found.');
+    show('No problems found.');
     return 0;
   }
-  writeLine(streams.stdout, `${report.problems.length} problem${report.problems.length === 1 ? '' : 's'} found:`);
+  show(`${report.problems.length} problem${report.problems.length === 1 ? '' : 's'} found:`);
   for (const problem of report.problems) {
-    writeLine(streams.stdout, `  ! ${problem}`);
+    writeLine(streams.stdout, `  ! ${problem.split(PROBLEM_CONTINUATION).map(escapeControlCharacters).join(PROBLEM_CONTINUATION)}`);
   }
   return 1;
 };

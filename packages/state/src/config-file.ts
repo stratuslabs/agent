@@ -32,6 +32,60 @@ import { CREDENTIAL_NAME_PATTERN } from './credentials.ts';
 import { replaceFileWhole } from './durable-write.ts';
 
 /**
+ * Node's fs errors read `ENOENT: no such file or directory, open '<path>'`,
+ * built from the error's own code and syscall. The words between those two
+ * are the part a person needs, since whoever reports the error names the
+ * file already. Cut by position, not a pattern, so a long path costs
+ * nothing to take apart.
+ */
+const fsErrorWords = (error: NodeJS.ErrnoException, message: string): string | undefined => {
+  if (typeof error.code !== 'string' || typeof error.syscall !== 'string') {
+    return undefined;
+  }
+  const head = `${error.code}: `;
+  const end = message.indexOf(`, ${error.syscall}`, head.length);
+  return message.startsWith(head) && end > head.length ? message.slice(head.length, end) : undefined;
+};
+
+/**
+ * A message that says which config it is about, without the words that
+ * say so: validation errors name the file as ` in config <path>`, and a
+ * document that is not an object as a trailing `: <path>`. Anything else
+ * is left as it is, still naming the file, rather than cut somewhere a
+ * sentence might break.
+ */
+const withoutConfigPath = (message: string, configPath: string): string => {
+  const named = ` in config ${configPath}`;
+  const at = message.indexOf(named);
+  if (at >= 0) {
+    return message.slice(0, at) + message.slice(at + named.length);
+  }
+  const trailing = `: ${configPath}`;
+  return message.endsWith(trailing) ? message.slice(0, -trailing.length) : message;
+};
+
+/**
+ * Why a config file can't be used, said two ways from one place: a
+ * message that names the file once, and the reason alone for callers that
+ * name the file themselves. Validation errors say which config they are
+ * about, and fs errors repeat the path after the errno code, so each is
+ * worded here rather than behind a second prefix.
+ */
+const describeConfigFileProblem = (configPath: string, cause: unknown): { message: string; reason: string } => {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  const words = typeof cause === 'object' && cause !== null
+    ? fsErrorWords(cause as NodeJS.ErrnoException, message)
+    : undefined;
+  if (words !== undefined) {
+    return { message: `Could not use config ${configPath}: ${words}`, reason: words };
+  }
+  if (!message.includes(configPath)) {
+    return { message: `Could not use config ${configPath}: ${message}`, reason: message };
+  }
+  return { message, reason: withoutConfigPath(message, configPath) };
+};
+
+/**
  * A config file that exists but cannot be read, parsed, or validated —
  * distinguishable from credential and provider errors so long-running
  * callers can degrade (resolve without the file) instead of failing every
@@ -41,11 +95,18 @@ export class ConfigFileError extends Error {
   readonly configPath: string;
   /** The underlying fs error code (e.g. ENOENT, EACCES), when there is one. */
   readonly code: string | undefined;
+  /**
+   * What went wrong without naming the file, for a caller that names it
+   * already (`skipping <path>, which can't be used (<reason>)`).
+   */
+  readonly reason: string;
 
   constructor(configPath: string, cause: unknown) {
-    super(`Could not use config ${configPath}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    const { message, reason } = describeConfigFileProblem(configPath, cause);
+    super(message);
     this.name = 'ConfigFileError';
     this.configPath = configPath;
+    this.reason = reason;
     this.cause = cause;
     // Callers distinguishing a missing config from a broken one keep
     // working on `error.code` exactly as with the raw fs error.

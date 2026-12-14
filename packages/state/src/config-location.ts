@@ -70,8 +70,10 @@ export const discoverConfigLocation = async (
     return { location: { path: projectPath, trusted: false } };
   } catch (error) {
     if ((error as ConfigFileError).code !== 'ENOENT') {
-      const cause = error instanceof ConfigFileError ? error.cause : error;
-      skipped = { path: projectPath, reason: cause instanceof Error ? cause.message : String(cause) };
+      const reason = error instanceof ConfigFileError
+        ? error.reason
+        : error instanceof Error ? error.message : String(error);
+      skipped = { path: projectPath, reason };
     }
   }
 
@@ -111,16 +113,24 @@ export const discoverActiveConfig = async (
    */
   configPath?: string,
 ): Promise<{ location?: ResolvedConfigLocation; config: StratusConfigFile }> => {
+  // One wording for every way a file can't be used, the one run, serve and
+  // doctor use: a file that parses but holds a bad value is not
+  // "unreadable", and the error's own message already names the file.
+  const ignoring = (error: unknown): void => {
+    warn(error instanceof ConfigFileError
+      ? `ignoring ${error.configPath}, which can't be used (${error.reason})`
+      : `ignoring the config (${error instanceof Error ? error.message : String(error)})`);
+  };
   let discovery: ConfigDiscovery;
   try {
     discovery = await discoverConfigLocation(configPath ? { configPath } : {}, env);
   } catch (error) {
-    warn(`ignoring unreadable config (${error instanceof Error ? error.message : String(error)})`);
+    ignoring(error);
     return { config: {} };
   }
   const { location, skipped } = discovery;
   if (skipped) {
-    warn(`ignoring unreadable config ${skipped.path} (${skipped.reason})`);
+    warn(`ignoring ${skipped.path}, which can't be used (${skipped.reason})`);
   }
   if (!location) {
     return { config: {} };
@@ -128,7 +138,7 @@ export const discoverActiveConfig = async (
   try {
     return { location, config: await loadConfigFile(location.path) };
   } catch (error) {
-    warn(`ignoring unreadable config ${location.path} (${error instanceof Error ? error.message : String(error)})`);
+    ignoring(error);
     return { location, config: {} };
   }
 };
