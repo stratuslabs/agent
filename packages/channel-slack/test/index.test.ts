@@ -8690,7 +8690,7 @@ test('a refused top-level post nobody addressed is dropped without a log line', 
   assert.equal(logged.filter((line) => /refused a message from U-STRANGER/.test(line)).length, 1);
 });
 
-test('a mention becomes a display name only for a principal; a stranger stays a stable id, so their profile text never rides a user turn', async () => {
+test('a mention gets a display name beside its tag only for a principal; a stranger stays a stable id, so their profile text never rides a user turn', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
   const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
@@ -8713,7 +8713,7 @@ test('a mention becomes a display name only for a principal; a stranger stays a 
   // alphanumeric, which is what the mention pattern matches.)
   await socket.deliver('app_mention', mention('<@B-AVA> ask <@UBEA1> and <@USTRANGER1> about the budget', { ts: '100.1' }));
   await adapter.stop();
-  assert.deepEqual(messages, ['Dylan: ask @name-UBEA1 and <@USTRANGER1> about the budget']);
+  assert.deepEqual(messages, ['Dylan: ask @name-UBEA1 (<@UBEA1>) and <@USTRANGER1> about the budget']);
 });
 
 test('an agent with no principals configured takes every sender as unknown, its operator’s DMs included', async () => {
@@ -12500,7 +12500,7 @@ test('readConversation returns plain text, not Slack markup, and names only prin
     messages: [{
       ts: '200.000001',
       user: 'U-DYLAN',
-      text: '<@U-DYLAN> and <@U-STRANGER> see <#C-OPS|ops> and <https://example.com/a?b=1&amp;c=2|the doc>, '
+      text: '<@U-DYLAN> (not a typed @Dylan) and <@U-STRANGER> see <#C-OPS|ops> and <https://example.com/a?b=1&amp;c=2|the doc>, '
         + 'also <https://example.com>, <!here>, <!subteam^S1|@oncall>, <!date^1791332967^{date}|Oct 6>. 1 &lt; 2 &amp;&amp; 3 &gt; 2',
     }],
   });
@@ -12518,10 +12518,51 @@ test('readConversation returns plain text, not Slack markup, and names only prin
   const result = await adapter.readConversation!({ agentId: 'ava', conversation: 'C-ENG', limit: 5 });
   assert.equal(
     result.messages[0]?.text,
-    '@Dylan and @U-STRANGER see #ops and the doc (https://example.com/a?b=1&c=2), '
+    '@Dylan (<@U-DYLAN>) (not a typed @Dylan) and <@U-STRANGER> see #ops and the doc (https://example.com/a?b=1&c=2), '
       + 'also https://example.com, @here, @oncall, Oct 6. 1 < 2 && 3 > 2',
   );
   await adapter.stop();
+});
+
+test('a real tag reads as the name beside the tag, never like a typed @name, in a turn and when overheard', async () => {
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  for (const web of [webAva, webBea]) {
+    web.knownConversations.set('C1', { is_member: true });
+    web.displayNames = new Map([['U0DANA', 'Dana']]);
+  }
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  gateway.sessionRouting = routingOver(new Map([
+    ['slack:ava:T1:C1:940.0', '2026-01-01T00:00:01.000Z'],
+    ['slack:bea:T1:C1:940.0', '2026-01-01T00:00:00.000Z'],
+  ]));
+  const principals = ['U-DYLAN', 'U0DANA'];
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', principals },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b', principals },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+  });
+  await adapter.start(gateway);
+  // Ava holds the thread and answers; Bea only overhears. Dana is a
+  // principal, so her tag carries her name; a stranger's stays the tag
+  // alone. The typed "@Dana" is plain text and must not read like a tag.
+  const message = channelMessage({ text: 'ask <@U0DANA>, not @Dana, and <@U0STRANGER>', ts: '940.1', thread: '940.0' });
+  await Promise.all([socketAva.deliver('message', message), socketBea.deliver('message', message)]);
+  await Promise.all([socketAva.settled(), socketBea.settled()]);
+  await adapter.stop();
+
+  const said = 'Dylan: ask @Dana (<@U0DANA>), not @Dana, and <@U0STRANGER>';
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [dispatch.agentId, dispatch.userMessage]), [['ava', said]]);
+  assert.deepEqual(
+    gateway.observes.filter((observed) => observed.message.startsWith('Dylan:')).map((observed) => [observed.agentId, observed.message]),
+    [['bea', said]],
+  );
 });
 
 test('readConversation looks up a bounded number of uncached authors, together, and leaves the rest as ids', async () => {
@@ -12578,8 +12619,8 @@ test('readConversation counts mentioned principals against the same lookup bound
   const result = await adapter.readConversation!({ agentId: 'ava', conversation: 'C-BUSY', limit: 5 });
   assert.equal(looked, 10);
   const text = result.messages[0]?.text ?? '';
-  assert.match(text, /^@Name U-M0 /);
-  assert.match(text, /@U-M24$/);
+  assert.match(text, /^@Name U-M0 \(<@U-M0>\) /);
+  assert.match(text, / <@U-M24>$/);
   await adapter.stop();
 });
 
