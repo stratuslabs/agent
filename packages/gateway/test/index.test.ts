@@ -1496,7 +1496,7 @@ test('the idle watchdog honors a session sticky-switched to a non-streaming fall
   assert.match(session.messages.at(-1)?.content ?? '', /slow but healthy fallback/);
 });
 
-test('the watchdog suspends across a slow tool phase and re-arms for the next provider call', async () => {
+test('the watchdog suspends across a slow tool phase and re-arms for the next provider call', async (t) => {
   const home = await newHome();
   // A streaming primary calls agent.delegate; the delegated agent's provider
   // takes longer than the idle timeout. The tool phase emits no deltas, so
@@ -1506,16 +1506,18 @@ test('the watchdog suspends across a slow tool phase and re-arms for the next pr
   await writeSoul(home, 'ava.md', '---\nname: Ava\nprovider: anthropic\nmodel: model-a\ndelegates:\n  - bea\n---\n\nYou are Ava.\n');
   await writeSoul(home, 'bea.md', '---\nname: Bea\nprovider: openai\nmodel: model-b\n---\n\nYou are Bea.\n');
 
-  // Two independent constraints, and the first is the one a contended CI
-  // runner breaks. An armed window here holds real work — soul loading,
-  // the session write, building the provider — which measures in single
-  // milliseconds locally and can stretch by an order of magnitude under a
-  // loaded runner, so the timeout has to sit far above it, not just above
-  // it. The slow phase then only has to outlast the timeout to prove the
-  // suspension, which doubling covers with room to spare.
+  // The test owns the clock, as the policy-limit and daemon-stop tests do.
+  // An armed window here holds real work (soul loading, the session write,
+  // building the provider), and on real time a loaded runner could spend
+  // the whole timeout there before the tool phase began, however far above
+  // the work it was set. Now time passes only while Bea's turn is running.
   const IDLE_MS = 500;
 
   let anthropicCalls = 0;
+  let beaAsked!: () => void;
+  const beaRunning = new Promise<void>((resolve) => { beaAsked = resolve; });
+  let answerBea!: () => void;
+  const beaAnswer = new Promise<void>((resolve) => { answerBea = resolve; });
   const fetchImpl = (async (url: unknown) => {
     if (String(url).includes('anthropic')) {
       anthropicCalls += 1;
@@ -1523,7 +1525,8 @@ test('the watchdog suspends across a slow tool phase and re-arms for the next pr
         ? anthropicSseToolCall('agent_delegate', { agent: 'bea', prompt: 'take your time' })
         : anthropicSseText('bea finally answered');
     }
-    await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 2));
+    beaAsked();
+    await beaAnswer;
     return openAiText('slow but healthy delegate');
   }) as typeof fetch;
 
@@ -1533,15 +1536,32 @@ test('the watchdog suspends across a slow tool phase and re-arms for the next pr
     processEnv: { ANTHROPIC_API_KEY: 'sk-a', OPENAI_API_KEY: 'sk-o' },
     fetch: fetchImpl,
   };
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const gateway = createGateway({ env, idleTimeoutMs: IDLE_MS, warn: () => {} });
   await gateway.start();
-
-  const session = await gateway.dispatch({ sessionId: 'tool-phase-1', agentId: 'ava', userMessage: 'delegate this' });
-  await gateway.stop();
-
-  assert.equal(session.status, 'completed');
-  assert.equal(anthropicCalls, 2);
-  assert.match(session.messages.at(-1)?.content ?? '', /bea finally answered/);
+  try {
+    const turn = gateway.dispatch({ sessionId: 'tool-phase-1', agentId: 'ava', userMessage: 'delegate this' }).catch((error: unknown) => error);
+    const guard = (what: string) => new Promise<string>((resolve) => realSetTimeout(() => resolve(what), 5_000));
+    assert.equal(await Promise.race([beaRunning.then(() => 'delegated'), guard('never delegated')]), 'delegated');
+    // The slow phase: twice the idle timeout passes while Bea works.
+    t.mock.timers.tick(IDLE_MS * 2);
+    for (let hop = 0; hop < 5; hop += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    answerBea();
+    const outcome = await Promise.race([turn, guard('still running')]);
+    assert.ok(typeof outcome === 'object' && outcome !== null && 'status' in outcome, String(outcome));
+    const session = outcome as Awaited<ReturnType<typeof gateway.dispatch>>;
+    assert.equal(session.status, 'completed');
+    assert.equal(anthropicCalls, 2);
+    assert.match(session.messages.at(-1)?.content ?? '', /bea finally answered/);
+  } finally {
+    // Stopped whatever happened above: a gateway left running keeps the
+    // file's process alive, and a failure here would hang the run.
+    t.mock.timers.reset();
+    await gateway.stop();
+  }
 });
 
 test('a mid-turn switch to a non-streaming fallback suspends the watchdog for the turn', async () => {
@@ -3611,7 +3631,7 @@ test('a soul declaring the id stratus is an agent like any other', async () => {
   assert.equal(session.agent.name, 'Old Friend');
 });
 
-test('a hosted tool phase holds the watchdog, on a provider that never announces its calls', async () => {
+test('a hosted tool phase holds the watchdog, on a provider that never announces its calls', async (t) => {
   // The subscription path streams now, so the watchdog is armed for it —
   // and this provider dispatches tools *inside* generate, so no
   // provider.response ever announces them. The count the watchdog used to
@@ -3635,9 +3655,14 @@ test('a hosted tool phase holds the watchdog, on a provider that never announces
 
   // Bea is the slow phase: a delegated turn that takes longer than the
   // outer turn's idle timeout, the way a real tool waiting on a human or
-  // a long command does.
+  // a long command does. The test says when her answer comes.
+  let beaAsked!: () => void;
+  const beaRunning = new Promise<void>((resolve) => { beaAsked = resolve; });
+  let answerBea!: () => void;
+  const beaAnswer = new Promise<void>((resolve) => { answerBea = resolve; });
   const fetchImpl = (async () => {
-    await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 3));
+    beaAsked();
+    await beaAnswer;
     return openAiText('bea done');
   }) as typeof fetch;
 
@@ -3664,6 +3689,13 @@ test('a hosted tool phase holds the watchdog, on a provider that never announces
     })();
   }) as never;
 
+  // The test owns the clock, as the policy-limit and daemon-stop tests do.
+  // On real time the watchdog also covered the hosted path's setup before
+  // its first delta, and a loaded runner spent all 300 ms there: the turn
+  // failed before its tool phase began, so the test tested nothing. Now
+  // time passes only while Bea's turn is running.
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const gateway = createGateway({
     env: {
       homeDir: home,
@@ -3676,12 +3708,26 @@ test('a hosted tool phase holds the watchdog, on a provider that never announces
     warn: () => {},
   });
   await gateway.start();
-
-  const session = await gateway.dispatch({ sessionId: 'hosted-1', agentId: 'ava', userMessage: 'delegate it' });
-  await gateway.stop();
-
-  assert.equal(session.status, 'completed', `session failed: ${session.lastError ?? ''}`);
-  assert.match(session.messages.at(-1)?.content ?? '', /all done/);
+  try {
+    const turn = gateway.dispatch({ sessionId: 'hosted-1', agentId: 'ava', userMessage: 'delegate it' }).catch((error: unknown) => error);
+    const guard = (what: string) => new Promise<string>((resolve) => realSetTimeout(() => resolve(what), 5_000));
+    assert.equal(await Promise.race([beaRunning.then(() => 'delegated'), guard('never delegated')]), 'delegated');
+    t.mock.timers.tick(IDLE_MS * 3);
+    for (let hop = 0; hop < 5; hop += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    answerBea();
+    const outcome = await Promise.race([turn, guard('still running')]);
+    assert.ok(typeof outcome === 'object' && outcome !== null && 'status' in outcome, String(outcome));
+    const session = outcome as Awaited<ReturnType<typeof gateway.dispatch>>;
+    assert.equal(session.status, 'completed', `session failed: ${session.lastError ?? ''}`);
+    assert.match(session.messages.at(-1)?.content ?? '', /all done/);
+  } finally {
+    // Stopped whatever happened above: a gateway left running keeps the
+    // file's process alive, and a failure here would hang the run.
+    t.mock.timers.reset();
+    await gateway.stop();
+  }
 });
 
 test('a stalled subscription fallback is cut loose by the gateway idle timeout', async () => {
