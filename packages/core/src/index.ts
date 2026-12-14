@@ -1051,6 +1051,7 @@ export {
   summarizedTurnsNote,
   transcriptEntry,
   type TranscriptEntryLimits,
+  wholeCharactersUpTo,
 } from './context.ts';
 
 

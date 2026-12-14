@@ -23,6 +23,7 @@ import {
   type ConversationMessage,
   type ConversationReadRequest,
   type ConversationReadResult,
+  wholeCharactersUpTo,
 } from '@stratusagent/core';
 import { historyImageCap, readHistoryImages } from './attachments.ts';
 import type { AgentConnection } from './connection.ts';
@@ -193,7 +194,7 @@ export const createConversations = ({
       }
       const title = (typeof entry.title === 'string' && entry.title.trim()) || link;
       bookmarks.push({
-        title: title.length > BOOKMARK_TITLE_LIMIT ? `${title.slice(0, BOOKMARK_TITLE_LIMIT - 1)}…` : title,
+        title: title.length > BOOKMARK_TITLE_LIMIT ? `${wholeCharactersUpTo(title, BOOKMARK_TITLE_LIMIT - 1)}…` : title,
         // A cut link is a broken one, so an over-long link is not shown.
         link: link.length > BOOKMARK_LINK_LIMIT ? BOOKMARK_LINK_TOO_LONG : link,
       });

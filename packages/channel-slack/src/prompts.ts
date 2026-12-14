@@ -4,7 +4,7 @@
  * request. Nothing here is public: `index.ts` imports what the adapter
  * needs, and the package's one public entry is unchanged.
  */
-import { escapeControlCharacters } from '@stratusagent/core';
+import { escapeControlCharacters, wholeCharactersUpTo } from '@stratusagent/core';
 import type { AlwaysMeans, ApprovalAnswer, CredentialScope, JsonObject } from '@stratusagent/core';
 
 import type { SlackBlock } from './index.ts';
@@ -131,10 +131,10 @@ const fitShownCall = (text: string): string => {
   for (let index = 0; index < end; index += 1) {
     posted += escapedWidth(text[index]!);
     if (posted > APPROVAL_POSTED_LIMIT) {
-      return text.slice(0, index);
+      return wholeCharactersUpTo(text, index);
     }
   }
-  return text.slice(0, end);
+  return wholeCharactersUpTo(text, end);
 };
 
 /**
@@ -168,7 +168,7 @@ export const renderInvocation = (input: JsonObject): { detail?: string; summary:
   return {
     detail,
     summary: oneLine.length > APPROVAL_SUMMARY_LIMIT
-      ? `${oneLine.slice(0, APPROVAL_SUMMARY_LIMIT)}…`
+      ? `${wholeCharactersUpTo(oneLine, APPROVAL_SUMMARY_LIMIT)}…`
       : oneLine,
     truncated,
   };
@@ -220,7 +220,7 @@ export const approvalBlocks = (
     ...(reviewNote !== undefined && reviewNote.trim().length > 0
       ? [{
           type: 'context',
-          elements: [{ type: 'plain_text', text: `Review: ${escapeControlCharacters(reviewNote.trim().slice(0, 300))}`, emoji: false }],
+          elements: [{ type: 'plain_text', text: `Review: ${escapeControlCharacters(wholeCharactersUpTo(reviewNote.trim(), 300))}`, emoji: false }],
         }]
       : []),
     // Why there is no second button, when there is no second button — and
@@ -302,7 +302,7 @@ const credentialAskedFromLine = (askedFrom: string): string => {
   if (askedFrom === 'api') {
     return 'Asked from a turn with no chat conversation (the control API), not here.';
   }
-  const kind = askedFrom.length > 40 ? `${askedFrom.slice(0, 40)}…` : askedFrom;
+  const kind = askedFrom.length > 40 ? `${wholeCharactersUpTo(askedFrom, 40)}…` : askedFrom;
   return `Asked from a ${escapeSlackText(kind)} conversation, not here.`;
 };
 
@@ -317,7 +317,7 @@ export const credentialRequestBlocks = (
   askedFrom?: string,
 ): SlackBlock[] => {
   const shortReason = reason !== undefined && reason.length > CREDENTIAL_REASON_LIMIT
-    ? `${reason.slice(0, CREDENTIAL_REASON_LIMIT)}…`
+    ? `${wholeCharactersUpTo(reason, CREDENTIAL_REASON_LIMIT)}…`
     : reason;
   return [
     {

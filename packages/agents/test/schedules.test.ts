@@ -1016,6 +1016,20 @@ test('message.read asks for images only when the host can show them, and hands t
   assert.match(tool.description ?? '', /shownImages/);
 });
 
+test('message.read cuts a long image name between characters, never through an emoji', async () => {
+  // Names are cut at 200 units, and this emoji's first half is the 200th.
+  const name = `${'n'.repeat(199)}\u{1F600}${'m'.repeat(20)}.png`;
+  const image = imageOf(name);
+  const tool = createMessageReadTool(async () => ({
+    messages: [{ id: '1.000001', author: 'U1', text: 'look', files: [name], images: [image] }],
+    more: false,
+  }));
+  const { context } = collecting();
+  const result = await tool.execute({ source: { channel: 'slack', to: 'C9' } }, sessionFor('ava'), context as never) as JsonObject;
+  const shown = (result.messages as Array<{ shownImages?: string[] }>)[0]?.shownImages ?? [];
+  assert.deepEqual(shown, [`${'n'.repeat(199)}…`]);
+});
+
 test('message.read holds an adapter that ignores the cap to the read\'s own, and says what it left out', async () => {
   const many = Array.from({ length: MESSAGE_READ_MAX_IMAGES + 2 }, (_, index) => imageOf(`shot-${index}.png`));
   const tool = createMessageReadTool(async () => ({

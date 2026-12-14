@@ -12906,6 +12906,8 @@ test('readConversation lists a channel\'s bookmarks on the first page of its top
           { id: 'Bk2', title: 'T'.repeat(250), link: 'https://example.test/long-title' },
           { id: 'Bk3', title: 'Huge', link: `https://example.test/${'a'.repeat(2100)}` },
           { id: 'Bk4', title: 'No link' },
+          // An emoji across the cut: kept out whole rather than halved.
+          { id: 'Bk5', title: `${'E'.repeat(198)}\u{1F600}${'e'.repeat(60)}`, link: 'https://example.test/emoji-title' },
         ],
       };
     },
@@ -12919,6 +12921,7 @@ test('readConversation lists a channel\'s bookmarks on the first page of its top
     { title: 'Spec', link: 'https://example.test/spec' },
     { title: `${'T'.repeat(199)}…`, link: 'https://example.test/long-title' },
     { title: 'Huge', link: '(this link is longer than 2,000 characters, so it is not shown)' },
+    { title: `${'E'.repeat(198)}…`, link: 'https://example.test/emoji-title' },
   ]);
   assert.equal(result.bookmarksUnavailable, undefined);
   await adapter.stop();

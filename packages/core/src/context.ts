@@ -248,8 +248,26 @@ const SUMMARY_TOOL_INPUT_CHARS = 500;
 /** How long a summary is kept: a summary longer than this is a model that ignored the request. */
 export const CONTEXT_SUMMARY_MAX_CHARS = 8_000;
 
-export const clippedTo = (text: string, limit: number): string =>
-  text.length <= limit ? text : `${text.slice(0, limit)}… [${text.length - limit} more characters]`;
+/**
+ * The first `length` UTF-16 units of `text`, or one fewer when the cut would
+ * keep the first half of a surrogate pair. Half an emoji is not a
+ * character: a request carrying one isn't well-formed Unicode, which a
+ * provider's JSON parser may refuse outright, and Slack's form encoding
+ * fuses it with whatever comes next into a different character. Every cut
+ * of text to a length that leaves the process should go through here.
+ */
+export const wholeCharactersUpTo = (text: string, length: number): string => {
+  if (text.length <= length) {
+    return text;
+  }
+  const last = text.charCodeAt(length - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? length - 1 : length);
+};
+
+export const clippedTo = (text: string, limit: number): string => {
+  const kept = wholeCharactersUpTo(text, limit);
+  return kept.length === text.length ? text : `${kept}… [${text.length - kept.length} more characters]`;
+};
 
 /** How much of each part of a message `transcriptEntry` keeps, in characters. */
 export interface TranscriptEntryLimits {

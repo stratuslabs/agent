@@ -201,6 +201,47 @@ test('a summary that fails falls back to the plain cut, and the turn still answe
   assert.ok(trimmed.every((event) => event.type === 'session.context-trimmed' && event.summarized === false));
 });
 
+test('an emoji across a cut never reaches the provider as half a character, in the summary request or after it', async () => {
+  const emoji = '\u{1F600}';
+  const wellFormed = (text: string): boolean => (text as string & { isWellFormed(): boolean }).isWellFormed();
+  // A provider that refuses a request holding half a character, as a strict
+  // JSON parser does: others report Anthropic's API answering one with
+  // 400 "no low surrogate in string".
+  const { provider: inner, recorded } = createProvider(6, () => ({
+    // Longer than a summary is kept, with an emoji across where it is cut.
+    parts: [{ type: 'text', text: `The code word is pelican. ${'n'.repeat(7_972)}${emoji}${'m'.repeat(1_000)}` }],
+  }));
+  const refused: string[] = [];
+  const provider: ModelProvider = {
+    name: inner.name,
+    async generate(request) {
+      const transcript = transcriptOf(request);
+      if (!transcript.every((message) => wellFormed(message.content))) {
+        refused.push(transcript.length === 1 ? 'summary request' : 'turn request');
+        throw new Error('The request body is not valid JSON: no low surrogate in string');
+      }
+      return inner.generate(request);
+    },
+  };
+  const store = new InMemorySessionStore();
+  const runner = new AgentRunner({ provider, store });
+  const seeded = await seed(store, 'sum-whole', 10);
+  // Turn 1's question is long enough to be cut in the summary request, with
+  // an emoji across the cut.
+  seeded.messages[0] = { ...seeded.messages[0]!, content: `the code word is pelican ${'w'.repeat(3_974)}${emoji} and more` };
+  await store.save(seeded);
+
+  const session = await runner.resume({ sessionId: 'sum-whole', userMessage: 'what was the code word?' });
+  assert.equal(session.status, 'completed');
+  assert.deepEqual(refused, [], 'no request held half a character');
+  assert.ok(recorded.summaries.length >= 1, 'asked for a summary');
+  const stored = (await store.get('sum-whole'))!;
+  const summary = contextSummaryOf(stored);
+  assert.ok(summary, 'the summary was made and kept');
+  assert.ok(wellFormed(summary.text), 'the kept summary holds no half character');
+  assert.match(recorded.turns.at(-1)![0]!.content, /pelican/);
+});
+
 test('a summary that failed once is caught up by the next one, and the gap is said meanwhile', async () => {
   // Summaries 0 and 1 are the first turn's two rises; the second one fails.
   const { provider, recorded } = createProvider(6, (_request, index) => {
