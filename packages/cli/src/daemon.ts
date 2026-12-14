@@ -303,27 +303,29 @@ export const withoutApiMessage = (packageMissing: boolean): string =>
       + 'or it runs with --no-api or api.enabled: false. Try again in a moment, or check `stratus logs`.';
 
 /**
- * The sentence for a command that needs the daemon and found no discovery
- * file. `none` is the caller's own wording for that case, since what to do
- * about no daemon differs by command.
+ * The error for a command that asks the running daemon and found no
+ * discovery file: every such command says this, in these words. The home
+ * lock tells a daemon running without a control API, and `stratus update`
+ * holding the home, from no daemon at all. When this process can't read the
+ * lock (a sandboxed shell), it says what the missing file could mean rather
+ * than that nothing is running. `note` is a sentence about that one
+ * command, added after the shared text.
  */
-export const unreachableDaemonMessage = (env: CliEnvironment, none: string): string => {
+export const noRunningDaemonMessage = (env: CliEnvironment, note?: string): string => {
   const daemon = unpublishedDaemon(env);
-  return daemon.state === 'without-api'
-    ? withoutApiMessage(daemon.packageMissing)
-    : daemon.state === 'updating' ? UPDATING_MESSAGE : none;
+  if (daemon.state === 'without-api') {
+    return withoutApiMessage(daemon.packageMissing);
+  }
+  if (daemon.state === 'updating') {
+    return UPDATING_MESSAGE;
+  }
+  const missing = daemon.state === 'none'
+    ? 'stratusd is not running for this home'
+    : `stratusd is not serving — ${gatewayInfoPath(env)} does not exist, so no daemon has said where it is `
+      + '(none is running, or one is still starting, restarting, or running without a control API)';
+  return `${missing}, and no --gateway was given. Start it with \`stratus serve\` or \`stratus service start\`.`
+    + (note ? ` ${note}` : '');
 };
-
-/**
- * The error for a command that asks the running daemon and found none.
- * `note` is a sentence about that one command, added after the shared text.
- */
-export const noRunningDaemonMessage = (env: CliEnvironment, note?: string): string =>
-  unreachableDaemonMessage(
-    env,
-    `no running daemon found — ${gatewayInfoPath(env)} does not exist, and no --gateway was given. `
-    + `Start one with \`stratus serve\` or \`stratus service start\`.${note ? ` ${note}` : ''}`,
-  );
 
 /** What a running daemon published about itself, if one is running. */
 interface GatewayInfo {

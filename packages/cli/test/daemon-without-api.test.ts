@@ -1,7 +1,7 @@
 import './home-guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -146,14 +146,65 @@ test('commands that ask the daemon say it runs without a control API instead of 
       const result = await run(argv, env);
       assert.equal(result.exitCode, 1, argv.join(' '));
       assert.match(result.output.stderr, /^Error: stratusd is running, but without a control API/, argv.join(' '));
-      assert.doesNotMatch(result.output.stderr, /no running daemon found|not serving/, argv.join(' '));
+      assert.doesNotMatch(result.output.stderr, /not running for this home|not serving/, argv.join(' '));
     }
   } finally {
     daemon.release();
   }
-  // Released: the old sentence, as before.
+  // Released: nothing is running, and it says so.
   const after = await run(['restart'], env);
-  assert.match(after.output.stderr, /^Error: no running daemon found/);
+  assert.match(after.output.stderr, /^Error: stratusd is not running for this home/);
+});
+
+// Every command that has to ask the daemon, each with what it needs to get
+// that far. With none published they all say the same thing, in the same
+// words, so what to do next doesn't depend on which one was typed.
+const ASKS_THE_DAEMON = [
+  ['health'],
+  ['events'],
+  ['tasks'],
+  ['tasks', 'cancel', 'task-1'],
+  ['sessions'],
+  ['session', 'rollover', 'sess-1'],
+  ['restart'],
+  ['skill', 'reload'],
+];
+
+test('every command that asks the daemon says the same thing when none has published its address', async (t) => {
+  const home = await newHome();
+  const env = envFor(home, true);
+  const gatewayJson = path.join(home, '.stratus', 'gateway.json');
+
+  // Nothing holds the home: no daemon, and the lock says so.
+  const none = 'Error: stratusd is not running for this home, and no --gateway was given. '
+    + 'Start it with `stratus serve` or `stratus service start`.';
+  for (const argv of ASKS_THE_DAEMON) {
+    const result = await run(argv, env);
+    assert.equal(result.exitCode, 1, argv.join(' '));
+    assert.ok(result.output.stderr.startsWith(none), `${argv.join(' ')}: ${result.output.stderr}`);
+  }
+
+  // A lock this process can't read, as in a sandboxed shell: a daemon may
+  // be running, so none of them may say there is none.
+  if (process.getuid?.() === 0) {
+    t.diagnostic('running as root, which reads any file: the unreadable-lock half is skipped');
+    return;
+  }
+  const lock = path.join(home, '.stratus', 'stratusd.lock');
+  await writeFile(lock, '');
+  await chmod(lock, 0o000);
+  try {
+    const unknown = `Error: stratusd is not serving — ${gatewayJson} does not exist, so no daemon has said where it is `
+      + '(none is running, or one is still starting, restarting, or running without a control API), and no --gateway was given. '
+      + 'Start it with `stratus serve` or `stratus service start`.';
+    for (const argv of ASKS_THE_DAEMON) {
+      const result = await run(argv, env);
+      assert.equal(result.exitCode, 1, argv.join(' '));
+      assert.ok(result.output.stderr.startsWith(unknown), `${argv.join(' ')}: ${result.output.stderr}`);
+    }
+  } finally {
+    await chmod(lock, 0o600);
+  }
 });
 
 test('while `stratus update` holds the home to migrate it, readers say so instead of naming a daemon', async () => {

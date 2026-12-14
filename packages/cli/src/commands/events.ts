@@ -1,6 +1,5 @@
 import { escapeControlCharacters } from '@stratusagent/core';
-import { gatewayInfoPath } from '@stratusagent/state';
-import { callRunningGateway, gatewayErrorMessage, runningGatewayBase, unreachableDaemonMessage } from '../daemon.ts';
+import { callRunningGateway, gatewayErrorMessage, noRunningDaemonMessage, runningGatewayBase } from '../daemon.ts';
 import { docsUrl } from '../docs-url.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { asSentence, writeError, writeLine } from '../io.ts';
@@ -70,11 +69,7 @@ export const runEvents = async (
 
   const base = await runningGatewayBase(env, command);
   if (!base) {
-    return fail(unreachableDaemonMessage(
-      env,
-      `stratusd is not serving — ${gatewayInfoPath(env)} does not exist, and no --gateway was given. `
-      + 'Start it with `stratus serve` or `stratus service start`. The events port runs only inside a serving daemon.',
-    ));
+    return fail(noRunningDaemonMessage(env, 'The events port runs only inside a serving daemon.'));
   }
 
   let payload: EventsPayload;
