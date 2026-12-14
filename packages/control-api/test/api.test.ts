@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -176,6 +176,43 @@ test('editing a soul round-trips through the parser and refuses an id change', a
       body: JSON.stringify({ instructions: 'You are Stratus, edited.' }),
     });
     assert.equal(stratus.status, 200);
+  } finally {
+    await harness.stop();
+  }
+});
+
+test('a soul edit replaces the file whole, so a reader of the old soul never sees part of the new one', async () => {
+  // Written in place, an edit truncates the soul and then fills it: a
+  // dispatch reading in between, or a write that fails partway (a full
+  // disk), gets a soul cut short. Renamed into place instead, whoever has
+  // the old file open reads the old file to the end.
+  const home = await newHome();
+  const soulFile = path.join(home, '.stratus', 'agents', 'ava.md');
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\n---\n\nYou are Ava.\n');
+  await chmod(soulFile, 0o600);
+  const harness = await startApi({ home });
+  const edit = (body: object): Promise<Response> => harness.call('/api/v1/agents/ava', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  try {
+    for (const body of [
+      { instructions: 'You are Ava, and you are terse.' },
+      { soul: '---\nname: Ava\nid: ava\n---\n\nYou are Ava, edited as text.\n' },
+    ]) {
+      const before = await readFile(soulFile, 'utf8');
+      const reader = await open(soulFile, 'r');
+      try {
+        assert.equal((await edit(body)).status, 200);
+        assert.equal(await reader.readFile('utf8'), before, 'the soul a reader already had open is untouched');
+      } finally {
+        await reader.close();
+      }
+      assert.notEqual(await readFile(soulFile, 'utf8'), before, 'and the edited soul is in its place');
+      assert.equal((await stat(soulFile)).mode & 0o777, 0o600, 'with the mode it had');
+    }
+    assert.deepEqual((await readdir(path.dirname(soulFile))).filter((name) => name.endsWith('.tmp')), []);
   } finally {
     await harness.stop();
   }

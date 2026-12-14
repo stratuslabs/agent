@@ -312,6 +312,7 @@ export {
   resolveConfiguredSoul,
   loadSoulFile,
   grantSoulCredential,
+  replaceSoulFile,
   withSoulFileLock,
   type RosterEntry,
   DuplicateAgentIdError,
