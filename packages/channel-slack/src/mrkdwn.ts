@@ -67,10 +67,15 @@ const BRACKETS = new Set(['[', ']', '(', ')']);
 
 /**
  * A destination Slack will make a link of: a scheme it follows, and no
- * whitespace or parenthesis to end it early. A bare `[1](2)` in prose is
- * not a link anybody meant to follow.
+ * whitespace to end it early. A bare `[1](2)` in prose is not a link
+ * anybody meant to follow. Parentheses are allowed, as Markdown allows
+ * them, when they balance: `findLinks` only ever hands over the text up to
+ * the `)` matching the link's own `(`.
  */
-const LINK_DESTINATION = /^(?:https?:\/\/|mailto:)[^\s()]+$/;
+const LINK_DESTINATION = /^(?:https?:\/\/|mailto:)\S+$/;
+
+/** How a destination begins: the scheme half of `LINK_DESTINATION`. */
+const LINK_SCHEME = /^(?:https?:\/\/|mailto:)/;
 
 /**
  * A heading's opening syntax: up to three spaces, its hashes, then air.
@@ -553,26 +558,35 @@ interface Link {
  */
 const findLinks = (tokens: readonly Token[]): Map<number, Link> => {
   const links = new Map<number, Link>();
-  // Where the `)` that could close a destination starting here is, and how
-  // many snippets with a newline in them have been passed. Both were walked
-  // per candidate, and a reply can hold a great many candidates that come to
-  // nothing: `[x](` sixteen thousand times sent every one of them looking
-  // through the whole of the rest for a `)` that is not there.
+  // Where the `)` matching each `(` is, and how many snippets with a newline
+  // in them have been passed. Both were walked per candidate, and a reply
+  // can hold a great many candidates that come to nothing: `[x](` sixteen
+  // thousand times sent every one of them looking through the whole of the
+  // rest for a `)` that is not there.
   //
-  // The scan stops at whitespace and at a `(` as well as at a break, because
-  // a destination holds none of the three — reaching a `)` past one of them
-  // only builds a string for the pattern below to reject, and building it is
-  // the expensive half: `[x](a` eight thousand times, with a single `)` at
-  // the end, had every candidate reach that `)` and join the whole remainder
-  // into a destination before throwing it away.
-  const closeFrom = new Array<number>(tokens.length + 1).fill(-1);
+  // A destination holds no whitespace and no break, and the parentheses in
+  // it balance, as Markdown has them: `…/wiki/Mercury_(planet)` is one
+  // address, and the `)` that ends the link is the one matching its `(`.
+  // So one pass pairs parentheses on a stack that whitespace and breaks
+  // empty, and a candidate's destination ends at the partner of the `(`
+  // after its `]`, or nowhere.
+  const partner = new Array<number>(tokens.length).fill(-1);
+  const opened: number[] = [];
+  tokens.forEach((token, at) => {
+    if (token.kind === 'punct' && token.text === '(') {
+      opened.push(at);
+    } else if (token.kind === 'punct' && token.text === ')') {
+      const open = opened.pop();
+      if (open !== undefined) {
+        partner[open] = at;
+      }
+    } else if (token.kind === 'break' || /\s/.test(sourceOf(token))) {
+      opened.length = 0;
+    }
+  });
   const wrapped = new Array<number>(tokens.length + 1).fill(0);
   for (let at = tokens.length - 1; at >= 0; at -= 1) {
     const token = tokens[at];
-    const opens = token?.kind === 'punct' && token.text === '(';
-    const stops = token === undefined || token.kind === 'break' || opens || /\s/.test(sourceOf(token));
-    const closes = token?.kind === 'punct' && token.text === ')';
-    closeFrom[at] = closes ? at : (stops ? -1 : (closeFrom[at + 1] ?? -1));
     wrapped[at] = (wrapped[at + 1] ?? 0) + (token?.kind === 'code' && token.text.includes('\n') ? 1 : 0);
   }
 
@@ -612,11 +626,19 @@ const findLinks = (tokens: readonly Token[]): Map<number, Link> => {
     if (candidate + 1 === at) {
       continue;
     }
-    const close = closeFrom[at + 2] ?? -1;
+    const close = partner[at + 1] ?? -1;
     if (close === -1) {
       continue;
     }
     if ((wrapped[candidate + 1] ?? 0) - (wrapped[close] ?? 0) > 0) {
+      continue;
+    }
+    // The scheme first, from the one token it has to sit in, before the
+    // destination is built: building it is the expensive half, and `[x](a`
+    // sixteen thousand times with as many `)` after them gives every
+    // candidate a partner far along the line.
+    const first = tokens[at + 2];
+    if (first === undefined || !LINK_SCHEME.test(sourceOf(first))) {
       continue;
     }
     const destination = tokens.slice(at + 2, close).map(sourceOf).join('');
