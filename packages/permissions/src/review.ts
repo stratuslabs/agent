@@ -8,6 +8,7 @@
  * one. The reviewer and the shell sandbox are what actually protect, and
  * the approvals guide says so.
  */
+import { BIDI_CONTROL_CHARACTERS } from '@stratusagent/core';
 import type { ApprovalVerdict, JsonValue, Session, Tool, ToolCall, ToolRisk } from '@stratusagent/core';
 
 import {
@@ -624,23 +625,34 @@ export interface ReviewOptions {
 
 const REVIEW_REASON_LIMIT = 300;
 
+/** Control characters and Unicode's `Bidi_Control` set, the one core escapes. */
+const REASON_CONTROLS = new RegExp(`[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029${BIDI_CONTROL_CHARACTERS}]`, 'g');
+
 /**
  * The reviewer's reason as one bounded line: the first line, with every
  * control and bidi character made a space (the reason is shown at a
- * terminal prompt and may echo the call's own text), cut to its limit.
+ * terminal prompt and may echo the call's own text), cut to its limit on
+ * a whole character.
  * Undefined when nothing is left. Anything to be taken out of the reason,
  * such as a stored value, comes out before this, so the cut can't leave
  * part of it behind.
  */
 export const reviewReasonLine = (reason: string): string | undefined => {
   const line = (reason.trim().split(/\r?\n/)[0] as string)
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .replace(REASON_CONTROLS, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (line.length === 0) {
     return undefined;
   }
-  return line.length > REVIEW_REASON_LIMIT ? `${line.slice(0, REVIEW_REASON_LIMIT)}…` : line;
+  if (line.length <= REVIEW_REASON_LIMIT) {
+    return line;
+  }
+  // Never between the halves of a surrogate pair: half an emoji is a
+  // malformed string in the tool result the agent's provider is sent.
+  const last = line.charCodeAt(REVIEW_REASON_LIMIT - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? REVIEW_REASON_LIMIT - 1 : REVIEW_REASON_LIMIT;
+  return `${line.slice(0, end)}…`;
 };
 
 /**
