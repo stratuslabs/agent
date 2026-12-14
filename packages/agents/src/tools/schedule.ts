@@ -74,6 +74,34 @@ const recurringCadence = (input: JsonObject): ScheduleCadence => {
   return { kind: 'cron', expression: cron };
 };
 
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+/**
+ * Why a timestamp's leading year-month-day can't be scheduled, when its
+ * month has no such day. `Date` refuses month 13 and day 0 but rolls
+ * `2031-02-30` over to March 2, so a one-shot set for a day that doesn't
+ * exist would fire on one nobody named, after a person approved the date
+ * as typed.
+ */
+const missingDayOf = (text: string): string | undefined => {
+  const match = /^(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?!\d)/.exec(text);
+  if (!match) {
+    return undefined;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[3]);
+  const day = Number(match[4]);
+  if (month < 1 || month > 12) {
+    return undefined;
+  }
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  return day > days ? `There is no ${match[0]}: ${MONTH_NAMES[month - 1]} ${year} has ${days} days.` : undefined;
+};
+
 /**
  * The six `schedule.*` tools over one handle.
  *
@@ -171,6 +199,10 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
         const parsed = new Date(at);
         if (!at || Number.isNaN(parsed.getTime())) {
           throw new Error(`Not a timestamp: "${at}". Use ISO-8601, e.g. 2026-09-01T07:00:00.`);
+        }
+        const missingDay = missingDayOf(at);
+        if (missingDay) {
+          throw new Error(missingDay);
         }
         if (parsed.getTime() <= Date.now()) {
           throw new Error(`${at} is in the past — a one-shot schedule must name a future time.`);
