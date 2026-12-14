@@ -803,6 +803,27 @@ test('config file errors are typed and preserve the underlying fs code', async (
   );
 });
 
+test('a config saved with a UTF-8 byte order mark loads as it would without one', async () => {
+  const { loadConfigFile, parseConfigText } = await import('../src/index.ts');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-cfg-bom-'));
+  // Some editors save one (Notepad's older UTF-8, PowerShell 5's
+  // -Encoding UTF8), reading as utf8 keeps it, and JSON.parse refuses it,
+  // so every setting in the file was lost over a character nobody can see.
+  const document = '{\n  "provider": "anthropic",\n  "model": "claude-opus-5",\n  "principals": { "slackUsers": ["U01AAAAAA"] }\n}\n';
+  const plain = path.join(dir, 'plain.json');
+  const marked = path.join(dir, 'marked.json');
+  await writeFile(plain, document);
+  await writeFile(marked, `\uFEFF${document}`);
+  assert.deepEqual(await loadConfigFile(marked), await loadConfigFile(plain));
+
+  // The one reader every other copy of the file's text goes through.
+  assert.deepEqual(parseConfigText(`\uFEFF${document}`), JSON.parse(document));
+  assert.deepEqual(parseConfigText(document), JSON.parse(document));
+  // Only one mark, and only at the very start: anything else is still not JSON.
+  assert.throws(() => parseConfigText(`\uFEFF\uFEFF${document}`), SyntaxError);
+  assert.throws(() => parseConfigText(` \uFEFF${document}`), SyntaxError);
+});
+
 test('a config file error names the file once, and a missing one in plain words', async () => {
   const { loadConfigFile, ConfigFileError } = await import('../src/index.ts');
   const dir = await mkdtemp(path.join(os.tmpdir(), 'stratus-cfg-once-'));

@@ -279,6 +279,7 @@ export {
   type IgnoredConfigKey,
   ignoredConfigKeys,
   loadConfigFile,
+  parseConfigText,
   bindsLoopback,
   type HostLookup,
   isLoopbackAddress,

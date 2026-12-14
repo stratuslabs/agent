@@ -121,6 +121,19 @@ test('a home with stratus memory gets a stratus soul, made the default, other co
   assert.match(await readFile(agentMemoryFilePath(env, 'stratus'), 'utf8'), /Fridays/);
 });
 
+test('a config saved with a UTF-8 byte order mark is made the default like any other, and saved without the mark', async () => {
+  const env = await freshHome();
+  await seedMemory(env, 'stratus');
+  await mkdir(path.dirname(globalConfigPath(env)), { recursive: true });
+  await writeFile(globalConfigPath(env), `\uFEFF${JSON.stringify({ provider: 'anthropic' })}\n`);
+
+  const detail = await migrate(env);
+
+  assert.doesNotMatch(detail, /can't be used/);
+  assert.equal((await readFile(globalConfigPath(env), 'utf8'))[0], '{');
+  assert.deepEqual(await readConfig(env), { provider: 'anthropic', soul: ownSoul(env) });
+});
+
 test('a home with no config file gets one naming only the soul', async () => {
   const env = await freshHome();
   await seedMemory(env, 'stratus');

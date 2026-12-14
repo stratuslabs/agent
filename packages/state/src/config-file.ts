@@ -125,8 +125,19 @@ export const loadConfigFile = async (configPath: string): Promise<StratusConfigF
 
 const loadConfigFileInner = async (configPath: string): Promise<StratusConfigFile> => {
   const raw = await readFile(configPath, 'utf8');
-  return validateConfigFile(JSON.parse(raw) as unknown, configPath);
+  return validateConfigFile(parseConfigText(raw), configPath);
 };
+
+/**
+ * A config file's text as JSON, for everything that reads the file itself.
+ * One leading byte order mark is dropped first: some editors save one
+ * (Notepad's older UTF-8, PowerShell 5's `-Encoding UTF8`), reading as
+ * utf8 keeps it, and `JSON.parse` refuses it as an unexpected token nobody
+ * can see, so every setting in the file was lost over it. A config Stratus
+ * writes back is saved without one.
+ */
+export const parseConfigText = (text: string): unknown =>
+  JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text) as unknown;
 
 /**
  * Validate and normalize a config document, without reading a file.

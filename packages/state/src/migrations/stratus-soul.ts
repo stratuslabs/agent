@@ -2,7 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { formatSoul } from '@stratusagent/agents';
 import { writeNewSoulFile } from '../agents-home.ts';
-import { ConfigFileError, saveConfigFile } from '../config-file.ts';
+import { ConfigFileError, parseConfigText, saveConfigFile } from '../config-file.ts';
 import { selectedConfigFile } from '../config-location.ts';
 import type { StratusConfigFile } from '../config.ts';
 import { type StateEnvironment, readWorkingDirectory } from '../environment.ts';
@@ -76,7 +76,7 @@ const readConfigObject = async (filePath: string): Promise<Record<string, unknow
     }
     throw error;
   }
-  const parsed = JSON.parse(raw) as unknown;
+  const parsed = parseConfigText(raw);
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error('it is not a JSON object');
   }

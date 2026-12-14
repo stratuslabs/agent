@@ -123,6 +123,15 @@ test('people add keeps every other key in the config exactly as it was', async (
   });
 });
 
+test('people add reads a config saved with a UTF-8 byte order mark, and saves it without one', async () => {
+  const { configPath, env } = await homeWith(`\uFEFF${JSON.stringify({ provider: 'anthropic' }, null, 2)}\n`);
+  const result = await run(['people', 'add', 'U01AAAAAA'], env);
+  assert.equal(result.code, 0, result.stderr);
+  const text = await readFile(configPath, 'utf8');
+  assert.equal(text[0], '{');
+  assert.deepEqual(JSON.parse(text), { provider: 'anthropic', principals: { slackUsers: ['U01AAAAAA'] } });
+});
+
 test('people add --agent starts the agent\'s own list as a copy of the shared one, so nobody loses access', async () => {
   const { configPath, env } = await homeWith({ principals: { slackUsers: ['U01AAAAAA'] } });
   const result = await run(['people', 'add', 'U02BBBBBB', '--agent', 'ava'], env);
