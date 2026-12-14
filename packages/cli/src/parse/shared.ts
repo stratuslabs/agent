@@ -25,6 +25,36 @@ export const readOptionValue = (tokens: string[], index: number, flag: string): 
   return value;
 };
 
+/**
+ * An option's number, written as plain digits: a whole number within the
+ * range given, or for an option in `seconds` (0 or more) a fraction too,
+ * `2.5` or `.5`. `Number()` alone reads a lone space as 0, `0x10` as 16 and
+ * `1e2` as 100, and each option used to decide for itself which of those it
+ * let through and whether `2.7` was 2 or a mistake. Digits enough to
+ * overflow a double are Infinity, and refused like any other non-number.
+ */
+export const readNumberOption = (
+  tokens: string[],
+  index: number,
+  flag: string,
+  rule: 'seconds' | { min: number; max?: number },
+): number => {
+  const value = readOptionValue(tokens, index, flag);
+  const amount = Number(value);
+  if (rule === 'seconds') {
+    if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) || !Number.isFinite(amount)) {
+      throw new Error(`Invalid value for ${flag}: ${value}. Use a number of seconds, 0 or more.`);
+    }
+    return amount;
+  }
+  const { min, max } = rule;
+  if (!/^\d+$/.test(value) || !Number.isFinite(amount) || amount < min || (max !== undefined && amount > max)) {
+    const wanted = max !== undefined ? `from ${min} to ${max}` : `of ${min} or more`;
+    throw new Error(`Invalid value for ${flag}: ${value}. Use a whole number ${wanted}.`);
+  }
+  return amount;
+};
+
 export const readFormatValue = <T extends string>(tokens: string[], index: number, allowed: readonly T[]): T => {
   const value = readOptionValue(tokens, index, '--format');
   const format = allowed.find((candidate) => candidate === value);

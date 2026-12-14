@@ -1,7 +1,7 @@
 /*
  * `stratus serve` and `stratus dashboard`: the long-running processes.
  */
-import { type ParsedHelpCommand, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readNumberOption, readOptionValue } from './shared.ts';
 
 export interface ParsedDashboardCommand {
   command: 'dashboard';
@@ -67,11 +67,7 @@ export const parseDashboardCommand = (rest: string[]): ParsedDashboardCommand | 
       return { command: 'help' };
     }
     if (token === '--port') {
-      const value = Number(readOptionValue(rest, index, '--port'));
-      if (!Number.isInteger(value) || value < 0 || value > 65535) {
-        throw new Error(`Invalid value for --port: ${rest[index + 1] ?? '(missing)'}`);
-      }
-      port = value;
+      port = readNumberOption(rest, index, '--port', { min: 0, max: 65_535 });
       index += 1;
       continue;
     }
@@ -111,11 +107,7 @@ export const parseServeCommand = (rest: string[]): ParsedServeCommand | ParsedHe
       continue;
     }
     if (token === '--idle-timeout') {
-      const seconds = Number(readOptionValue(rest, index, '--idle-timeout'));
-      if (!Number.isFinite(seconds) || seconds < 0) {
-        throw new Error(`Invalid value for --idle-timeout: ${rest[index + 1] ?? '(missing)'}`);
-      }
-      parsed.idleTimeoutMs = Math.round(seconds * 1000);
+      parsed.idleTimeoutMs = Math.round(readNumberOption(rest, index, '--idle-timeout', 'seconds') * 1000);
       index += 1;
       continue;
     }
@@ -162,11 +154,7 @@ export const parseServeCommand = (rest: string[]): ParsedServeCommand | ParsedHe
       continue;
     }
     if (token === '--api-port') {
-      const port = Number(readOptionValue(rest, index, '--api-port'));
-      if (!Number.isInteger(port) || port < 0 || port > 65_535) {
-        throw new Error(`Invalid value for --api-port: ${rest[index + 1] ?? '(missing)'}`);
-      }
-      parsed.apiPort = port;
+      parsed.apiPort = readNumberOption(rest, index, '--api-port', { min: 0, max: 65_535 });
       index += 1;
       continue;
     }

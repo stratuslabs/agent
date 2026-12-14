@@ -4,7 +4,7 @@
  */
 import type { SessionStatus } from '@stratusagent/core';
 
-import { type ParsedHelpCommand, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
 
 export interface ParsedSessionCommand {
   command: 'session';
@@ -73,11 +73,7 @@ export const parseSessionsCommand = (command: 'sessions' | 'session', rest: stri
       continue;
     }
     if (token === '--limit') {
-      const value = readOptionValue(sessionsRest, index, '--limit');
-      if (!/^\d+$/.test(value) || Number(value) < 1) {
-        throw new Error(`--limit takes a whole number of 1 or more, not ${value}`);
-      }
-      parsed.limit = Number(value);
+      parsed.limit = readNumberOption(sessionsRest, index, '--limit', { min: 1 });
       index += 1;
       continue;
     }

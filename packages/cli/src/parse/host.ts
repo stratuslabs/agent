@@ -2,7 +2,7 @@
  * `stratus doctor`, `stratus update`, `stratus service` and `stratus logs`:
  * this machine's install, its service and its logs.
  */
-import { type ParsedHelpCommand, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
 
 export interface ParsedDoctorCommand {
   command: 'doctor';
@@ -90,11 +90,7 @@ export const parseUpdateCommand = (rest: string[]): ParsedUpdateCommand | Parsed
       continue;
     }
     if (token === '--drain-timeout') {
-      const seconds = Number(readOptionValue(rest, index, '--drain-timeout'));
-      if (!Number.isFinite(seconds) || seconds < 0) {
-        throw new Error(`Invalid value for --drain-timeout: ${rest[index + 1] ?? '(missing)'}`);
-      }
-      drainTimeoutMs = Math.round(seconds * 1000);
+      drainTimeoutMs = Math.round(readNumberOption(rest, index, '--drain-timeout', 'seconds') * 1000);
       index += 1;
       continue;
     }
@@ -160,11 +156,7 @@ export const parseLogsCommand = (rest: string[]): ParsedLogsCommand | ParsedHelp
       continue;
     }
     if (token === '--lines' || token === '-n') {
-      const value = Number(readOptionValue(rest, index, token));
-      if (!Number.isFinite(value) || value < 0) {
-        throw new Error(`Invalid value for ${token}: ${rest[index + 1] ?? '(missing)'}`);
-      }
-      limit = Math.floor(value);
+      limit = readNumberOption(rest, index, token, { min: 0 });
       index += 1;
       continue;
     }

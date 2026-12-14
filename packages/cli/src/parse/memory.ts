@@ -4,7 +4,7 @@
  */
 import { isTrustLevel, TRUST_LEVELS, type TrustLevel } from '@stratusagent/core';
 
-import { type ParsedHelpCommand, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
 
 export interface ParsedMemoryCommand {
   command: 'memory';
@@ -109,11 +109,7 @@ export const parseMemoryCommand = (rest: string[]): ParsedMemoryCommand | Parsed
       continue;
     }
     if (token === '--limit' && (memoryAction === 'search' || memoryAction === 'passes')) {
-      const value = Number(readOptionValue(memoryRest, index, '--limit'));
-      if (!Number.isFinite(value) || value < 1) {
-        throw new Error('--limit needs a positive number of results.');
-      }
-      limit = Math.floor(value);
+      limit = readNumberOption(memoryRest, index, '--limit', { min: 1 });
       index += 1;
       continue;
     }

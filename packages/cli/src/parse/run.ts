@@ -10,6 +10,7 @@ import {
   type CliProviderName,
   type ParsedHelpCommand,
   readFormatValue,
+  readNumberOption,
   readOptionValue,
   readPromptFromEnvironment,
 } from './shared.ts';
@@ -89,11 +90,7 @@ export const parseChatCommand = (rest: string[]): ParsedChatCommand | ParsedHelp
       continue;
     }
     if (token === '--max-turns') {
-      const value = Number(readOptionValue(rest, index, '--max-turns'));
-      if (!Number.isInteger(value) || value < 1) {
-        throw new Error(`Invalid value for --max-turns: ${rest[index + 1] ?? '(missing)'}`);
-      }
-      parsed.maxTurns = value;
+      parsed.maxTurns = readNumberOption(rest, index, '--max-turns', { min: 1 });
       index += 1;
       continue;
     }
@@ -194,11 +191,7 @@ export const parseRunCommand = (rest: string[], env: CliEnvironment): ParsedRunC
     }
 
     if (token === '--max-turns') {
-      const value = Number(readOptionValue(rest, index, '--max-turns'));
-      if (!Number.isInteger(value) || value < 1) {
-        throw new Error(`Invalid value for --max-turns: ${rest[index + 1] ?? '(missing)'}`);
-      }
-      maxTurns = value;
+      maxTurns = readNumberOption(rest, index, '--max-turns', { min: 1 });
       index += 1;
       continue;
     }
