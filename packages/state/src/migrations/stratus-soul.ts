@@ -3,8 +3,9 @@ import path from 'node:path';
 import { formatSoul } from '@stratusagent/agents';
 import { writeNewSoulFile } from '../agents-home.ts';
 import { ConfigFileError, saveConfigFile } from '../config-file.ts';
+import { selectedConfigFile } from '../config-location.ts';
 import type { StratusConfigFile } from '../config.ts';
-import { type StateEnvironment, readProcessEnv, readWorkingDirectory } from '../environment.ts';
+import { type StateEnvironment, readWorkingDirectory } from '../environment.ts';
 import { LEGACY_DEFAULT_AGENT_IDS } from '../home-memory.ts';
 import { loadSqlite } from '../memory-index.ts';
 import {
@@ -104,8 +105,7 @@ interface TrustedConfig {
  */
 const readTrustedConfigs = async (env: StateEnvironment): Promise<TrustedConfig[]> => {
   const globalPath = globalConfigPath(env);
-  const explicit = readProcessEnv(env).STRATUS_CONFIG;
-  const pinnedPath = explicit ? path.resolve(readWorkingDirectory(env), explicit) : undefined;
+  const pinnedPath = selectedConfigFile({}, env)?.path;
   const configs: TrustedConfig[] = [];
   for (const filePath of pinnedPath === undefined || pinnedPath === globalPath ? [globalPath] : [globalPath, pinnedPath]) {
     try {

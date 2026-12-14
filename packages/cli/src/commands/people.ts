@@ -9,9 +9,7 @@ import path from 'node:path';
 import {
   ConfigFileError,
   globalConfigPath,
-  readNonEmptyString,
-  readProcessEnv,
-  readWorkingDirectory,
+  selectedConfigFile,
   resolveAgentApprovals,
   resolveAgentPrincipals,
   saveConfigFile,
@@ -168,8 +166,7 @@ const editPeople = (
  * one would report a change nothing applies.
  */
 const trustedConfigPath = (env: CliEnvironment, configPath: string | undefined): string => {
-  const explicit = configPath ?? readNonEmptyString(readProcessEnv(env).STRATUS_CONFIG)?.trim();
-  return explicit ? path.resolve(readWorkingDirectory(env), explicit) : globalConfigPath(env);
+  return selectedConfigFile(configPath !== undefined ? { configPath } : {}, env)?.path ?? globalConfigPath(env);
 };
 
 /** Roster agents, then any agent the two blocks already name. `configPath` is `--config`, as the daemon was given it. */

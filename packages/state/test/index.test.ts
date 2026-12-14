@@ -932,6 +932,32 @@ test('an auto-found project config that cannot be used is skipped for the truste
   await assert.rejects(() => discoverConfigLocation({}, env), (error: unknown) => error instanceof ConfigFileError && error.configPath === globalPath);
 });
 
+test('STRATUS_CONFIG is read trimmed, and a blank one is unset, as every other reader of it does', async () => {
+  const { discoverConfigLocation } = await import('../src/index.ts');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-pad-home-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-pad-cwd-'));
+  const chosen = path.join(cwd, 'team.json');
+  await writeFile(chosen, JSON.stringify({ provider: 'demo' }));
+  const globalPath = globalConfigPath({ homeDir: home });
+  await mkdir(path.dirname(globalPath), { recursive: true });
+  await writeFile(globalPath, JSON.stringify({ provider: 'demo' }));
+  const discover = (value: string, selection: { configPath?: string } = {}) =>
+    discoverConfigLocation(selection, { homeDir: home, cwd, processEnv: { STRATUS_CONFIG: value } });
+
+  // Setup, people, service install and doctor all trim the variable, so a
+  // stray space (a pasted value, an env file) must name the same file
+  // here, or setup writes one file and every run reads one that isn't there.
+  for (const value of [`${chosen} `, ` ${chosen}`, `\t${chosen}\n`, ' ./team.json ']) {
+    assert.deepEqual(await discover(value), { location: { path: chosen, trusted: true } }, JSON.stringify(value));
+  }
+  // Blank is unset: discovery goes on to the files it would find anyway.
+  for (const value of ['', '   ', '\n']) {
+    assert.deepEqual(await discover(value), { location: { path: globalPath, trusted: true } }, JSON.stringify(value));
+  }
+  // --config still wins, as given.
+  assert.deepEqual(await discover(' ./elsewhere.json ', { configPath: './team.json' }), { location: { path: chosen, trusted: true } });
+});
+
 test('a skipped project config says why without naming the file again', async () => {
   const { discoverConfigLocation } = await import('../src/index.ts');
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-skip-why-home-'));

@@ -425,6 +425,18 @@ test('the config STRATUS_CONFIG chooses gets the default too, beside the global 
   assert.ok(detail.includes(pinnedPath), detail);
 });
 
+test('a STRATUS_CONFIG with stray spaces names the same config, which gets the default too', async () => {
+  const { env, pinnedPath } = await pinnedHome({ provider: 'anthropic' });
+  const padded = { ...env, processEnv: { STRATUS_CONFIG: ` ${pinnedPath}\n` } };
+  await seedMemory(padded, 'stratus');
+
+  await migrate(padded);
+
+  // Runs read the variable trimmed, so the file they read must get it.
+  assert.deepEqual(await readJson(pinnedPath), { provider: 'anthropic', soul: ownSoul(padded) });
+  assert.deepEqual(await readConfig(padded), { soul: ownSoul(padded) });
+});
+
 test('settings for stratus in the config STRATUS_CONFIG chooses count as using it', async () => {
   const { env, pinnedPath } = await pinnedHome({ approvals: { agents: { stratus: { kept: true } } } });
   await migrate(env);

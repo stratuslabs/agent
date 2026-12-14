@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ConfigFileError, loadConfigFile } from './config-file.ts';
 import type { StratusConfigFile, RuntimeSelection } from './config.ts';
-import { type StateEnvironment, readProcessEnv, readWorkingDirectory } from './environment.ts';
+import { type StateEnvironment, readNonEmptyString, readProcessEnv, readWorkingDirectory } from './environment.ts';
 import { DEFAULT_CONFIG_FILENAME, globalConfigPath } from './paths.ts';
 
 export interface ResolvedConfigLocation {
@@ -16,6 +16,33 @@ export interface ResolvedConfigLocation {
    */
   trusted: boolean;
 }
+
+/** The config file a person named for this run, and how they named it. */
+export interface SelectedConfigFile {
+  path: string;
+  source: '--config' | 'STRATUS_CONFIG';
+}
+
+/**
+ * The config file chosen for this run, if one was: `--config` as given,
+ * else `STRATUS_CONFIG`, resolved against the working directory. The
+ * variable is read like every other `STRATUS_*` setting, trimmed and blank
+ * meaning unset. Discovery, setup, doctor, `service install` and the
+ * commands that edit the trusted config all ask this, so they can't pick
+ * different files: a stray space once sent setup to one file and every run
+ * to one that wasn't there.
+ */
+export const selectedConfigFile = (
+  selection: Pick<RuntimeSelection, 'configPath'>,
+  env: StateEnvironment,
+): SelectedConfigFile | undefined => {
+  const cwd = readWorkingDirectory(env);
+  if (selection.configPath) {
+    return { path: path.resolve(cwd, selection.configPath), source: '--config' };
+  }
+  const named = readNonEmptyString(readProcessEnv(env).STRATUS_CONFIG);
+  return named === undefined ? undefined : { path: path.resolve(cwd, named), source: 'STRATUS_CONFIG' };
+};
 
 /**
  * An auto-discovered project config that discovery passed over because it
@@ -51,13 +78,11 @@ export const discoverConfigLocation = async (
   selection: Pick<RuntimeSelection, 'configPath'>,
   env: StateEnvironment,
 ): Promise<ConfigDiscovery> => {
-  const processEnv = readProcessEnv(env);
-  const cwd = readWorkingDirectory(env);
-  const explicit = selection.configPath ?? processEnv.STRATUS_CONFIG;
-
-  if (explicit) {
-    return { location: { path: path.resolve(cwd, explicit), trusted: true } };
+  const selected = selectedConfigFile(selection, env);
+  if (selected) {
+    return { location: { path: selected.path, trusted: true } };
   }
+  const cwd = readWorkingDirectory(env);
 
   // Project-local configs win; the global ~/.stratus/config.json written by
   // `stratus setup` is the fallback that makes the CLI work from anywhere.

@@ -8827,6 +8827,38 @@ test('serve applies the gateway soul-pin demotion before checking an agent', asy
   assert.match(output.stderr, /ANTHROPIC_API_KEY in your environment outranks the Claude subscription sign-in/);
 });
 
+test('a STRATUS_CONFIG with stray spaces is the same file for doctor and a run, and a blank one is unset', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-'));
+  const chosen = path.join(cwd, 'team.json');
+  const soul = await addDefaultAgent(home);
+  await writeFile(chosen, JSON.stringify({ provider: 'demo', soul }), { mode: 0o600 });
+  const escaped = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  for (const value of [' ./team.json ', `${chosen}\n`]) {
+    const env = { cwd, homeDir: home, processEnv: { STRATUS_CONFIG: value } };
+    const doctor = createStreams();
+    await runCli({ argv: ['doctor'], streams: doctor.streams, env });
+    assert.match(doctor.output.stdout, new RegExp(`config {4}${escaped(chosen)}\n`), JSON.stringify(value));
+    assert.doesNotMatch(doctor.output.stdout, /does not exist/, JSON.stringify(value));
+
+    const run = createStreams();
+    assert.equal(await runCli({ argv: ['run', 'hello'], streams: run.streams, env }), 0, `${JSON.stringify(value)}: ${run.output.stderr}`);
+    assert.match(run.output.stdout, /Prompt received: hello/);
+  }
+
+  // Blank is unset, as setup reads it: runs and doctor fall back to the
+  // global config, the file setup would write.
+  const globalPath = path.join(home, '.stratus', 'config.json');
+  await writeFile(globalPath, JSON.stringify({ provider: 'demo', soul }), { mode: 0o600 });
+  const env = { cwd, homeDir: home, processEnv: { STRATUS_CONFIG: '   ' } };
+  const doctor = createStreams();
+  await runCli({ argv: ['doctor'], streams: doctor.streams, env });
+  assert.match(doctor.output.stdout, new RegExp(`config {4}${escaped(globalPath)}\n`));
+  const run = createStreams();
+  assert.equal(await runCli({ argv: ['run', 'hello'], streams: run.streams, env }), 0, run.output.stderr);
+});
+
 test('doctor names the config variable that pointed at a missing file', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });

@@ -6,6 +6,7 @@ import {
   planAgentsHome,
   defaultApiKeyEnvName,
   globalConfigPath,
+  selectedConfigFile,
   loadChannelCredentials,
   loadCredentials,
   loadRosterSouls,
@@ -625,14 +626,9 @@ export const collectDoctorReport = async (
   // fix STRATUS_CONFIG when --config is what is set leaves the real
   // override in place — the same mistake as provider and key attribution,
   // in the one place a typo is most likely.
-  const explicitSource = command.configPath !== undefined
-    ? { name: '--config', value: command.configPath }
-    : readNonEmptyString(processEnv.STRATUS_CONFIG)
-      ? { name: 'STRATUS_CONFIG', value: String(processEnv.STRATUS_CONFIG) }
-      : undefined;
-  const explicit = explicitSource?.value;
-  const candidates = explicitSource
-    ? [{ path: path.resolve(cwd, explicitSource.value), label: explicitSource.name }]
+  const selected = selectedConfigFile(command.configPath !== undefined ? { configPath: command.configPath } : {}, env);
+  const candidates = selected
+    ? [{ path: selected.path, label: selected.source }]
     : [
         { path: path.join(cwd, DEFAULT_CONFIG_FILENAME), label: 'project' },
         { path: globalConfigPath(env), label: 'global' },
@@ -681,7 +677,7 @@ export const collectDoctorReport = async (
         problems.push(`${candidate.path} exists but cannot be read (${new ConfigFileError(candidate.path, error).reason}). Every run fails here — discovery never reaches a lower-priority config.`);
         break;
       }
-      if (explicit) {
+      if (selected) {
         // Discovery treats a missing candidate as "try the next one", but
         // an explicitly named config has no next one: a real run calls
         // loadConfigFile on it and fails. Reporting built-in defaults here
@@ -750,7 +746,7 @@ export const collectDoctorReport = async (
   if (process.platform !== 'win32') {
     const audited = [
       ...candidates.filter((entry) => entry.label !== 'project'),
-      ...(explicitSource ? [{ path: globalConfigPath(env), label: 'global' }] : []),
+      ...(selected ? [{ path: globalConfigPath(env), label: 'global' }] : []),
     ];
     const seen = new Set<string>();
     for (const candidate of audited) {
@@ -1113,7 +1109,7 @@ export const collectDoctorReport = async (
   for (const { ids, list, admit } of remedies.values()) {
     problems.push(
       `Nobody is listed who may talk to ${ids.join(', ')} in Slack, so ${ids.length === 1 ? 'it ignores' : 'they ignore'} every message. `
-      + `Add Slack member IDs to ${list} in ${explicitSource ? path.resolve(cwd, explicitSource.value) : '~/.stratus/config.json'} `
+      + `Add Slack member IDs to ${list} in ${selected ? selected.path : '~/.stratus/config.json'} `
       + `(or set ${admit} to "anyone"), then \`stratus restart\`.`,
     );
   }
