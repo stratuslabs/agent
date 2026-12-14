@@ -15952,6 +15952,40 @@ test('--format is refused for credentials other than the listing, and for format
   assert.throws(() => parseCommand(['credential', 'env', 'db.url', 'DATABASE_URL', '--agent', 'ava', '--format', 'json']), /Unknown option: --format/);
 });
 
+test('the credential listing refuses a word after it, which it would otherwise ignore', () => {
+  // The listing has no filter: a name after it printed every name anyway,
+  // and `credentials remove` listed and removed nothing.
+  for (const [argv, extra] of [
+    [['credentials', 'search.apiKey'], 'search.apiKey'],
+    [['credential', 'list', 'search.apiKey'], 'search.apiKey'],
+    [['credentials', 'list', 'search.apiKey'], 'search.apiKey'],
+    [['credentials', '--format', 'json', 'search.apiKey'], 'search.apiKey'],
+  ] as const) {
+    assert.throws(
+      () => parseCommand([...argv]),
+      { message: `credential list takes no name; it lists every stored credential name, so leave off "${extra}".` },
+      argv.join(' '),
+    );
+  }
+  // The plural with another action's word is that action, mistyped.
+  for (const action of ['set', 'remove', 'env']) {
+    for (const argv of [['credentials', action], ['credentials', action, 'search.apiKey']]) {
+      assert.throws(
+        () => parseCommand(argv),
+        { message: `stratus credentials only lists names. Did you mean stratus credential ${action}?` },
+        argv.join(' '),
+      );
+    }
+  }
+  // A --help anywhere still shows the usage.
+  assert.deepEqual(parseCommand(['credentials', 'remove', '--help']), { command: 'help' });
+  assert.deepEqual(parseCommand(['credential', 'list', 'search.apiKey', '--help']), { command: 'help' });
+  // `credentials list` already listed, so it still does.
+  assert.deepEqual(parseCommand(['credentials', 'list']), { command: 'credential', action: 'list' });
+  assert.deepEqual(parseCommand(['credentials', 'list', '--format', 'json']), { command: 'credential', action: 'list', format: 'json' });
+  assert.deepEqual(parseCommand(['credential', 'list']), { command: 'credential', action: 'list' });
+});
+
 test('a per-agent credential is stored under that agent and listed apart from the shared one', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cred-agent-'));
   const env = { homeDir: home, cwd: home, processEnv: {} };
