@@ -469,6 +469,92 @@ test('a transcript past the context window is reported as recoverable, not as a 
   );
 });
 
+test('half a character anywhere in a request reaches the API as U+FFFD, not as a body the API refuses', async () => {
+  // A lone UTF-16 surrogate is how half an emoji looks after text was cut
+  // in JavaScript, or after a JSON `\ud83d` escape from an MCP server was
+  // parsed. JSON.stringify writes it as a bare escape, and the API's parser
+  // refuses that body ("no low surrogate in string"). The text is stored,
+  // so every later request would carry it again: the fake answers the way
+  // the API does, and the turn has to go through, streamed or not.
+  const bodies: string[] = [];
+  const strictFetch = (async (_input: any, init?: any) => {
+    const body = String(init?.body ?? '');
+    bodies.push(body);
+    let wellFormed = true;
+    const parsed = JSON.parse(body, (key, value) => {
+      if (!key.isWellFormed() || (typeof value === 'string' && !value.isWellFormed())) {
+        wellFormed = false;
+      }
+      return value;
+    });
+    if (!wellFormed) {
+      return new Response(JSON.stringify({
+        type: 'error',
+        error: { type: 'invalid_request_error', message: 'The request body is not valid JSON: no low surrogate in string: line 1 column 2 (char 1)' },
+      }), { status: 400, headers: { 'content-type': 'application/json' } });
+    }
+    if (!parsed.stream) {
+      return new Response(JSON.stringify(apiMessage([{ type: 'text', text: 'Found it.' }])), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    const frames: SseEvent[] = [
+      { type: 'message_start', message: { ...apiMessage([]), stop_reason: null } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Found it.' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
+      { type: 'message_stop' },
+    ];
+    return new Response(
+      frames.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  }) as typeof fetch;
+
+  const half = '\ud83d';
+  const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: strictFetch });
+  for (const onDelta of [undefined, async () => {}]) {
+    bodies.length = 0;
+    const session = createSession({
+      agent: { id: 'ava', name: 'Ava', instructions: `Be warm ${half}` },
+      messages: [{ id: 'session-1:user:1', role: 'user', content: `Where is my file ${half}?`, createdAt: SENT }],
+    });
+    const tools: ProviderRequest['tools'] = [{
+      name: 'files.find',
+      description: `Finds files ${half}`,
+      parameters: { type: 'object', properties: { [`name${half}`]: { type: 'string', description: `The name ${half}` } } },
+    }];
+
+    const result = await provider.generate({ session, tools, ...(onDelta ? { onDelta } : {}) });
+    assert.deepEqual(result.parts, [{ type: 'text', text: 'Found it.' }]);
+    assert.equal(bodies.length, 1);
+
+    const sent = JSON.parse(bodies[0]!);
+    assert.equal(Boolean(sent.stream), onDelta !== undefined);
+    assert.ok(JSON.stringify(sent.messages).includes('Where is my file �?'));
+    assert.ok(sent.system.some((block: { text: string }) => block.text.includes('Be warm �')));
+    assert.equal(sent.tools[0].description, 'Finds files �');
+    assert.deepEqual(sent.tools[0].input_schema.properties, { 'name�': { type: 'string', description: 'The name �' } });
+
+    // What the request was built from is left as it was stored.
+    assert.equal(session.messages[0]!.content, `Where is my file ${half}?`);
+    assert.equal(tools[0]!.description, `Finds files ${half}`);
+    assert.deepEqual(tools[0]!.parameters, { type: 'object', properties: { [`name${half}`]: { type: 'string', description: `The name ${half}` } } });
+  }
+});
+
+test('a request that is already well-formed is sent as built, whole emoji included', async () => {
+  const { fetchImpl, requests } = createMockFetch([apiMessage([{ type: 'text', text: 'Nice.' }])]);
+  const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
+  const session = createSession({
+    messages: [{ id: 'session-1:user:1', role: 'user', content: 'Look \u{1F600} � here', createdAt: SENT }],
+  });
+  await provider.generate({ session });
+  assert.ok(JSON.stringify(requests[0]!.body.messages).includes('Look \u{1F600} � here'));
+});
+
 test('a reply cut off at the output cap is refused, not delivered as the answer', async () => {
   const session = createSession();
   // `stop_reason: max_tokens` with text is the case that used to pass. The

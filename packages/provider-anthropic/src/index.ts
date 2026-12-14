@@ -318,6 +318,56 @@ const buildPrompt = (
 };
 
 /**
+ * `value` with every string in it well-formed: each half of a character
+ * that stands alone (a lone UTF-16 surrogate) becomes U+FFFD, in keys too.
+ *
+ * `JSON.stringify` writes a lone half out as a bare `\udXXX` escape instead
+ * of failing, and the API's parser refuses that body ("no low surrogate in
+ * string"). Text reaches a request from places this adapter doesn't
+ * control: a client or channel that cut a message in JavaScript, or an MCP
+ * server whose tool description carried its own `\ud83d` escape. That text
+ * is stored, so without this every later request would carry it again and
+ * the conversation, or for a tool every turn of the agent, would fail for
+ * good. Tool results are already safe: they are sent JSON-encoded.
+ *
+ * Copy-on-write: whatever is already well-formed comes back as the same
+ * value, so an ordinary request is sent exactly as built (the prompt cache
+ * keys on its bytes) and the session it was built from is never rewritten.
+ * Only arrays and plain objects are walked, which is all a request body is.
+ */
+const wellFormed = <T>(value: T): T => {
+  if (typeof value === 'string') {
+    return (value.isWellFormed() ? value : value.toWellFormed()) as T;
+  }
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined;
+    value.forEach((item: unknown, index) => {
+      const next = wellFormed(item);
+      if (next !== item) {
+        copy ??= [...value];
+        copy[index] = next;
+      }
+    });
+    return (copy ?? value) as T;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return value;
+  }
+  let changed = false;
+  const entries = Object.entries(value).map(([key, item]) => {
+    const nextKey = wellFormed(key);
+    const next = wellFormed(item);
+    changed ||= nextKey !== key || next !== item;
+    return [nextKey, next] as const;
+  });
+  return (changed ? Object.fromEntries(entries) : value) as T;
+};
+
+/**
  * The 400 a model without mid-conversation system messages answers with.
  * Matched on the API's own wording because the SDK gives no code for it.
  */
@@ -848,12 +898,15 @@ export const createAnthropicProvider = ({
         : undefined;
 
       const send = async (attempt: typeof params) => {
+        // What the SDK serializes. `attempt` itself stays as built: the
+        // recoveries below find blocks in it by identity and position.
+        const body = wellFormed(attempt);
         if (request.onDelta) {
           // Streaming path: iterate the stream and AWAIT the sink per
           // fragment — the kernel contract's backpressure. A slow consumer
           // (a throttled Slack edit) pauses this consumer loop instead of
           // piling every remaining delta into an unbounded queue.
-          const stream = client.messages.stream(attempt, requestOptions);
+          const stream = client.messages.stream(body, requestOptions);
           // The running message as the SDK accumulates it, taken from its
           // own event hook rather than read back after a failure: a body
           // that ends cleanly before `message_stop` (a proxy closing a
@@ -916,7 +969,7 @@ export const createAnthropicProvider = ({
             throw error;
           }
         }
-        return client.messages.create(attempt, requestOptions);
+        return client.messages.create(body, requestOptions);
       };
 
       let response;
