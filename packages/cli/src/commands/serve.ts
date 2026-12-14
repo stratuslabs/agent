@@ -380,8 +380,14 @@ const serveHeldHome = async (
   // so for an install that is never updated through `stratus update` this
   // is where the move actually happens: before the stores are opened, so
   // nothing here reads a path the migration is still populating.
+  //
+  // A line only for a migration that changed something, as every other
+  // command's pass does: on a new home all of them run with nothing to do,
+  // and naming each by what it would have done reads as an upgrade.
   for (const migration of await runStateMigrations(env, { exclusive: true, onBackup: (backup) => log(describeStateBackup(backup)) })) {
-    log(`state migration ${migration.id}: ${migration.detail ?? migration.description}`);
+    if (migration.detail !== undefined) {
+      log(`state migration ${migration.id}: ${migration.detail}`);
+    }
   }
 
   // And then the workspace pass again, unconditionally, whatever the schema
