@@ -64,3 +64,10 @@ export const readFormatValue = <T extends string>(tokens: string[], index: numbe
   }
   return format;
 };
+
+/**
+ * What follows a plural listing (`stratus agents`, `stratus channels`, …)
+ * once one leading `list` is dropped: the plural is already the listing,
+ * and `stratus agents list` is the singular's `agent list` typed with an s.
+ */
+export const pluralListRest = (rest: string[]): string[] => (rest[0] === 'list' ? rest.slice(1) : rest);

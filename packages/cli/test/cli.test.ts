@@ -15986,6 +15986,31 @@ test('the credential listing refuses a word after it, which it would otherwise i
   assert.deepEqual(parseCommand(['credential', 'list']), { command: 'credential', action: 'list' });
 });
 
+test('a plural listing typed with list lists, as schedules and credentials always have', () => {
+  // `stratus agents list` says "list" twice. The singular forms take it,
+  // and so did `schedules list` and `credentials list`, so every plural
+  // drops one leading `list` and reads the rest as it would without it.
+  for (const [plural, options] of [
+    ['agents', ['--format', 'json']],
+    ['skills', ['--format', 'json']],
+    ['plugins', ['--format', 'json']],
+    ['sessions', ['--status', 'failed']],
+    ['channels', []],
+    ['signins', []],
+    ['schedules', ['--format', 'json']],
+    ['credentials', ['--format', 'json']],
+  ] as const) {
+    for (const rest of [[], options]) {
+      assert.deepEqual(parseCommand([plural, 'list', ...rest]), parseCommand([plural, ...rest]), [plural, 'list', ...rest].join(' '));
+    }
+    assert.deepEqual(parseCommand([plural, 'list', '--help']), { command: 'help' }, `${plural} list --help`);
+  }
+  // Only one: a second `list` is a word the listing doesn't take.
+  for (const plural of ['agents', 'skills', 'plugins', 'sessions', 'channels', 'signins']) {
+    assert.throws(() => parseCommand([plural, 'list', 'list']), /list/, `${plural} list list`);
+  }
+});
+
 test('a per-agent credential is stored under that agent and listed apart from the shared one', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cred-agent-'));
   const env = { homeDir: home, cwd: home, processEnv: {} };
