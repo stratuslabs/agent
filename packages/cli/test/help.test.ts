@@ -184,6 +184,24 @@ test('every command in the help has a help of its own, and every option is in on
   );
 });
 
+// 80 columns is the width a terminal opens at unless someone widened it
+// (macOS Terminal's default), and a line past it wraps to column 0, through
+// the left column of every entry below it. A word too long for its column,
+// a docs URL, can only sit on a line of its own.
+const TERMINAL_WIDTH = 80;
+const overWide = (help: string): string[] => help.split('\n')
+  .filter((line) => line.length > TERMINAL_WIDTH && /\s\S/.test(line.trim()));
+
+test('the help fits an 80-column terminal, whole and per command', async () => {
+  assert.deepEqual(overWide(HELP_TEXT), [], 'stratus --help');
+  const commands = sectionNames(HELP_TEXT, 'Commands:');
+  assert.ok(commands.length > 40, `read the Commands section (${commands.length})`);
+  for (const name of commands) {
+    const argv = name === 'help' ? ['--help'] : [...name.split(' '), '--help'];
+    assert.deepEqual(overWide((await run(argv)).stdout), [], argv.join(' '));
+  }
+});
+
 test('a usage error prints the error and one line pointing at that command\'s help', async () => {
   for (const [argv, error, pointer] of [
     [['doctor', '--bogus'], 'Unknown option: --bogus', 'stratus doctor --help'],

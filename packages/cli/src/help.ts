@@ -13,7 +13,11 @@ import { docsUrl } from './docs-url.ts';
 interface HelpEntry {
   /** The left column: a command (`skill add`) or an option (`--prompt, -p`). */
   readonly name: string;
-  /** The right column, one line per line, without the column's indent. */
+  /**
+   * The right column, as prose: renderEntry wraps it to fit, so a line
+   * break here is only a space. A blank line starts a new line, for a
+   * second part that should not run on from the first.
+   */
   readonly text: string;
 }
 
@@ -568,7 +572,8 @@ ones ask), ask (every call), gated (safe tools run, the rest ask), or
 never. Default: open, from approvals.posture (with no terminal,
 a call that would ask is refused, said once on stderr); with
 posture guarded (or an unreadable config), gated at a terminal
-and never otherwise: gated calls are refused, said once on stderr
+and never otherwise: gated calls are refused, said once on stderr.
+
 serve: how the daemon reaches a human for a call that needs
 approval (dangerous ones under posture open, every gated one
 under guarded) — headless (refuse it) or remote (ask in Slack).
@@ -832,12 +837,13 @@ restarts of the same version serve at once`,
 
 /** Only in the whole help: it is about every command at once. */
 const REFERENCE = `Config file:
-  A file named with --config or STRATUS_CONFIG is the one used, and it has to load.
-  Without one, the CLI uses ./stratus.config.json if it loads, else the global
-  ~/.stratus/config.json written by \`stratus setup\`.
-  A "soul" key (or STRATUS_SOUL) points at a soul file so every run uses that agent —
-  from ~/.stratus/config.json or a file named with --config; an auto-discovered
-  ./stratus.config.json does not get to choose a soul or a systemPrompt.
+  A file named with --config or STRATUS_CONFIG is the one used, and it has to
+  load. Without one, the CLI uses ./stratus.config.json if it loads, else the
+  global ~/.stratus/config.json written by \`stratus setup\`.
+  A "soul" key (or STRATUS_SOUL) points at a soul file so every run uses that
+  agent — from ~/.stratus/config.json or a file named with --config; an
+  auto-discovered ./stratus.config.json does not get to choose a soul or a
+  systemPrompt.
 
 Plugins (tools):
   Capability is optional: install a package, then list it under "plugins" in a
@@ -846,8 +852,11 @@ Plugins (tools):
   project-local stratus.config.json may not enable one.
 
     "plugins": {
-      "@stratusagent/tool-fs": { "enabled": true, "roots": ["~/notes"],
-                                 "agents": { "blair": { "roots": ["~/work/blair"] } } },
+      "@stratusagent/tool-fs": {
+        "enabled": true,
+        "roots": ["~/notes"],
+        "agents": { "blair": { "roots": ["~/work/blair"] } }
+      },
       "@stratusagent/tool-web": { "enabled": true }
     }
 
@@ -857,13 +866,14 @@ Plugins (tools):
   Installing one grants no agent anything — each soul lists what it may call.
 
 Soul files:
-  A soul file is markdown with frontmatter (name, provider, model, tools, skills, credentials, delegates)
-  followed by the agent's persona in prose. stratus agent new --format soul prints one to start from.
+  A soul file is markdown with frontmatter (name, provider, model, tools,
+  skills, credentials, delegates) followed by the agent's persona in prose.
+  stratus agent new --format soul prints one to start from.
   "tools" takes exact names or a whole toolset: tools: [fs.read, fs.search] or
-  tools: [fs.*], or tools: ["*"] for every tool. Omitted means only the safe tools (reads and memory),
-  or every tool on a home set up before 0.14.3.
-  "delegates" lists the agent ids this agent may hand work to with agent.delegate,
-  or ['*'] for anyone on the roster; omitted means nobody.
+  tools: [fs.*], or tools: ["*"] for every tool. Omitted means only the safe
+  tools (reads and memory), or every tool on a home set up before 0.14.3.
+  "delegates" lists the agent ids this agent may hand work to with
+  agent.delegate, or ['*'] for anyone on the roster; omitted means nobody.
   "skills" is the same allowlist shape over installed skills (see stratus
   skills), except omitted means none — a skill is enabled per agent, never
   by being installed.
@@ -892,8 +902,35 @@ const ALIASES: Readonly<Record<string, string>> = {
 
 const COLUMN = 19;
 
+/**
+ * The width every line of the help fits: a terminal's unless someone
+ * widened it (macOS Terminal opens at 80), and a longer line wraps to
+ * column 0, through the left column of the entries below it.
+ */
+const WIDTH = 80;
+
+/**
+ * An entry's text as lines of the right column. Wrapped here rather than
+ * by hand, because a hand-wrapped entry drifts with every edit: a line
+ * grows past the edge, or stops after two words. A word longer than the
+ * column (a docs URL) has a line of its own.
+ */
+const wrapColumn = (text: string): string[] => text.split(/\n[ \t]*\n/).flatMap((paragraph) => {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of paragraph.split(/\s+/).filter((part) => part.length > 0)) {
+    if (line.length > 0 && line.length + 1 + word.length > WIDTH - COLUMN) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line.length > 0 ? `${line} ${word}` : word;
+    }
+  }
+  return line.length > 0 ? [...lines, line] : lines;
+});
+
 const renderEntry = ({ name, text }: HelpEntry): string => {
-  const [first = '', ...rest] = text.split('\n');
+  const [first = '', ...rest] = wrapColumn(text);
   const indent = ' '.repeat(COLUMN);
   // A name too long for the column takes a line of its own.
   const head = name.length <= COLUMN - 3
