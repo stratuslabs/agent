@@ -1,4 +1,4 @@
-import { createImageCollector, sessionWriteTrust, type ImageAttachment, type JsonObject, type Session, type Tool, type TrustLevel } from '@stratusagent/core';
+import { createImageCollector, sessionWriteTrust, type ImageAttachment, type JsonObject, type Session, type Tool, type TrustLevel, wholeCharactersUpTo } from '@stratusagent/core';
 import {
   type ScheduleDestination,
   canonicalDestination,
@@ -361,7 +361,7 @@ const IMAGE_NAME_MAX = 200;
 
 const imageNameOf = (image: ImageAttachment, index: number): string => {
   const name = image.name ?? `image ${index + 1}`;
-  return name.length <= IMAGE_NAME_MAX ? name : `${name.slice(0, IMAGE_NAME_MAX)}…`;
+  return name.length <= IMAGE_NAME_MAX ? name : `${wholeCharactersUpTo(name, IMAGE_NAME_MAX)}…`;
 };
 
 /**
