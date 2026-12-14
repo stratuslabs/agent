@@ -6743,6 +6743,54 @@ test('over-long arguments are truncated and say so', async () => {
   await adapter.stop();
 });
 
+test('arguments full of Slack markup still fit the section once escaped, and say when cut', async () => {
+  const { socket, web, gateway, adapter } = approvalAdapter([
+    { agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', approvers: ['U-DYLAN'] },
+  ]);
+  await adapter.start(gateway);
+  const shell = (requestId: string, command: string) => approvalRequest({
+    requestId,
+    call: { id: `call-${requestId}`, toolName: 'shell.run', input: { command } },
+  });
+
+  // Escaping for Slack makes & five characters and < or > four, and Slack
+  // measures the section as posted. A long && chain or a heredoc writing
+  // HTML is mostly those, so a call well under the length shown can still
+  // post a section Slack refuses, and then nobody is asked at all.
+  const cases: Array<[string, string]> = [
+    // Short enough to show whole before escaping, far too long after.
+    ['req-amp', '&'.repeat(1000)],
+    // Long enough to cut before escaping, still too long after the cut.
+    ['req-tags', '<b>'.repeat(700)],
+  ];
+  for (const [requestId, command] of cases) {
+    gateway.pendingApprovals.add(requestId);
+    await gateway.bus.emit(shell(requestId, command));
+    const posted = web.posts.at(-1);
+    for (const text of sectionTexts(posted?.blocks)) {
+      assert.ok(text.length < 3000, `${requestId}: a section ran to ${text.length} characters`);
+    }
+    assert.match(JSON.stringify(posted?.blocks), /Arguments shown are truncated/, `${requestId}: the truncation notice is missing`);
+    await socket.deliver('interactive', click('stratus_approve_once', requestId, 'U-DYLAN', { ts: promptTs(web, requestId) }));
+  }
+
+  // Under the limit once escaped: shown whole, as before.
+  gateway.pendingApprovals.add('req-fits');
+  await gateway.bus.emit(shell('req-fits', `${'&'.repeat(500)} done`));
+  const fits = web.posts.at(-1);
+  assert.match(sectionTexts(fits?.blocks).join('\n'), /done"\n}\n```$/);
+  assert.doesNotMatch(JSON.stringify(fits?.blocks), /Arguments shown are truncated/);
+  await socket.deliver('interactive', click('stratus_approve_once', 'req-fits', 'U-DYLAN', { ts: promptTs(web, 'req-fits') }));
+
+  // Only the prompt that showed everything may say so.
+  assert.deepEqual(gateway.resolutions, [
+    { requestId: 'req-amp', answer: 'once', actor: 'U-DYLAN' },
+    { requestId: 'req-tags', answer: 'once', actor: 'U-DYLAN' },
+    { requestId: 'req-fits', answer: 'once', actor: 'U-DYLAN', shownInFull: true },
+  ]);
+  await adapter.stop();
+});
+
 test('an agent this adapter carries but cannot reach is denied, not abandoned', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

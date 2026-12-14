@@ -91,8 +91,14 @@ const alwaysOffer = (always: AlwaysMeans | undefined, agentName: string): string
   }
 };
 
-/** Comfortably inside Slack's 3000-character section limit. */
+/** How much of the call a person is shown, before escaping for Slack. */
 const APPROVAL_INPUT_LIMIT = 1400;
+/**
+ * The most the shown call may run to once escaped for Slack, inside the
+ * code fence: comfortably inside Slack's 3000-character section limit,
+ * which Slack applies to the text as posted.
+ */
+const APPROVAL_POSTED_LIMIT = 2900;
 /** One line in a notification; the blocks carry the readable version. */
 const APPROVAL_SUMMARY_LIMIT = 160;
 
@@ -106,6 +112,30 @@ const APPROVAL_SUMMARY_LIMIT = 160;
  */
 export const escapeSlackText = (text: string): string =>
   text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+/** How long one character becomes in escapeSlackText. */
+const escapedWidth = (character: string): number =>
+  character === '&' ? 5 : character === '<' || character === '>' ? 4 : 1;
+
+/**
+ * The longest start of `text` that is at most APPROVAL_INPUT_LIMIT
+ * characters and at most APPROVAL_POSTED_LIMIT once escaped. Escaping makes
+ * `&` five characters and `<` or `>` four, so a call of && chains or HTML
+ * well under the first limit can still pass the second, and a section Slack
+ * refuses means no prompt at all. Cut before escaping, so an entity is never
+ * split.
+ */
+const fitShownCall = (text: string): string => {
+  let posted = 0;
+  const end = Math.min(text.length, APPROVAL_INPUT_LIMIT);
+  for (let index = 0; index < end; index += 1) {
+    posted += escapedWidth(text[index]!);
+    if (posted > APPROVAL_POSTED_LIMIT) {
+      return text.slice(0, index);
+    }
+  }
+  return text.slice(0, end);
+};
 
 /**
  * What the approver is actually being asked to allow.
@@ -124,17 +154,19 @@ export const escapeSlackText = (text: string): string =>
  * backwards in the very message asking whether to run it. So those are
  * spelled out too, the way JSON does, line by line so the pretty-print
  * breaks stay; what is shown still parses back to the call. Measured
- * after, so the limit holds for what is actually posted.
+ * after, and with Slack's own escaping counted, so the limits hold for
+ * what is actually posted.
  */
 export const renderInvocation = (input: JsonObject): { detail?: string; summary: string; truncated: boolean } => {
   if (Object.keys(input).length === 0) {
     return { summary: '', truncated: false };
   }
   const rendered = JSON.stringify(input, null, 2).split('\n').map(escapeControlCharacters).join('\n');
-  const truncated = rendered.length > APPROVAL_INPUT_LIMIT;
+  const detail = fitShownCall(rendered);
+  const truncated = detail.length < rendered.length;
   const oneLine = escapeControlCharacters(JSON.stringify(input));
   return {
-    detail: truncated ? rendered.slice(0, APPROVAL_INPUT_LIMIT) : rendered,
+    detail,
     summary: oneLine.length > APPROVAL_SUMMARY_LIMIT
       ? `${oneLine.slice(0, APPROVAL_SUMMARY_LIMIT)}…`
       : oneLine,
