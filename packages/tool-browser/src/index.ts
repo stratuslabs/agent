@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 import {
   originOf,
@@ -64,7 +65,10 @@ const asNumber = (value: JsonValue | undefined, fallback: number): number =>
 
 // A per-call `maxBytes` may narrow the operator's `maxTextBytes`, never
 // raise it — a cap the model can lift by naming a bigger number is not one.
-const narrowed = (requested: JsonValue | undefined, cap: number): number => Math.min(asNumber(requested, cap), cap);
+// It counts whole bytes: a fraction is rounded down, and one under 1 counts
+// as not set, so `maxBytes: 0.5` gets the operator's cap, not an empty page.
+const narrowed = (requested: JsonValue | undefined, cap: number): number =>
+  typeof requested === 'number' && requested >= 1 ? Math.min(Math.floor(requested), cap) : cap;
 
 const settingsFor = (config: JsonObject, session: Session, workspaces: AgentWorkspaces | undefined) => {
   const resolved = resolvePluginAgentConfig(config, session.agent.id);
@@ -329,10 +333,17 @@ const rememberReportedOrigin = (
   }
 };
 
-const truncate = (value: string, maxBytes: number): { text: string; truncated: boolean } =>
-  Buffer.byteLength(value, 'utf8') <= maxBytes
-    ? { text: value, truncated: false }
-    : { text: `${value.slice(0, maxBytes)}\n… truncated at ${maxBytes} bytes`, truncated: true };
+// The cap is in UTF-8 bytes, as its name says, not UTF-16 units: cutting
+// the string itself kept up to three times the cap of a non-Latin page and
+// could end on half an emoji. The decoder returns only whole characters, so
+// one the cap would split is left off.
+const truncate = (value: string, maxBytes: number): { text: string; truncated: boolean } => {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) {
+    return { text: value, truncated: false };
+  }
+  const kept = new StringDecoder('utf8').write(Buffer.from(value, 'utf8').subarray(0, maxBytes));
+  return { text: `${kept}\n… truncated at ${maxBytes} bytes`, truncated: true };
+};
 
 const navigate = async (
   page: PageLike,

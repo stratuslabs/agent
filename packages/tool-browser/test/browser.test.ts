@@ -286,6 +286,49 @@ test('a call may narrow maxTextBytes, never raise it', async (t) => {
   assert.ok(String(narrowed.text).startsWith('xxxxx\n'));
 });
 
+test('browser.read keeps at most its cap in UTF-8 bytes, cut between characters', async (t) => {
+  const cases: Array<{ page: string; cap: number; keep: string }> = [
+    // Three bytes a character: a 9-byte cap keeps three, not nine.
+    { page: '漢字テキスト'.repeat(10), cap: 9, keep: '漢字テ' },
+    // Two bytes a character, an odd cap: the half character is left off.
+    { page: 'é'.repeat(50), cap: 7, keep: 'ééé' },
+    // Four bytes, two UTF-16 units: never half of the pair.
+    { page: '😀'.repeat(20), cap: 9, keep: '😀😀' },
+    { page: 'ab😀cd'.repeat(5), cap: 5, keep: 'ab' },
+  ];
+  for (const { page, cap, keep } of cases) {
+    const recorder = emptyRecorder();
+    const tools = new ToolRegistry();
+    const plugin = createBrowserPlugin(
+      { allowedHosts: ['example.com'], maxTextBytes: cap },
+      { driver: fakeDriver(recorder, { async evaluate() { return page; } }) },
+    );
+    await plugin.setup({ bus: { emit: async () => undefined, subscribe: () => () => undefined } as never, tools });
+    t.after(() => plugin.dispose?.());
+    const read = tools.get('browser.read') as Tool;
+    const result = await read.execute({ url: 'https://example.com/' }, sessionFor('s1')) as JsonObject;
+    assert.equal(result.truncated, true);
+    assert.equal(String(result.text), `${keep}\n… truncated at ${cap} bytes`, `${JSON.stringify(page.slice(0, 6))} at ${cap} bytes`);
+  }
+});
+
+test('a call\'s maxBytes is a whole count, and one under 1 counts as not set', async (t) => {
+  const recorder = emptyRecorder();
+  const tools = new ToolRegistry();
+  const plugin = createBrowserPlugin(
+    { allowedHosts: ['example.com'], maxTextBytes: 20 },
+    { driver: fakeDriver(recorder, { async evaluate() { return 'x'.repeat(1_000); } }) },
+  );
+  await plugin.setup({ bus: { emit: async () => undefined, subscribe: () => () => undefined } as never, tools });
+  t.after(() => plugin.dispose?.());
+  const read = tools.get('browser.read') as Tool;
+
+  const tiny = await read.execute({ url: 'https://example.com/', maxBytes: 0.5 }, sessionFor('s1')) as JsonObject;
+  assert.equal(tiny.text, `${'x'.repeat(20)}\n… truncated at 20 bytes`, 'the operator cap, not an empty page');
+  const fraction = await read.execute({ url: 'https://example.com/', maxBytes: 5.9 }, sessionFor('s1')) as JsonObject;
+  assert.equal(fraction.text, 'xxxxx\n… truncated at 5 bytes');
+});
+
 test('one browser, a context per conversation, dropped when idle', async (t) => {
   const recorder = emptyRecorder();
   const { plugin, tool } = await pluginWith({ allowedHosts: ['example.com'], idleMs: 60_000 }, recorder);
