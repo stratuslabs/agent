@@ -14,6 +14,7 @@ import {
   type Tool,
 } from '@stratusagent/core';
 
+import { awaitPrompt } from '../src/ask.ts';
 import { createPermissionPolicy, type CommandNameGrant } from '../src/index.ts';
 import { ran } from './answer.ts';
 
@@ -146,7 +147,18 @@ test('what "always" would grant is spelled out too: a destination and a command 
   assert.match(scoped.asked[0]!, /\(always git \\u001bc for Ava, until revoked\)/);
 });
 
-test('a review note keeps its own line, and what the reviewer wrote in it is spelled out', async () => {
+test('a review note keeps its own line, and what it holds is spelled out', async () => {
+  const notes: Tool = { name: 'notes.add', risk: 'gated', async execute() { return null; } };
+  const { asked, ask } = asking();
+  await awaitPrompt(contextFor(notes, { text: 'hi' }, sessionFor('Ava')), ask, undefined, undefined, 'this call only', 'odd\u200f note \u001b[2Khere\u202e');
+  assert.equal(asked.length, 1);
+  const [note, question, ...rest] = asked[0]!.split('\n');
+  assert.deepEqual(rest, [], 'one line for the note, one for the question');
+  assert.equal(note, 'Review: odd\\u200f note \\u001b[2Khere\\u202e');
+  assert.match(question!, /^Allow notes\.add \(gated\): \{"text":"hi"\} for Ava\? /);
+});
+
+test('the reviewer\'s reason reaches the prompt with its bidi marks made spaces', async () => {
   const notes: Tool = { name: 'notes.add', risk: 'gated', async execute() { return null; } };
   const { asked, ask } = asking();
   const policy = createPermissionPolicy({
@@ -154,18 +166,14 @@ test('a review note keeps its own line, and what the reviewer wrote in it is spe
     ask,
     review: {
       settingsFor: () => ({}),
-      // The reviewer's reason arrives as one line with most controls made
-      // spaces; the marks it keeps are spelled out at the prompt like the rest.
       reviewer: async () => ({ verdict: 'ask', code: 'unclear', reason: 'not sure\u200f the person \u061cwanted this' }),
       secretsFor: async () => [],
     },
   });
   await policy.approve(contextFor(notes, { text: 'hi' }, sessionFor('Ava', true)));
   assert.equal(asked.length, 1);
-  const [note, question, ...rest] = asked[0]!.split('\n');
-  assert.deepEqual(rest, [], 'one line for the note, one for the question');
-  assert.equal(note, 'Review: not sure\\u200f the person \\u061cwanted this');
-  assert.match(question!, /^Allow notes\.add \(gated\): \{"text":"hi"\} for Ava\? /);
+  assert.doesNotMatch(asked[0]!, RAW_CONTROL);
+  assert.equal(asked[0]!.split('\n')[0], 'Review: not sure the person wanted this');
 });
 
 test('the agent\'s name is spelled out in the prompt as well', async () => {
