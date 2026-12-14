@@ -108,6 +108,16 @@ last lines the daemon wrote (`~/.stratus/logs/stratusd.err.log` on macOS,
 the journal on Linux). A manager that does not answer is not taken to mean
 stopped.
 
+Doctor shows control characters spelled out, the way JSON writes them
+(`\u001b`, `\n`), as `stratus logs` does, because some of what it prints
+was written by someone other than you: a soul's name, a start warning that
+quotes a skill's `requires:` entry or a plugin's error, the lines the
+daemon wrote to its error log. Raw, an escape sequence in one could
+retitle your terminal or rewrite a line, and a line break could add a
+problem doctor never found. `--format json` keeps the text as written,
+except a start warning, which is quoted into one of doctor's own sentences
+and so is spelled out there too.
+
 ## The usual suspects
 
 - **"Why is this using the demo provider?"** — run `stratus doctor`; some
