@@ -569,7 +569,11 @@ const findLinks = (tokens: readonly Token[]): Map<number, Link> => {
   // address, and the `)` that ends the link is the one matching its `(`.
   // So one pass pairs parentheses on a stack that whitespace and breaks
   // empty, and a candidate's destination ends at the partner of the `(`
-  // after its `]`, or nowhere.
+  // after its `]`, or nowhere. A snippet or a bare address is one token
+  // whose parentheses count too, since a destination is rebuilt from the
+  // characters it was written with: in `https://h/`f(x`)` the `)` closes
+  // the snippet's `(`, not the link. One closed inside a token can't end a
+  // link, so the `(` it closes is left without a partner (-1 on the stack).
   const partner = new Array<number>(tokens.length).fill(-1);
   const opened: number[] = [];
   tokens.forEach((token, at) => {
@@ -577,11 +581,19 @@ const findLinks = (tokens: readonly Token[]): Map<number, Link> => {
       opened.push(at);
     } else if (token.kind === 'punct' && token.text === ')') {
       const open = opened.pop();
-      if (open !== undefined) {
+      if (open !== undefined && open !== -1) {
         partner[open] = at;
       }
     } else if (token.kind === 'break' || /\s/.test(sourceOf(token))) {
       opened.length = 0;
+    } else if (token.kind === 'code' || token.kind === 'url') {
+      for (const char of token.text) {
+        if (char === '(') {
+          opened.push(-1);
+        } else if (char === ')') {
+          opened.pop();
+        }
+      }
     }
   });
   const wrapped = new Array<number>(tokens.length + 1).fill(0);

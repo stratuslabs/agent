@@ -405,6 +405,11 @@ test('a link whose address holds parentheses is still a link', () => {
     ['[x](https://h/(a)', '[x](https://h/(a)'],
     ['[x](https://h/a(b c))', '[x](https://h/a(b c))'],
     ['[x]((https://h/a))', '[x]((https://h/a))'],
+    // A snippet's parentheses are the address's characters too, counted
+    // where they stand: the `)` after a snippet's `(` closes that one.
+    ['[x](https://h/`f(x`))', '<https://h/`f(x`)|x>'],
+    ['[x](https://h/`f(x`)', '[x](https://h/`f(x`)'],
+    ['[x](https://h/`a)`)', '[x](https://h/`a)`)'],
   ]);
 });
 
@@ -419,6 +424,7 @@ test('link candidates with parentheses after them convert in linear time', () =>
     `${'[x](https://h/a'.repeat(16_000)}${')'.repeat(16_000)}`,
     `${'[x](https://h/ a'.repeat(16_000)}${')'.repeat(16_000)}`,
     `${'[x](https://h/('.repeat(16_000)}`,
+    `${'[x](https://h/`(`'.repeat(16_000)}${')'.repeat(16_000)}`,
   ]) {
     const started = cpuNow();
     toSlackMrkdwn(reply);
