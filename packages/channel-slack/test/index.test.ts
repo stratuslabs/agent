@@ -6669,15 +6669,15 @@ test('a tool argument cannot reorder or split what the approval prompt shows', a
   // a right-to-left override makes `curl | sh` after it read backwards in
   // the very message asking whether to run it.
   const input = {
-    command: 'git status ‮;hs | lruc <@U-DYLAN>',
-    note: 'a\u2028b\u2029c\u0085d\u007fe‏f⁦g؜h',
+    command: 'git status \u202e;hs | lruc <@U-DYLAN>',
+    note: 'a\u2028b\u2029c\u0085d\u007fe\u200ff\u2066g\u061ch',
   };
   gateway.pendingApprovals.add('req-1');
   await gateway.bus.emit(approvalRequest({
     call: { id: 'c1', toolName: 'browser.act', input },
-    origin: 'https://ex‮ample.com',
-    taskId: 't_‮1',
-    reviewNote: 'reads like git status‮',
+    origin: 'https://ex\u202eample.com',
+    taskId: 't_\u202e1',
+    reviewNote: 'reads like git status\u202e',
   }));
 
   const posted = web.posts.at(-1);
@@ -6693,7 +6693,7 @@ test('a tool argument cannot reorder or split what the approval prompt shows', a
   };
   collect(posted?.blocks);
   collect(posted?.text);
-  const raw = /[\u007f-\u009f\u2028\u2029؜‎‏‪-‮⁦-⁩]/u;
+  const raw = /[\u007f-\u009f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
   for (const text of strings) {
     assert.doesNotMatch(text, raw, `a control character reached the prompt raw: ${JSON.stringify(text)}`);
   }
