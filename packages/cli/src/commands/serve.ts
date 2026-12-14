@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-import type { ApprovalPolicy } from '@stratusagent/core';
+import { escapeControlCharacters, type ApprovalPolicy } from '@stratusagent/core';
 import { createFileLedger } from '@stratusagent/plugins';
 import { agentShellGrantRoot, autonomyDirectory } from '../autonomy.ts';
 import type {
@@ -350,9 +350,12 @@ const serveHeldHome = async (
     }
     return logWriter?.write(entry) ?? Promise.resolve();
   };
+  // The terminal's copy of a line spells out its control characters, as
+  // `stratus logs` does (see `formatLogRecord`); the record keeps the text
+  // as written.
   const log: DaemonLine = (line, about) => {
     if (!jsonOut) {
-      writeLine(streams.stdout, line);
+      writeLine(streams.stdout, escapeControlCharacters(line));
     }
     void record(daemonLogRecord('info', line, about));
   };
@@ -366,7 +369,7 @@ const serveHeldHome = async (
       startupWarnings.push(line);
     }
     if (!jsonOut) {
-      writeLine(streams.stderr, `Warning: ${line}`);
+      writeLine(streams.stderr, `Warning: ${escapeControlCharacters(line)}`);
     }
     void record(daemonLogRecord('warn', line, about));
   };

@@ -1,7 +1,19 @@
-import { memorySupersededIds, type StratusEvent } from '@stratusagent/core';
+import { escapeControlCharacters, memorySupersededIds, type StratusEvent } from '@stratusagent/core';
 import { FORGET_TOOL_NAME, MEMORY_TOOL_NAME, PIN_TOOL_NAME } from '@stratusagent/agents';
 
+/**
+ * The console's line for an event, or null for one it doesn't show.
+ * `run`, `chat` and `serve --events` print it to a terminal, and it carries
+ * text nobody at that terminal wrote: a provider's error, a tool name a
+ * model produced. Every control character in it is spelled out, so none of
+ * it can retitle the terminal, hide what follows, or start a line of its own.
+ */
 export const formatEvent = (event: StratusEvent): string | null => {
+  const line = eventLine(event);
+  return line === null ? null : escapeControlCharacters(line);
+};
+
+const eventLine = (event: StratusEvent): string | null => {
   switch (event.type) {
     case 'session.created':
       return `• session.created ${event.sessionId}`;
