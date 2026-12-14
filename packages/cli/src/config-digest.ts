@@ -4,8 +4,7 @@ import path from 'node:path';
 import {
   DEFAULT_CONFIG_FILENAME,
   globalConfigPath,
-  readNonEmptyString,
-  readProcessEnv,
+  selectedConfigFile,
   readWorkingDirectory,
   type StateEnvironment,
 } from '@stratusagent/state';
@@ -44,10 +43,10 @@ export const startupConfigFiles = async (
   explicitConfigPath: string | undefined,
   env: StateEnvironment,
 ): Promise<StartupConfigFile[]> => {
+  const selected = selectedConfigFile(explicitConfigPath !== undefined ? { configPath: explicitConfigPath } : {}, env);
   const cwd = readWorkingDirectory(env);
-  const explicit = explicitConfigPath ?? readNonEmptyString(readProcessEnv(env).STRATUS_CONFIG);
-  const paths = explicit
-    ? [path.resolve(cwd, String(explicit))]
+  const paths = selected
+    ? [selected.path]
     : [path.join(cwd, DEFAULT_CONFIG_FILENAME), globalConfigPath(env)];
   return Promise.all(paths.map(async (file) => ({ path: file, sha256: (await configDigest(file)) ?? null })));
 };

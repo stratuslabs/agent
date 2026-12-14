@@ -294,6 +294,8 @@ export {
   type ResolvedConfigLocation,
   type ConfigDiscovery,
   type SkippedConfigFile,
+  type SelectedConfigFile,
+  selectedConfigFile,
   discoverConfigLocation,
   resolveConfigLocation,
   discoverActiveConfig,

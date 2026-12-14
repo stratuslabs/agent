@@ -1,13 +1,11 @@
-import path from 'node:path';
 import { escapeControlCharacters } from '@stratusagent/core';
 import {
   ConfigFileError,
-  readNonEmptyString,
   readProcessEnv,
-  readWorkingDirectory,
   loadConfigFile,
   discoverConfigLocation,
   trustedConfigError,
+  selectedConfigFile,
 } from '@stratusagent/state';
 import {
   installService,
@@ -98,9 +96,7 @@ export const runService = async (
   // config selected by STRATUS_CONFIG has to be baked into the unit
   // exactly as --config is. Without it the daemon rediscovers from the
   // install directory and can come up on a different roster entirely.
-  const processEnv = readProcessEnv(env);
-  const selectedConfig = command.configPath
-    ?? readNonEmptyString(processEnv.STRATUS_CONFIG);
+  const selectedConfig = selectedConfigFile(command.configPath ? { configPath: command.configPath } : {}, env)?.path;
   if (command.action === 'install') {
     // A config the daemon cannot parse kills it during gateway.start(),
     // and the manager — having accepted the start — restarts it on a
@@ -111,7 +107,7 @@ export const runService = async (
     // just an explicitly named one.
     let configToCheck: string | undefined;
     if (selectedConfig) {
-      configToCheck = path.resolve(readWorkingDirectory(env), String(selectedConfig));
+      configToCheck = selectedConfig;
     } else {
       try {
         const { location, skipped } = await discoverConfigLocation({}, env);
@@ -147,7 +143,7 @@ export const runService = async (
     // refuses to start on. A valid project file in this directory says
     // nothing about the global one it falls back to for trusted blocks, and
     // a broken global one makes the daemon exit 78 on its first start.
-    const trustedError = await trustedConfigError(env, selectedConfig ? String(selectedConfig) : undefined);
+    const trustedError = await trustedConfigError(env, selectedConfig);
     if (trustedError) {
       writeLine(streams.stderr, `Not installing: ${unusableConfig(trustedError)}`);
       writeLine(streams.stderr, 'The daemon refuses to start on a trusted config it cannot read. Fix the file, then install again.');
@@ -168,7 +164,7 @@ export const runService = async (
     ? installService(serviceEnv, {
         ...(command.runAtLogin === false ? { runAtLogin: false } : {}),
         // Absolute: resolved against the directory the install ran in.
-        ...(selectedConfig ? { configPath: path.resolve(readWorkingDirectory(env), String(selectedConfig)) } : {}),
+        ...(selectedConfig ? { configPath: selectedConfig } : {}),
       })
     : command.action === 'uninstall'
       ? uninstallService(serviceEnv)

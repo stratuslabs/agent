@@ -8,6 +8,7 @@ import {
   credentialsPath,
   DEFAULT_OPENAI_BASE_URL,
   globalConfigPath,
+  selectedConfigFile,
   loadChannelCredentials,
   loadCredentials,
   isRegisteredProviderName,
@@ -70,13 +71,9 @@ export const runSetup = async (
   // Config target: --config, then STRATUS_CONFIG, then the global
   // ~/.stratus/config.json — the file `stratus run` falls back to from any
   // directory, which is what makes setup a one-time step.
-  const envConfigVar = readNonEmptyString(processEnv.STRATUS_CONFIG) ? 'STRATUS_CONFIG' : undefined;
-  const envConfigPath = envConfigVar ? String(processEnv.STRATUS_CONFIG).trim() : undefined;
-  const configPath = command.configPath
-    ? path.resolve(cwd, command.configPath)
-    : envConfigPath
-      ? path.resolve(cwd, envConfigPath)
-      : globalConfigPath(env);
+  const selected = selectedConfigFile(command.configPath ? { configPath: command.configPath } : {}, env);
+  const envConfigVar = selected?.source === 'STRATUS_CONFIG' ? selected.source : undefined;
+  const configPath = selected?.path ?? globalConfigPath(env);
   // A path passed via --config is not auto-discovered by `stratus run`, so
   // suggested commands must carry it explicitly.
   const runConfigFlag = command.configPath ? ` --config ${quoteShellArg(command.configPath)}` : '';
