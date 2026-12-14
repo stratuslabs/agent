@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import {
   COMMAND_OPTION_VARIABLES,
   credentialVariableProblem,
@@ -126,12 +127,15 @@ const asStrings = (value: JsonValue | undefined, fallback: string[]): string[] =
 // The executor already stopped keeping the stream at `maxBytes` (see
 // `maxOutputBytes` on the invocation below), so the text arriving here is
 // within the cap and `dropped` is how we know the command wrote more. The
-// byte check stays for an executor that does not honor the cap.
+// byte check stays for an executor that does not honor the cap. It cuts
+// bytes, as the cap counts them, and the decoder holds back a character
+// the cut lands inside rather than leaving half of it in the result.
 const truncate = (value: string, maxBytes: number, dropped: boolean): { text: string; truncated: boolean } => {
   if (!dropped && Buffer.byteLength(value, 'utf8') <= maxBytes) {
     return { text: value, truncated: false };
   }
-  return { text: `${value.slice(0, maxBytes)}\n… output truncated at ${maxBytes} bytes`, truncated: true };
+  const kept = new StringDecoder('utf8').write(Buffer.from(value, 'utf8').subarray(0, maxBytes));
+  return { text: `${kept}\n… output truncated at ${maxBytes} bytes`, truncated: true };
 };
 
 /**

@@ -176,6 +176,30 @@ test('output is capped with a marker rather than returned whole', async () => {
   assert.match(String(result.stdout), /output truncated at 200 bytes/);
 });
 
+test('an executor that ignores the cap still gets UTF-8 bytes back, cut between characters', () => {
+  // The built-in executor cuts each stream itself; another executor may
+  // hand back more, and the tool's own cut is all that stands between that
+  // and the model. It counts bytes, as the cap does, and a cut that lands
+  // inside a character drops the whole character rather than half of it.
+  const parse = (stdout: string, maxOutputBytes: number) => {
+    const result = createShellTool({ maxOutputBytes }).parseResult!({
+      command: 'x', args: [], stdout, stderr: '', stdoutTruncated: false, stderrTruncated: false,
+      exitCode: 0, timedOut: false, aborted: false, durationMs: 1,
+    }, { session: session() } as never) as JsonObject;
+    return { result, kept: String(result.stdout).split('\n… output truncated at')[0]! };
+  };
+  for (const [unit, cap, whole] of [['語', 10, 3], ['é', 1001, 500], ['😀', 9, 2]] as const) {
+    const { result, kept } = parse(unit.repeat(2000), cap);
+    assert.equal(result.truncated, true, unit);
+    assert.match(String(result.stdout), new RegExp(`output truncated at ${cap} bytes$`), unit);
+    assert.equal(kept, unit.repeat(whole), unit);
+    assert.ok(Buffer.byteLength(kept, 'utf8') <= cap, unit);
+  }
+  // Within the cap, nothing is cut or marked.
+  assert.equal(parse('日本語', 9).result.stdout, '日本語');
+  assert.equal(parse('日本語', 9).result.truncated, false);
+});
+
 test('headless: a safe scope and a safe pipeline run through a real pack, a control-operator chain does not', async () => {
   const decisions: PermissionDecision[] = [];
   const tools = await registryFor({ cwd: os.tmpdir() });
