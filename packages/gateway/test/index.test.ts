@@ -717,25 +717,51 @@ const hangingPolicy = () => ({
   }),
 });
 
-test('a policy that never answers is the turn\'s own time, not a person\'s, and the limit stops it', async () => {
+test('a policy that never answers is the turn\'s own time, not a person\'s, and the limit stops it', async (t) => {
   const home = await newHome();
   await writeSoul(home, 'ava.md', '---\nname: Ava\nprovider: openai\nmodel: model-a\n---\n\nYou are Ava.\n');
   const fetchImpl = (async () => openAiToolCall('memory_recall', { query: 'hi' })) as typeof fetch;
   const asked: string[] = [];
+  let policyAsked!: () => void;
+  const reachedPolicy = new Promise<void>((resolve) => { policyAsked = resolve; });
+  // The test owns the clock, as the daemon-stop test below does. On real
+  // time, a runner slow to reach the tool call spent the whole limit
+  // before the policy was asked, and the test failed without testing
+  // anything. Now the limit can only run out once the policy is holding
+  // the turn, and a policy wait that paused the turn's clock would leave
+  // the turn running past the tick, which the hang guard reports.
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const gateway = createGateway({
     env: { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl },
     idleTimeoutMs: 0,
     turnTimeLimitMs: 300,
-    approvals: { approve: (context) => { asked.push(context.call.toolName); return hangingPolicy().approve(context); } },
+    approvals: {
+      approve: (context) => {
+        asked.push(context.call.toolName);
+        policyAsked();
+        return hangingPolicy().approve(context);
+      },
+    },
   });
   await gateway.start();
   try {
-    await assert.rejects(
-      () => gateway.dispatch({ sessionId: 'policy-1', agentId: 'ava', userMessage: 'echo' }),
-      (error: Error) => error instanceof RunAbortedError && /time limit of 300ms/.test(error.message),
-    );
+    const turn = gateway.dispatch({ sessionId: 'policy-1', agentId: 'ava', userMessage: 'echo' }).catch((error: unknown) => error);
+    const guard = (what: string) => new Promise<string>((resolve) => realSetTimeout(() => resolve(what), 5_000));
+    assert.equal(await Promise.race([reachedPolicy.then(() => 'asked'), guard('never asked')]), 'asked');
     assert.deepEqual(asked, ['memory.recall'], 'the policy was asked, and it is what hung');
+    let ended = false;
+    void turn.then(() => { ended = true; });
+    t.mock.timers.tick(299);
+    for (let hop = 0; hop < 5; hop += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(ended, false, 'not before the limit');
+    t.mock.timers.tick(1);
+    const outcome = await Promise.race([turn, guard('still running')]);
+    assert.ok(outcome instanceof RunAbortedError && /time limit of 300ms/.test(outcome.message), String(outcome));
   } finally {
+    t.mock.timers.reset();
     await gateway.stop();
   }
 });
