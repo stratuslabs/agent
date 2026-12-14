@@ -143,8 +143,9 @@ export const parseCommand = (argv: string[], env: CliEnvironment = {}): ParsedCo
   }
 
   // `schedule` and `plugin` are commands only with an action after them
-  // (`schedule list`), but their help is the family's, like `skill --help`.
-  if ((command === 'schedule' || command === 'plugin') && (rest[0] === '--help' || rest[0] === '-h')) {
+  // (`schedule list`), but their help is the family's, like `skill --help`,
+  // and so is the family's name typed alone.
+  if ((command === 'schedule' || command === 'plugin') && (rest[0] === undefined || rest[0] === '--help' || rest[0] === '-h')) {
     return { command: 'help' };
   }
 

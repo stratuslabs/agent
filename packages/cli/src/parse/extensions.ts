@@ -139,7 +139,7 @@ export const parseTemplateCommand = (rest: string[]): ParsedTemplateAddCommand |
 
 export const parseSkillCommand = (rest: string[]): ParsedSkillAddCommand | ParsedSkillValidateCommand | ParsedSkillReloadCommand | ParsedHelpCommand => {
   const [subcommand, ...skillRest] = rest;
-  if (subcommand === '--help' || subcommand === '-h') {
+  if (subcommand === undefined || subcommand === '--help' || subcommand === '-h') {
     return { command: 'help' };
   }
   if (subcommand === 'validate') {
@@ -186,7 +186,7 @@ export const parseSkillCommand = (rest: string[]): ParsedSkillAddCommand | Parse
     return parsed;
   }
   if (subcommand !== 'add') {
-    throw new Error(`Unknown skill subcommand: ${subcommand ?? '(missing)'}. Try: stratus skill add <source>, stratus skill validate <path>, stratus skill reload, stratus skills`);
+    throw new Error(`Unknown skill subcommand: ${subcommand}. Try: stratus skill add <source>, stratus skill validate <path>, stratus skill reload, stratus skills`);
   }
 
   let source: string | undefined;

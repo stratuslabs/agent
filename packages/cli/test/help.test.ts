@@ -157,6 +157,30 @@ test('every word the help resolves runs as --help', async () => {
   }
 });
 
+test('a command family typed on its own prints its usage, as its --help does', async () => {
+  // Typing a family's name alone (`stratus memory`) is how people look
+  // around a CLI. Every family answers it with the usage its --help
+  // prints, never with an error about a subcommand nobody typed.
+  const commands = sectionNames(HELP_TEXT, 'Commands:');
+  const families = new Set([
+    ...commands.filter((name) => name.includes(' ')).map((name) => name.split(' ')[0] ?? ''),
+    // Only `schedule list`/`cancel` and `plugin list` run; the help lists
+    // them as `schedules` and `plugins`.
+    'schedule', 'plugin',
+  ].filter((word) => !commands.includes(word)));
+  assert.ok(families.has('agent') && families.has('skill') && families.has('memory'), [...families].join(' '));
+  const answered: string[] = [];
+  for (const family of families) {
+    const bare = await run([family]);
+    const help = await run([family, '--help']);
+    assert.ok(help.exitCode === 0 && help.stdout.startsWith('Usage:'), `stratus ${family} --help`);
+    answered.push(bare.exitCode === 0 && bare.stderr === '' && bare.stdout === help.stdout
+      ? `${family}: usage`
+      : `${family}: exit ${bare.exitCode}, ${bare.stderr.split('\n')[0]}`);
+  }
+  assert.deepEqual(answered, [...families].map((family) => `${family}: usage`));
+});
+
 test('every command in the help has a help of its own, and every option is in one', async () => {
   const commands = sectionNames(HELP_TEXT, 'Commands:');
   assert.ok(commands.length > 40, `read the Commands section (${commands.length})`);
