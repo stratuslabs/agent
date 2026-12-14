@@ -853,7 +853,7 @@ test('message.read reads the direct message its own session is in, and every oth
   }
 });
 
-test('a slow DM lookup before message.read holds the watchdog on a provider that hosts its own loop', async () => {
+test('a slow DM lookup before message.read holds the watchdog on a provider that hosts its own loop', async (t) => {
   // The refusal check runs before any tool event, so on a streaming
   // provider that hosts its own loop nothing tells the watchdog a tool is
   // being judged. A channel lookup slower than the idle timeout must not
@@ -867,6 +867,11 @@ test('a slow DM lookup before message.read holds the watchdog on a provider that
   );
   const IDLE_MS = 300;
   let toolText = '';
+  // The test says when the lookup answers.
+  let lookupAsked!: () => void;
+  const lookingUp = new Promise<void>((resolve) => { lookupAsked = resolve; });
+  let answerLookup!: () => void;
+  const lookupAnswer = new Promise<void>((resolve) => { answerLookup = resolve; });
   const queryFn = ((params: { options?: unknown }) => {
     const options = params.options as {
       mcpServers?: Record<string, {
@@ -899,7 +904,8 @@ test('a slow DM lookup before message.read holds the watchdog on a provider that
             async start() {},
             async stop() {},
             async conversationKindFor() {
-              await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 3));
+              lookupAsked();
+              await lookupAnswer;
               return 'direct';
             },
             async readConversation() {
@@ -910,6 +916,12 @@ test('a slow DM lookup before message.read holds the watchdog on a provider that
       }),
     },
   });
+  // The test owns the clock. On real time the watchdog also covered the
+  // hosted path's setup before its first delta, and a loaded runner spent
+  // all 300 ms there, so the turn failed before the lookup began. Now time
+  // passes only while the lookup is running.
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const gateway = createGateway({
     env: { homeDir: home, cwd: home, processEnv: {}, queryFn },
     idleTimeoutMs: IDLE_MS,
@@ -921,10 +933,22 @@ test('a slow DM lookup before message.read holds the watchdog on a provider that
   });
   await gateway.start();
   try {
-    const session = await gateway.dispatch({ sessionId: 'slow-kind-1', agentId: 'ava', userMessage: 'read D123' });
+    const turn = gateway.dispatch({ sessionId: 'slow-kind-1', agentId: 'ava', userMessage: 'read D123' }).catch((error: unknown) => error);
+    const guard = (what: string) => new Promise<string>((resolve) => realSetTimeout(() => resolve(what), 5_000));
+    assert.equal(await Promise.race([lookingUp.then(() => 'looking up'), guard('never looked up')]), 'looking up');
+    // The lookup outlasts the idle timeout three times over.
+    t.mock.timers.tick(IDLE_MS * 3);
+    for (let hop = 0; hop < 5; hop += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    answerLookup();
+    const outcome = await Promise.race([turn, guard('still running')]);
+    assert.ok(typeof outcome === 'object' && outcome !== null && 'status' in outcome, String(outcome));
+    const session = outcome as Awaited<ReturnType<typeof gateway.dispatch>>;
     assert.equal(session.status, 'completed', `session failed: ${session.lastError ?? ''}`);
     assert.match(toolText, /approval cannot unlock/);
   } finally {
+    t.mock.timers.reset();
     await gateway.stop();
   }
 });
