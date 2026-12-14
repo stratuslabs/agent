@@ -97,6 +97,29 @@ test('whole records ahead of the cut in one write are kept: over-marking is the 
   assert.deepEqual(await ledger.snapshot('ava'), { '/tree/a.md': 'external', '/tree/b.md': 'external' });
 });
 
+test('a record that landed whole but for its newline stands: a peer may already have written on the strength of it', async (t) => {
+  const { home, ledger } = await setup();
+  await ledger.recordWrite('ava', '/notes/first.md', 'external');
+  // A second process over the same workspace reads the ledger between the
+  // cut write and its recovery, finds the path already labelled, records
+  // nothing and goes on to write the file.
+  const peer = createFileLedger((agentId) => path.join(home, agentId));
+  await cutNextRecordWrite(t, {
+    keep: (length) => length - 1,
+    after: () => peer.recordWrite('ava', '/notes/second.md', 'external'),
+  });
+  await assert.rejects(() => ledger.recordWrite('ava', '/notes/second.md', 'external'), /Short write/);
+  t.mock.restoreAll();
+
+  assert.deepEqual(await ledger.snapshot('ava'), { '/notes/first.md': 'external', '/notes/second.md': 'external' });
+  await ledger.recordWrite('ava', '/notes/third.md', 'unknown');
+  assert.deepEqual(await peer.snapshot('ava'), {
+    '/notes/first.md': 'external',
+    '/notes/second.md': 'external',
+    '/notes/third.md': 'unknown',
+  });
+});
+
 test('a write that landed nothing leaves the ledger byte for byte as it was', async (t) => {
   const { ledger, file } = await setup();
   await ledger.recordWrite('ava', '/notes/first.md', 'external');

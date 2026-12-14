@@ -265,6 +265,16 @@ const openLedger = async (filePath: string, flags: number, mode?: number): Promi
   }
 };
 
+/** Whether `parseLedger` would take this line as it is, so a reader may already have relied on it. */
+const readsWhole = (line: Buffer): boolean => {
+  try {
+    JSON.parse(line.toString('utf8'));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * After a ledger write that landed only part of its bytes (a full disk, a
  * file-size limit) or failed partway, overwrites the torn record left at the
@@ -276,7 +286,11 @@ const openLedger = async (filePath: string, flags: number, mode?: number): Promi
  * Only bytes this write is known to have put there: everything past
  * `sizeBefore` has to be the start of `sent`, so a peer's record that landed
  * first is never touched, and only the piece after the last whole record in
- * it, since a whole record over-marks at worst. Spaces rather than a cut: a
+ * it, since a whole record over-marks at worst. A last record that landed
+ * whole but for its newline is whole too: `parseLedger` already takes it,
+ * so a peer may have read the label and written the file on the strength of
+ * it, and blanking it would leave that file unlabelled. It is left as it is,
+ * and the next record starts on a line of its own. Spaces rather than a cut: a
  * peer may append at any moment, and appends never rewrite bytes that are
  * already there, so overwriting can't lose its record where truncating
  * could; a blank line is skipped, and a record appended after the blanks
@@ -298,7 +312,7 @@ const blankTornRecord = async (handle: FileHandle, filePath: string, sizeBefore:
       return;
     }
     const keep = region.lastIndexOf(0x0a) + 1;
-    if (keep === landed) {
+    if (keep === landed || readsWhole(region.subarray(keep))) {
       return;
     }
     const writer = await openLedger(filePath, constants.O_WRONLY);
