@@ -5,8 +5,11 @@ always-on daemon into agents that act on their own:
 
 - **`schedule.every` / `schedule.at`** — recurring (an interval like
   `"30m"` or a five-field cron expression, local time) or one-shot
-  (ISO-8601, in the future; a day its month doesn't have, like
-  `2031-02-30`, is refused rather than rolled into the next month), with
+  (ISO-8601 with a time, in the future, in the host's local time unless
+  it ends in `Z` or an offset; a date with no time, or a shape like
+  `01/02/2031` that reads differently by locale, is refused, and so is a
+  day its month doesn't have, like `2031-02-30`, rather than rolled into
+  the next month), with
   the prompt each firing runs and, optionally, the
   destination its reports are pre-authorized to post to.
 - **`schedule.on`** — an event trigger: when a signed delivery from an

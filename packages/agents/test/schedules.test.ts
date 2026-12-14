@@ -577,6 +577,50 @@ test('schedule.at refuses a date its month does not have instead of rolling it i
   assert.equal(handle.created.length, 5);
 });
 
+test('schedule.at takes an ISO-8601 time, not a bare date or a shape Date reads its own way', async () => {
+  const handle = fakeHandle();
+  const at = toolNamed(createScheduleTools(handle), 'schedule.at');
+  const session = sessionFor('ava');
+  // A date alone is midnight UTC to Date (the evening before, west of
+  // Greenwich), or local midnight once it has slashes or one-digit parts:
+  // either way a time nobody named.
+  for (const text of ['2031-03-01', '2031/03/01', '2031-3-1', ' 2031-03-01 ']) {
+    await assert.rejects(
+      () => at.execute({ at: text, prompt: 'x' }, session),
+      (error: Error) => error.message.startsWith(`${text.trim()} names a day but no time. Add one, like 2026-09-01T09:00:00`),
+      text,
+    );
+  }
+  // Shapes Date reads by its own rules: month and day in either order, a
+  // bare year, words (which still roll a missing day into the next month).
+  // And a date that is no day at all is not one missing its time.
+  for (const text of ['01/02/2031', '01/02/2031 07:00', '2031', 'Feb 30 2031 7:00', 'March 3 2031 9:00', 'Mon, 03 Mar 2031 07:00:00 GMT', '2031-13-01']) {
+    await assert.rejects(
+      () => at.execute({ at: text, prompt: 'x' }, session),
+      (error: Error) => error.message === `Not a timestamp: "${text}". Use ISO-8601, e.g. 2026-09-01T07:00:00.`,
+      text,
+    );
+  }
+  assert.equal(handle.created.length, 0);
+
+  // Each ISO shape with a time still schedules, read as before.
+  const accepted = [
+    '2031-03-01T07:00',
+    '2031-03-01 07:00',
+    '2031/03/01 07:00',
+    '2031-3-1 07:00',
+    '2031-03-01T07:00:00.5',
+    '2031-03-01T07:00:00+0500',
+    '2031-03-01T07:00:00-05:00',
+    '2031-03-01t07:00z',
+  ];
+  for (const text of accepted) {
+    await at.execute({ at: text, prompt: 'x' }, session);
+    assert.equal((handle.created.at(-1)?.cadence as { at: string }).at, new Date(text).toISOString(), text);
+  }
+  assert.equal(handle.created.length, accepted.length);
+});
+
 test('schedule.list and schedule.cancel act as the calling agent, never another', async () => {
   const records: ScheduleRecord[] = [
     {
