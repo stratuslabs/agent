@@ -502,6 +502,27 @@ const typeOf = (value: JsonValue): string => {
 const typeMatches = (expected: string, actual: string): boolean =>
   expected === actual || (expected === 'number' && actual === 'integer');
 
+// What a refusal tells the operator, in the words they'd use. A type
+// outside JSON Schema's fails every value, so it is named as written.
+const EXPECTED_WORDS: Record<string, string> = {
+  integer: 'a whole number',
+  number: 'a number',
+  string: 'a string',
+  boolean: 'true or false',
+  object: 'an object',
+  array: 'an array',
+  null: 'null',
+};
+
+// What was found, never the value itself: a mistyped setting can hold a token.
+const foundWords = (value: JsonValue, expected: string): string => {
+  if (typeof value === 'boolean') return String(value);
+  if (typeof value === 'number') {
+    return expected === 'integer' && !Number.isInteger(value) ? 'a number with a fraction' : 'a number';
+  }
+  return EXPECTED_WORDS[typeOf(value)] ?? typeOf(value);
+};
+
 /**
  * Check a config block against the manifest's schema.
  *
@@ -529,7 +550,10 @@ export const validateAgainstSchema = (
   }
 
   if (typeof schema.type === 'string' && !typeMatches(schema.type, typeOf(value))) {
-    throw new PluginConfigError(`${where} must be a ${schema.type}; got ${typeOf(value)}.`);
+    const expected = Object.hasOwn(EXPECTED_WORDS, schema.type)
+      ? EXPECTED_WORDS[schema.type]
+      : `of type ${JSON.stringify(schema.type)}`;
+    throw new PluginConfigError(`${where} must be ${expected}; got ${foundWords(value, schema.type)}.`);
   }
 
   if (Array.isArray(value) && schema.items !== undefined && isObject(schema.items)) {

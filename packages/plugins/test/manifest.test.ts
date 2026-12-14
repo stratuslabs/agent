@@ -122,11 +122,11 @@ test('a config block is validated against the manifest schema, per-agent entries
   assert.throws(() => validatePluginConfig(manifest, { enabled: true }), /missing required setting "roots"/);
   assert.throws(
     () => validatePluginConfig(manifest, { roots: 'everything' }),
-    /must be a array/,
+    /must be an array; got a string\./,
   );
   assert.throws(
     () => validatePluginConfig(manifest, { roots: ['~/notes'], maxBytes: 'lots' }),
-    /must be a integer/,
+    /must be a whole number; got a string\./,
   );
   assert.throws(
     () => validatePluginConfig(manifest, { roots: ['~/notes'], rooots: [] }),
@@ -139,6 +139,60 @@ test('a config block is validated against the manifest schema, per-agent entries
     () => validatePluginConfig(manifest, { roots: ['~/notes'], agents: { ava: { maxBytes: 'lots' } } }),
     PluginConfigError as never,
   );
+});
+
+test('a setting of the wrong type is told what it should be in plain words', () => {
+  const manifest = manifestOf({
+    pluginVersion: 1,
+    contributes: { tools: [{ name: 'fs.read', risk: 'safe' }] },
+    config: {
+      type: 'object',
+      properties: {
+        maxBytes: { type: 'integer' },
+        ratio: { type: 'number' },
+        cwd: { type: 'string' },
+        verbose: { type: 'boolean' },
+        servers: { type: 'object' },
+        roots: { type: 'array', items: { type: 'string' } },
+        // Not a JSON Schema type; every value fails it, so it is named as written.
+        id: { type: 'uuid' },
+      },
+    },
+  });
+  const where = 'plugins["stratus-plugin-example"]';
+  const refusals: Array<[string, unknown, string]> = [
+    ['maxBytes', 0.5, 'must be a whole number; got a number with a fraction.'],
+    ['maxBytes', 'lots', 'must be a whole number; got a string.'],
+    ['ratio', 'half', 'must be a number; got a string.'],
+    ['cwd', 7, 'must be a string; got a number.'],
+    ['cwd', 1.5, 'must be a string; got a number.'],
+    ['cwd', true, 'must be a string; got true.'],
+    ['cwd', null, 'must be a string; got null.'],
+    ['cwd', [], 'must be a string; got an array.'],
+    ['cwd', {}, 'must be a string; got an object.'],
+    ['verbose', 'yes', 'must be true or false; got a string.'],
+    ['servers', 'everything', 'must be an object; got a string.'],
+    ['roots', 'everything', 'must be an array; got a string.'],
+    ['id', 'abc', 'must be of type "uuid"; got a string.'],
+  ];
+  for (const [key, value, message] of refusals) {
+    assert.throws(
+      () => validatePluginConfig(manifest, { [key]: value } as never),
+      { name: 'PluginConfigError', message: `${where}.${key} ${message}` },
+      `${key}: ${JSON.stringify(value)}`,
+    );
+  }
+  // Inside a list and a per-agent entry the same words, under their own path.
+  assert.throws(
+    () => validatePluginConfig(manifest, { roots: ['~/notes', 7] }),
+    { message: `${where}.roots[1] must be a string; got a number.` },
+  );
+  assert.throws(
+    () => validatePluginConfig(manifest, { agents: { ava: { maxBytes: 2.5 } } }),
+    { message: `${where}.agents.ava.maxBytes must be a whole number; got a number with a fraction.` },
+  );
+  // What passes is unchanged: a whole number is a number, and 1.0 is whole.
+  validatePluginConfig(manifest, { maxBytes: 1.0, ratio: 3, cwd: '~', verbose: false, servers: {}, roots: [] });
 });
 
 test('a key a plugin names is merged per name, with the agent winning, and the rest still replace', () => {

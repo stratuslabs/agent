@@ -10273,7 +10273,7 @@ test('setup says an already-enabled block stays enabled when its settings fail p
   });
 
   assert.equal(exitCode, 0);
-  assert.match(output.stdout, /is still enabled in your config, and a daemon would refuse these settings: .*maxBytes must be a integer/);
+  assert.match(output.stdout, /is still enabled in your config, and a daemon would refuse these settings: .*maxBytes must be a whole number/);
   assert.match(output.stdout, /switch the plugin off here so a daemon stops trying to load it/);
   // The sentence this replaces, which described the block as off while the
   // saved config went on enabling it.
@@ -10312,7 +10312,7 @@ test('setup will not enable a plugin whose preserved settings fail its manifest'
   });
 
   assert.equal(exitCode, 0);
-  assert.match(output.stdout, /a daemon would refuse these settings: plugins\["@stratusagent\/tool-shell"\]\.timeoutMs must be a integer/);
+  assert.match(output.stdout, /a daemon would refuse these settings: plugins\["@stratusagent\/tool-shell"\]\.timeoutMs must be a whole number; got a string\./);
   // The claim the refusal replaces — the plugin is not enabled, so nothing
   // is callable and the grant line must not have run.
   assert.doesNotMatch(output.stdout, /is enabled/);
@@ -10351,7 +10351,7 @@ test('setup refuses to enable a plugin whose preserved settings a daemon would r
   assert.match(output.stdout, /Setup does not enable it: it needs a servers block/);
   // The loader's own words, not a shape test written here: `stratus plugins`
   // reports this same sentence about this same block.
-  assert.match(output.stdout, /A daemon would refuse the block you have: plugins\["@stratusagent\/plugin-mcp"\]\.servers must be a object/);
+  assert.match(output.stdout, /A daemon would refuse the block you have: plugins\["@stratusagent\/plugin-mcp"\]\.servers must be an object/);
   const config = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8'));
   assert.deepEqual(config.plugins['@stratusagent/plugin-mcp'], { enabled: false, servers: 'invalid' });
 });
