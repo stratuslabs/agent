@@ -62,6 +62,48 @@ test('a response is cut off at the byte cap rather than read whole', async (t) =
   assert.ok(response.body.length < 50_000);
 });
 
+test('the byte cap counts UTF-8 bytes and cuts between characters, wherever the chunk that crosses it starts', async (t) => {
+  // Each write is its own chunk on the way in (the server waits between
+  // them), so the cap is crossed in the first chunk and in a later one.
+  const serve = async (writes: string[]): Promise<number> => {
+    const server = http.createServer(async (_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+      for (const write of writes) {
+        response.write(write);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      response.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    return (server.address() as AddressInfo).port;
+  };
+  const cases: Array<{ writes: string[]; maxBytes: number; expected: string }> = [
+    // Two bytes a letter: 1,001 bytes hold 500 of them, not 1,001.
+    { writes: ['\u00e9'.repeat(5_000)], maxBytes: 1_001, expected: '\u00e9'.repeat(500) },
+    // Three bytes a character, and a cap they fill exactly.
+    { writes: ['\u65e5'.repeat(1_000)], maxBytes: 99, expected: '\u65e5'.repeat(33) },
+    // Four bytes and two UTF-16 units an emoji: nine bytes hold two, and
+    // never the first half of a third.
+    { writes: ['\u{1f600}'.repeat(100)], maxBytes: 9, expected: '\u{1f600}'.repeat(2) },
+    // The bytes already read count against the cap.
+    { writes: ['a'.repeat(7), '\u{1f600}'.repeat(100)], maxBytes: 13, expected: `${'a'.repeat(7)}\u{1f600}` },
+    // Room for less than one character keeps none of it.
+    { writes: ['a', '\u{1f600}'.repeat(10)], maxBytes: 4, expected: 'a' },
+  ];
+  for (const { writes, maxBytes, expected } of cases) {
+    const port = await serve(writes);
+    const response = await requestThroughPolicy(`http://localhost:${port}/text`, {
+      policy: { allowedHosts: ['localhost'] },
+      maxBytes,
+    });
+    assert.equal(response.truncated, true);
+    assert.equal(response.body, expected, `cap ${maxBytes}`);
+    assert.ok(Buffer.byteLength(response.body, 'utf8') <= maxBytes);
+    assert.ok(response.body.isWellFormed());
+  }
+});
+
 test('the browser proxy refuses a request the policy refuses, and forwards one it does not', async (t) => {
   const service = await startInternalService();
   t.after(() => service.close());

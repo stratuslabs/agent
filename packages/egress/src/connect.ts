@@ -102,6 +102,29 @@ export const createPinnedLookup = (policy: EgressPolicy): net.LookupFunction => 
   return lookup;
 };
 
+/**
+ * The longest start of `text` that fits in `allowance` bytes of UTF-8, cut
+ * between characters. Not `text.slice(0, allowance)`: that counts UTF-16
+ * units, so a page in Japanese kept three times its cap, and a cut that
+ * landed inside an emoji left half of it at the end of the body.
+ */
+const wholeCharactersWithin = (text: string, allowance: number): string => {
+  let end = 0;
+  let used = 0;
+  while (end < text.length) {
+    const point = text.codePointAt(end)!;
+    // A lone surrogate weighs what `Buffer.byteLength` gives it: the three
+    // bytes of the U+FFFD it is written as.
+    const weight = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+    if (used + weight > allowance) {
+      break;
+    }
+    used += weight;
+    end += point > 0xffff ? 2 : 1;
+  }
+  return text.slice(0, end);
+};
+
 export interface PolicyRequestOptions {
   policy?: EgressPolicy;
   headers?: Record<string, string>;
@@ -173,7 +196,7 @@ export const requestThroughPolicy = async (
             // Kept to the cap, not to the end of whichever chunk crossed
             // it: a single response can arrive in one piece, and "stop
             // after the chunk that went over" is no cap at all.
-            body += chunk.slice(0, Math.max(0, maxBytes - bytes));
+            body += wholeCharactersWithin(chunk, maxBytes - bytes);
             bytes = maxBytes;
             // Stop the transfer rather than reading a gigabyte into a
             // string we have already decided not to keep.
