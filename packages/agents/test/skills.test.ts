@@ -62,6 +62,35 @@ test('a realistic SKILL.md parses: identity from frontmatter, procedure untouche
   assert.equal(document.body, CODE_REVIEW_SKILL.split('---\n')[2]!.trim());
 });
 
+test('a soul or SKILL.md saved with a UTF-8 byte order mark reads as it would without one', () => {
+  // Some editors start a UTF-8 file with U+FEFF, and readFile(..., 'utf8')
+  // keeps it. With the mark in front, the opening --- was not found: a
+  // soul became a generated agent with no provider or tools list and its
+  // frontmatter in its instructions, and a skill was refused as having no
+  // frontmatter.
+  const BOM = '\uFEFF';
+  const soul = '---\nname: Ava\nid: ava\nprovider: anthropic\ntools:\n  - fs.read\n---\nYou are Ava.\n';
+  for (const text of [soul, soul.replace(/\n/g, '\r\n')]) {
+    const plain = parseSoul(text, { seed: 'ava.md' });
+    const marked = parseSoul(BOM + text, { seed: 'ava.md' });
+    assert.equal(marked.agent.id, 'ava');
+    assert.equal(marked.agent.name, 'Ava');
+    assert.equal(marked.provider, 'anthropic');
+    assert.deepEqual(marked.agent.tools, ['fs.read']);
+    assert.equal(marked.agent.instructions, 'You are Ava.');
+    assert.deepEqual(marked, plain);
+  }
+  // A soul that is all prose keeps no stray mark at the start of its instructions.
+  assert.equal(parseSoul(`${BOM}Always answer in haiku.\n`, { seed: 'haiku' }).agent.instructions, 'Always answer in haiku.');
+
+  const skill = '---\nname: tidy\ndescription: Tidy things.\n---\nSteps.\n';
+  const marked = parseSkillDocument(BOM + skill);
+  assert.equal(marked.name, 'tidy');
+  assert.equal(marked.description, 'Tidy things.');
+  assert.equal(marked.body, 'Steps.');
+  assert.deepEqual(marked, parseSkillDocument(skill));
+});
+
 test('a skill without a description is refused — routing runs on it', () => {
   assert.throws(
     () => parseSkillDocument('---\nname: Vague\n---\n\nSome procedure.'),
