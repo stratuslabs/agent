@@ -36,7 +36,9 @@ const flagOf = (argv: string[]): string => argv.at(-1)!;
 
 test('every number option refuses what only Number() reads as a number, naming the option and the value', () => {
   for (const { argv } of [...WHOLE, ...SECONDS]) {
-    for (const value of [' ', ' 5', '5 ', '0x10', '0b11', '1e2', '+3', '-1', '-0', 'Infinity', '1_000', 'ten']) {
+    // Enough digits to overflow a double read as Infinity, which would lift
+    // `--max-turns`' ceiling instead of setting one.
+    for (const value of [' ', ' 5', '5 ', '0x10', '0b11', '1e2', '+3', '-1', '-0', 'Infinity', '1_000', 'ten', '9'.repeat(309), `${'9'.repeat(309)}.5`]) {
       assert.throws(
         () => parse([...argv, value]),
         (error: Error) => error.message.startsWith(`Invalid value for ${flagOf(argv)}: ${value}. Use `),
