@@ -2,7 +2,7 @@
  * `stratus setup`, `stratus agent new` and `stratus agents`: making agents
  * and listing them.
  */
-import { type ParsedHelpCommand, pluralListRest, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, pluralListRest, readFormatValue, readOptionValue, unexpectedToken } from './shared.ts';
 
 export interface ParsedSetupCommand {
   command: 'setup';
@@ -57,7 +57,7 @@ export const parseAgentsCommand = (command: 'agents' | 'agent', rest: string[]):
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${argument}`);
+    throw unexpectedToken(argument);
   }
   if (token !== undefined && gateway === undefined) {
     throw new Error('--token only applies with --gateway.');
@@ -106,7 +106,7 @@ export const parseAgentCommand = (rest: string[]): ParsedAgentNewCommand | Parse
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
 
   return {
@@ -133,7 +133,7 @@ export const parseSetupCommand = (rest: string[]): ParsedSetupCommand | ParsedHe
       index += 1;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
 
   return { command: 'setup', ...(configPath ? { configPath } : {}) };

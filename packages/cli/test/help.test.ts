@@ -235,6 +235,7 @@ test('a usage error prints the error and one line pointing at that command\'s he
     [['memory', 'list', '--trust', 'nope'], 'Unsupported trust level: nope. Use one of user, agent, unknown, external.', 'stratus memory list --help'],
     [['agent', 'delete'], 'Unknown agent subcommand: delete. Try: stratus agent new, stratus agent list', 'stratus agent --help'],
     [['schedule', 'list', '--bogus'], 'Unknown option: --bogus', 'stratus schedule list --help'],
+    [['logs', 'atlas'], 'Unexpected argument: atlas', 'stratus logs --help'],
     // The family exists, so the error names the word after it, as `agent` does.
     [['schedule', 'bogus'], 'Unknown schedule subcommand: bogus. Try: stratus schedule list, stratus schedule cancel <id>', 'stratus schedule --help'],
     [['plugin', 'bogus'], 'Unknown plugin subcommand: bogus. Try: stratus plugin list', 'stratus plugin --help'],
@@ -394,4 +395,25 @@ test('every flag a command accepts is an option in that command\'s help', async 
     }
   }
   assert.deepEqual(missing, [], 'a flag the command takes that `stratus <command> --help` does not list as an option');
+});
+
+// An option is a word with dashes. Calling a bare word one (`stratus logs
+// atlas` saying `Unknown option: atlas`) sends whoever typed an agent id
+// looking for a flag they never wrote. A command that takes no word says
+// it got one it didn't expect, as `stratus sessions atlas` always has.
+test('a word a command does not take is not called an option', () => {
+  const misnamed: string[] = [];
+  for (const forms of Object.values(COMMAND_FORMS)) {
+    for (const form of forms) {
+      try {
+        parseCommand([...form, 'atlas']);
+      } catch (error) {
+        const { message } = error as Error;
+        if (message.startsWith('Unknown option')) {
+          misnamed.push(`${[...form, 'atlas'].join(' ')}: ${message}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(misnamed, []);
 });

@@ -13,6 +13,7 @@ import {
   readNumberOption,
   readOptionValue,
   readPromptFromEnvironment,
+  unexpectedToken,
 } from './shared.ts';
 
 export interface ParsedRunCommand {
@@ -98,7 +99,7 @@ export const parseChatCommand = (rest: string[]): ParsedChatCommand | ParsedHelp
       parsed.events = true;
       continue;
     }
-    throw new Error(`Unknown option: ${token}`);
+    throw unexpectedToken(token);
   }
   return parsed;
 };
