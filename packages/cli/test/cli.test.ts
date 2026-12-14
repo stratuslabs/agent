@@ -2359,7 +2359,7 @@ test('runCli chat holds one session across piped turns', async () => {
   assert.match(output.stdout, /· using demo\.echo/);
   assert.match(output.stdout, /PLEASE USE THE ECHO TOOL/);
   // Piped transcripts stay plain — no ANSI styling.
-  assert.doesNotMatch(output.stdout, /\[/);
+  assert.doesNotMatch(output.stdout, /\u001b\[/);
 });
 
 test('run names a skipped project config once and says why in its own words', async () => {
