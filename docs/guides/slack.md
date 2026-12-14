@@ -239,7 +239,10 @@ machines, turn on `agentMentions`:
   agent id, or one listed in `team`, by its name there, in any case. The
   name anywhere else, inside code or a link, or the agent's own name stays
   plain text. People aren't matched by name; a person is tagged with
-  their `<@U…>`.
+  their `<@U…>`. That tag is in what the agent reads: a real mention of a
+  principal reads `@Name (<@U…>)`, anyone else's `<@U…>`, in a message
+  said to it, one it overhears and a `message.read`, so a typed "@Name"
+  that notified nobody never looks like a tag.
 - The reply goes in the thread the other agent posted in. Each daemon's own
   Slack app hears the mention, so this works across machines.
 - A tag carries the files its sender posted just above it. An agent that

@@ -322,6 +322,17 @@ const mentions = (text: string, botUserId: string): boolean =>
   botUserId.length > 0 && text.includes(`<@${botUserId}>`);
 
 /**
+ * How a real mention reads in the text an agent is shown, in a turn, an
+ * overheard message or a read: the tag itself, `<@U…>`, with the person's
+ * name before it when they may be named (`@Dylan (<@U…>)`). A typed
+ * "@Dylan" is plain text that notified nobody, and only a real tag carries
+ * `<@…>`, so the agent can tell the two apart, and can copy the tag to
+ * bring that person in.
+ */
+const mentionAsRead = (id: string, name?: string): string =>
+  name === undefined ? `<@${id}>` : `@${name} (<@${id}>)`;
+
+/**
  * The users a message's `<@U123>` and `<@U123|name>` mentions name, in
  * order. The classes leave out `<` so that reading crafted text such as
  * `<@<@<@…` stays linear. Slack escapes `<` in message text,
@@ -1493,9 +1504,9 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     }
   };
 
-  // Mentions arrive as <@U123> markup; the model should read names.
   /**
-   * `<@U…>` mentions become `@name` — for principals only. A display name
+   * `<@U…>` mentions gain a name beside the tag (`mentionAsRead`) — for
+   * principals only. A display name
    * is text its owner typed into their profile, and a mention of a member
    * nobody vouched for would otherwise carry that member's words into a
    * turn labelled by its sender alone: an operator's `user` message with a
@@ -1508,18 +1519,20 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     const mentionPattern = /<@([A-Z0-9]+)>/g;
     const ids = [...withoutBot.matchAll(mentionPattern)].map((match) => match[1]).filter((id): id is string => Boolean(id));
     const principals = new Set(connection.config.principals ?? []);
-    let result = withoutBot;
+    const names = new Map<string, string>();
     for (const id of new Set(ids)) {
       if (principals.has(id)) {
-        result = result.replaceAll(`<@${id}>`, `@${boundedDisplayName(await displayNameFor(connection, id))}`);
+        names.set(id, boundedDisplayName(await displayNameFor(connection, id)));
       }
     }
-    return result.trim();
+    // One pass, so a name put in is never itself read as a mention.
+    return withoutBot.replace(mentionPattern, (_whole, id: string) => mentionAsRead(id, names.get(id))).trim();
   };
 
   /**
    * Slack's stored `mrkdwn` as the plain text a read promises
-   * (`ConversationMessage.text`): `<@U…>` mentions, `<#C…|name>` channels,
+   * (`ConversationMessage.text`), except that a `<@U…>` mention keeps its
+   * tag (`mentionAsRead`): `<@U…>` mentions, `<#C…|name>` channels,
    * `<!here>`-style broadcasts, `<!date^…|fallback>` dates, and
    * `<url|label>` links, then the `&lt; &gt; &amp;` escapes, decoded last
    * so text someone typed is never read as markup. A mention is named only
@@ -1562,7 +1575,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         const label = bar === -1 ? undefined : inner.slice(bar + 1);
         if (target.startsWith('@')) {
           const id = target.slice(1);
-          return `@${names.get(id) ?? id}`;
+          return mentionAsRead(id, names.get(id));
         }
         if (target.startsWith('#')) {
           return `#${label || target.slice(1)}`;
