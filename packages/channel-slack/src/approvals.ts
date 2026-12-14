@@ -9,6 +9,7 @@
  * `getGateway()`. Nothing here is public.
  */
 
+import { escapeControlCharacters } from '@stratusagent/core';
 import type { GatewayLike, StratusEvent } from '@stratusagent/core';
 import type { AgentConnection } from './connection.ts';
 import type { PendingApprovalPost } from './pending-posts.ts';
@@ -165,8 +166,8 @@ export const createApprovalPrompts = ({
         // blocks — an approval nobody can read is an approval nobody gives.
         text: escapeSlackText(
           `${agentName} wants to run ${event.call.toolName} (${event.risk})`
-          + `${event.origin ? ` on ${event.origin}` : ''}`
-          + `${taskId ? ` for background task ${taskId}` : ''}`
+          + `${event.origin ? ` on ${escapeControlCharacters(event.origin)}` : ''}`
+          + `${taskId ? ` for background task ${escapeControlCharacters(taskId)}` : ''}`
           + `${invocationSummary ? `: ${invocationSummary}` : ''}.`,
         ),
         ...(thread ? { thread_ts: thread } : {}),
@@ -324,7 +325,7 @@ export const createApprovalPrompts = ({
       ? ` by ${post.approvers.has(event.actor) ? `<@${event.actor}>` : escapeSlackText(event.actor)}`
       : '';
     // The settled line keeps the task, so the record says which job was answered.
-    const task = post.taskId ? `, background task \`${escapeSlackText(post.taskId)}\`` : '';
+    const task = post.taskId ? `, background task \`${escapeSlackText(escapeControlCharacters(post.taskId))}\`` : '';
     const text = `*${escapeSlackText(post.agentName)}* — \`${escapeSlackText(post.toolName)}\` (${post.risk})${task}: ${outcome}${by}.`;
     try {
       await post.connection.web.chat.update({
