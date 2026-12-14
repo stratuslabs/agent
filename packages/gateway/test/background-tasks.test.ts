@@ -87,7 +87,13 @@ const lastUser = (session: Session): string => {
   return typeof message?.content === 'string' ? message.content : '';
 };
 
-const until = async (what: string, check: () => Promise<boolean> | boolean, ms = 5_000): Promise<void> => {
+/**
+ * Polls `check` until it holds. The deadline only turns a hang into a
+ * failure that names what never happened; it is not a speed limit. A
+ * loaded CI runner can stall for seconds: tests here that take 50 to 200 ms
+ * on one run have taken 2.5 to 5 s on another. So it sits well past that.
+ */
+const until = async (what: string, check: () => Promise<boolean> | boolean, ms = 30_000): Promise<void> => {
   const deadline = Date.now() + ms;
   while (!(await check())) {
     if (Date.now() > deadline) {
@@ -317,10 +323,25 @@ const taskGateway = async (options: {
     assert.ok(result, 'the turn called agent.delegate');
     return result;
   };
-  const settled = (taskId: string): Promise<TaskRow> => until(`task ${taskId} to settle`, () => {
-    const row = rows.get(taskId);
-    return row !== undefined && row.delivery !== 'pending';
-  }).then(() => rows.get(taskId)!);
+  /**
+   * Waits until the row's delivery has left `pending`. A timeout says where
+   * the row stood and what the gateway warned, so a settle that gave up and
+   * left the row for the next start reads differently from a slow one.
+   */
+  const settled = async (taskId: string): Promise<TaskRow> => {
+    try {
+      await until(`task ${taskId} to settle`, () => {
+        const row = rows.get(taskId);
+        return row !== undefined && row.delivery !== 'pending';
+      });
+    } catch (error) {
+      const row = rows.get(taskId);
+      const where = row === undefined ? 'no row' : `row ${row.status}, delivery ${row.delivery}`;
+      const said = warnings.length === 0 ? 'none' : warnings.join(' | ');
+      throw new Error(`${error instanceof Error ? error.message : String(error)} (${where}; gateway warnings: ${said})`);
+    }
+    return rows.get(taskId)!;
+  };
   return {
     home,
     gateway,
