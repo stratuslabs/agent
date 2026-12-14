@@ -1,6 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import fsPromises, { mkdtemp, readFile } from 'node:fs/promises';
+import fsPromises, { mkdtemp, open, readFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,8 @@ const entryLine = (id: string, agentId: string, content: string, createdAt: stri
 const noSpace = (): NodeJS.ErrnoException =>
   Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', errno: -28, syscall: 'write' });
 
+const realAppendFile = fsPromises.appendFile;
+
 /**
  * Make the next appendFile to `filePath` write `before` (another writer's
  * record, if any) and then only the first `keep` bytes of its own line, and
@@ -32,16 +34,15 @@ const failNextAppendPartway = (
   keep: number,
   before = '',
 ): (() => void) => {
-  const real = fsPromises.appendFile;
-  const stub = t.mock.method(fsPromises, 'appendFile', async (...args: Parameters<typeof real>) => {
+  const stub = t.mock.method(fsPromises, 'appendFile', async (...args: Parameters<typeof realAppendFile>) => {
     const [file, data, options] = args;
     if (file !== filePath) {
-      return real(...args);
+      return realAppendFile(...args);
     }
     if (before.length > 0) {
-      await real(file, before, options);
+      await realAppendFile(file, before, options);
     }
-    await real(file, Buffer.from(String(data), 'utf8').subarray(0, keep), options);
+    await realAppendFile(file, Buffer.from(String(data), 'utf8').subarray(0, keep), options);
     throw noSpace();
   });
   syncBuiltinESMExports();
@@ -51,7 +52,14 @@ const failNextAppendPartway = (
   };
 };
 
-test('a remember cut short by a full disk is taken back, and every earlier fact still reads', async (t) => {
+/** The file is `intact` followed by `blanked` NUL bytes and nothing else. */
+const assertBlankedAfter = async (filePath: string, intact: Buffer, blanked: number): Promise<void> => {
+  const after = await readFile(filePath);
+  assert.deepEqual(after.subarray(0, intact.length), intact);
+  assert.deepEqual(after.subarray(intact.length), Buffer.alloc(blanked));
+};
+
+test('a remember cut short by a full disk is blanked, and every earlier fact still reads', async (t) => {
   const filePath = path.join(await tempDir(), 'memory.jsonl');
   const store = createFileMemoryStore(filePath);
   await store.append('ava', 'the staging cluster is named tortoise');
@@ -66,7 +74,7 @@ test('a remember cut short by a full disk is taken back, and every earlier fact 
   }
 
   // Nothing of the failed record is left to fuse with the next append.
-  assert.deepEqual(await readFile(filePath), intact);
+  await assertBlankedAfter(filePath, intact, 40);
   assert.equal((await store.list('ava')).entries.length, 2);
   // A fresh store is a daemon restart.
   const restarted = createFileMemoryStore(filePath);
@@ -80,7 +88,7 @@ test('a remember cut short by a full disk is taken back, and every earlier fact 
   );
 });
 
-test('a forget cut short by a full disk is taken back too', async (t) => {
+test('a forget cut short by a full disk is blanked too', async (t) => {
   const filePath = path.join(await tempDir(), 'memory.jsonl');
   const store = createFileMemoryStore(filePath);
   const kept = await store.append('ava', 'the staging cluster is named tortoise');
@@ -93,17 +101,17 @@ test('a forget cut short by a full disk is taken back too', async (t) => {
     restore();
   }
 
-  assert.deepEqual(await readFile(filePath), intact);
+  await assertBlankedAfter(filePath, intact, 12);
   assert.deepEqual((await store.list('ava')).entries.map((entry) => entry.id), [kept.id]);
 });
 
-test('a record another writer appended first is never cut, even when this append tore', async (t) => {
+test('a record another writer appended first is never touched, even when this append tore', async (t) => {
   const filePath = path.join(await tempDir(), 'memory.jsonl');
   const store = createFileMemoryStore(filePath);
   await store.append('ava', 'the staging cluster is named tortoise');
   const intact = await readFile(filePath, 'utf8');
   // A second process's append that landed between this one's look at the
-  // file and its own write: only bytes this append wrote may be taken back.
+  // file and its own write: only bytes this append wrote may be blanked.
   const other = entryLine('ava:memory:other', 'ava', 'written by another process', '2026-12-14T05:00:00.000Z');
 
   // Longer than the other record and the torn piece together, so only the
@@ -118,6 +126,54 @@ test('a record another writer appended first is never cut, even when this append
 
   const after = await readFile(filePath, 'utf8');
   assert.ok(after.startsWith(`${intact}${other}`), 'the other writer’s record is still in the file');
+});
+
+test('a record another writer appends while the torn piece is being blanked survives it', async (t) => {
+  const filePath = path.join(await tempDir(), 'memory.jsonl');
+  const store = createFileMemoryStore(filePath);
+  await store.append('ava', 'the staging cluster is named tortoise');
+  const other = entryLine('ava:memory:other', 'ava', 'written by another process', '2026-12-14T05:00:00.000Z');
+
+  // The other append completes right after recovery has read the torn piece
+  // back and before it acts on it: the moment a cut back to the old size
+  // would take the other record with it.
+  let failed = false;
+  let landed = false;
+  const probe = await open(filePath, 'r');
+  const handleProto = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => Promise<unknown> };
+  await probe.close();
+  const realRead = handleProto.read;
+  t.mock.method(handleProto, 'read', async function (this: unknown, ...args: unknown[]) {
+    const result = await realRead.apply(this, args);
+    if (failed && !landed) {
+      landed = true;
+      await realAppendFile(filePath, other);
+    }
+    return result;
+  });
+  const stub = t.mock.method(fsPromises, 'appendFile', async (...args: Parameters<typeof realAppendFile>) => {
+    const [file, data, options] = args;
+    if (file !== filePath || failed) {
+      return realAppendFile(...args);
+    }
+    failed = true;
+    await realAppendFile(file, Buffer.from(String(data), 'utf8').subarray(0, 40), options);
+    throw noSpace();
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(() => store.append('ava', 'a fact the disk had no room for'), { code: 'ENOSPC' });
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
+
+  assert.ok(landed, 'the other append ran during recovery');
+  assert.ok((await readFile(filePath, 'utf8')).endsWith(other), 'the other writer’s record is still in the file');
+  assert.deepEqual(
+    (await createFileMemoryStore(filePath).list('ava')).entries.map((entry) => entry.content).sort(),
+    ['the staging cluster is named tortoise', 'written by another process'],
+  );
 });
 
 test('an append that wrote nothing before the disk filled leaves the file as it was', async (t) => {
@@ -144,7 +200,7 @@ test('an append that landed whole before it failed keeps its record', async (t) 
   const intact = await readFile(filePath, 'utf8');
 
   // Every byte written, then a failure (a close that reported EIO, say):
-  // the record is whole and readable, so there is nothing to take back.
+  // the record is whole and readable, so there is nothing to blank.
   const restore = failNextAppendPartway(t, filePath, Number.MAX_SAFE_INTEGER);
   try {
     await assert.rejects(() => store.append('ava', 'deploys go out on Tuesdays'), { code: 'ENOSPC' });

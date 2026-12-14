@@ -172,7 +172,7 @@ export const memoryAppendNeedsNewline = async (filePath: string): Promise<boolea
 };
 
 /**
- * Append one line to a memory file, and take back what a failed append wrote.
+ * Append one line to a memory file, and blank what a failed append wrote.
  *
  * A full disk (ENOSPC) or a file-size limit (EFBIG) can stop an append
  * partway: `appendFile` rejects with part of the line already in the file.
@@ -187,7 +187,7 @@ const appendMemoryLine = async (filePath: string, line: string): Promise<void> =
   try {
     await appendFile(filePath, line, { mode: 0o600 });
   } catch (error) {
-    await takeBackTornAppend(filePath, sizeBefore, Buffer.from(line, 'utf8'));
+    await blankTornAppend(filePath, sizeBefore, Buffer.from(line, 'utf8'));
     throw error;
   }
 };
@@ -204,19 +204,24 @@ const fileSizeOrZero = async (filePath: string): Promise<number> => {
 };
 
 /**
- * Cut the file back to `sizeBefore`, but only when everything past it is a
- * strict prefix of `line`: bytes this append wrote, and not all of them.
- * Ordinary appends take no lock, so another writer's record can land between
- * the size check and the write; then the bytes don't match and the file is
- * left as the failure left it, which is no worse than before. What it can't
- * rule out is a record landing in the moment between that comparison and the
- * cut, which would go with it: one read long, and only after a failed write.
- * Best effort: a failure here leaves the append's own error as the one
- * reported.
+ * Overwrite the piece a failed append left with NUL bytes, which the reader
+ * already skips as a torn write (see `parseOrderedRecords`), keeping any
+ * whole record after them.
+ *
+ * Only when everything past `sizeBefore` is a strict prefix of `line`: bytes
+ * this append wrote, and not all of them. Ordinary appends take no lock, so
+ * another writer's record can land before this one's bytes; then they don't
+ * match and the file is left as the failure left it, as before. Blanked in
+ * place rather than cut off: a record another writer appends after the check
+ * lands past this range, and an append never rewrites bytes already there,
+ * so nothing but this append's own bytes can be touched. Best effort: a
+ * failure here leaves the append's own error as the one reported.
  */
-const takeBackTornAppend = async (filePath: string, sizeBefore: number, line: Buffer): Promise<void> => {
+const blankTornAppend = async (filePath: string, sizeBefore: number, line: Buffer): Promise<void> => {
   let handle;
   try {
+    // Not 'a': a positional write to a file opened for appending lands at
+    // the end on Linux, whatever position it names.
     handle = await open(filePath, 'r+');
   } catch {
     return;
@@ -230,7 +235,7 @@ const takeBackTornAppend = async (filePath: string, sizeBefore: number, line: Bu
     const landed = Buffer.alloc(written);
     const { bytesRead } = await handle.read(landed, 0, written, sizeBefore);
     if (bytesRead === written && landed.equals(line.subarray(0, written))) {
-      await handle.truncate(sizeBefore);
+      await handle.write(Buffer.alloc(written), 0, written, sizeBefore);
     }
   } catch {
     // Left as the failed append left it.
