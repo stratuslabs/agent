@@ -84,7 +84,8 @@ export interface ParsedGrantsCommand {
 }
 
 export const parseCredentialCommand = (command: 'credentials' | 'credential', rest: string[]): ParsedCredentialCommand | ParsedHelpCommand => {
-  const [subcommand, ...credentialRest] = command === 'credentials' ? ['list', ...rest] : rest;
+  // The plural is the listing; `credentials list` says so twice, and lists.
+  const [subcommand, ...credentialRest] = command === 'credentials' ? ['list', ...(rest[0] === 'list' ? rest.slice(1) : rest)] : rest;
   if (subcommand === undefined || subcommand === '--help' || subcommand === '-h') {
     return { command: 'help' };
   }
@@ -96,6 +97,7 @@ export const parseCredentialCommand = (command: 'credentials' | 'credential', re
   let variable: string | undefined;
   let remove = false;
   let format: 'text' | 'json' = 'text';
+  let listExtra: string | undefined;
   for (let index = 0; index < credentialRest.length; index += 1) {
     const token = credentialRest[index];
     if (!token) {
@@ -129,6 +131,12 @@ export const parseCredentialCommand = (command: 'credentials' | 'credential', re
     if (token.startsWith('--')) {
       throw new Error(`Unknown option: ${token}`);
     }
+    // The listing has no filter, so a name after it would be ignored.
+    // Refused after the loop, so a --help anywhere still wins.
+    if (subcommand === 'list') {
+      listExtra ??= token;
+      continue;
+    }
     // `env` takes the name and then the variable.
     if (subcommand === 'env' && name !== undefined && variable === undefined) {
       variable = token;
@@ -140,6 +148,12 @@ export const parseCredentialCommand = (command: 'credentials' | 'credential', re
         : `credential ${subcommand} takes one credential name; got both ${JSON.stringify(name)} and ${JSON.stringify(token)}.`);
     }
     name = token;
+  }
+  if (listExtra !== undefined) {
+    if (command === 'credentials' && (listExtra === 'set' || listExtra === 'remove' || listExtra === 'env')) {
+      throw new Error(`stratus credentials only lists names. Did you mean stratus credential ${listExtra}?`);
+    }
+    throw new Error(`credential list takes no name; it lists every stored credential name, so leave off ${JSON.stringify(listExtra)}.`);
   }
   if (subcommand !== 'list' && name === undefined) {
     throw new Error(`credential ${subcommand} needs a credential name — for a search backend that is search.apiKey.`);

@@ -244,6 +244,8 @@ test('a usage error prints the error and one line pointing at that command\'s he
     [['memory', 'audit', 'ava', '--trust', 'user'], 'Unknown option: --trust', 'stratus memory audit --help'],
     [['memory', 'export', 'ava', '--format', 'json'], 'Unknown option: --format', 'stratus memory export --help'],
     [['credentials', '--agent', 'ava'], 'Unknown option: --agent', 'stratus credentials --help'],
+    [['credential', 'list', 'search.apiKey'], 'credential list takes no name; it lists every stored credential name, so leave off "search.apiKey".', 'stratus credential list --help'],
+    [['credentials', 'remove', 'search.apiKey'], 'stratus credentials only lists names. Did you mean stratus credential remove?', 'stratus credentials --help'],
   ] as const) {
     const result = await run([...argv]);
     assert.equal(result.exitCode, 1, argv.join(' '));
