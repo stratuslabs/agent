@@ -82,6 +82,7 @@ import {
 import { stableNodePath } from '../src/service.ts';
 import {
   ConfigFileError,
+  STATE_MIGRATIONS,
   agentMemoryFilePath,
   agentMemoryPassesFileIn,
   agentMemoryShadowFileIn,
@@ -5307,6 +5308,29 @@ test('runCli serve starts the gateway, prints a ready line, and drains on shutdo
   assert.match(output.stdout, /stratusd ready — no agents yet/);
   assert.match(output.stdout, /draining in-flight turns/);
   assert.match(output.stdout, /stratusd stopped/);
+});
+
+test('the first serve on a new home prints no state-migration lines, and still records every migration', async () => {
+  const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-'));
+  const { streams, output } = createStreams();
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 150);
+
+  const code = await runCli({
+    argv: ['serve', '--no-events', '--no-api'],
+    streams,
+    env: { homeDir: serveHome, cwd: serveHome, processEnv: {}, shutdownSignal: controller.signal },
+  });
+
+  assert.equal(code, 0, output.stderr);
+  // Nothing was there to migrate, so there is nothing to report: a line per
+  // migration here reads to a first-time user as if their new home had been
+  // upgraded from something.
+  assert.doesNotMatch(output.stdout + output.stderr, /state migration/);
+  assert.match(output.stdout, /stratusd ready/);
+  // Quiet because there was nothing to do, not because nothing ran.
+  const stamp = JSON.parse(await readFile(path.join(serveHome, '.stratus', 'state.json'), 'utf8')) as { applied: string[] };
+  assert.deepEqual(stamp.applied, STATE_MIGRATIONS.map((migration) => migration.id));
 });
 
 test('parseCommand parses serve options', () => {

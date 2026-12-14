@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { parseSoul } from '@stratusagent/agents';
-import { STATE_SCHEMA_VERSION, createHomeMemoryStore, loadCredentials, loadNamedCredentials, unlistedToolsFor } from '@stratusagent/state';
+import { STATE_MIGRATIONS, STATE_SCHEMA_VERSION, createHomeMemoryStore, loadCredentials, loadNamedCredentials, unlistedToolsFor } from '@stratusagent/state';
 
 import { runCli } from '../src/index.ts';
 
@@ -186,8 +186,14 @@ for (const release of RELEASES) {
     });
 
     if (release === '0.11.0') {
-      // Older than the per-agent layout, so the first start has real work to do.
-      assert.match(first, /state migration 0003-per-agent-state-layout/);
+      // Older than the per-agent layout, so the first start has real work to
+      // do, and says what it moved.
+      assert.match(first, /state migration 0003-per-agent-state-layout: moved 2 session\(s\) into 2 agent store\(s\)/);
+    }
+    // Each line says what that migration changed. One that had nothing to do
+    // here is left out, rather than named by what it would have done.
+    for (const migration of STATE_MIGRATIONS) {
+      assert.ok(!first.includes(`state migration ${migration.id}: ${migration.description}`), `${migration.id}: ${first}`);
     }
     // Neither soul had a tools: list, which these releases read as every
     // tool. The home records that it predates the safe-tools default, so
