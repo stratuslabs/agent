@@ -171,6 +171,79 @@ export const memoryAppendNeedsNewline = async (filePath: string): Promise<boolea
   }
 };
 
+/**
+ * Append one line to a memory file, and blank what a failed append wrote.
+ *
+ * A full disk (ENOSPC) or a file-size limit (EFBIG) can stop an append
+ * partway: `appendFile` rejects with part of the line already in the file.
+ * Left there, the next append's newline turns that piece into a whole
+ * invalid line with no NUL in it, so the reader refuses the file, and with it
+ * every list, search and turn for the agent until someone repairs it by hand.
+ * The record that failed is lost either way; the rest of the memory need not
+ * be. The append still rejects with its own error.
+ */
+const appendMemoryLine = async (filePath: string, line: string): Promise<void> => {
+  const sizeBefore = await fileSizeOrZero(filePath);
+  try {
+    await appendFile(filePath, line, { mode: 0o600 });
+  } catch (error) {
+    await blankTornAppend(filePath, sizeBefore, Buffer.from(line, 'utf8'));
+    throw error;
+  }
+};
+
+const fileSizeOrZero = async (filePath: string): Promise<number> => {
+  try {
+    return (await stat(filePath)).size;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return 0;
+    }
+    throw error;
+  }
+};
+
+/**
+ * Overwrite the piece a failed append left with NUL bytes, which the reader
+ * already skips as a torn write (see `parseOrderedRecords`), keeping any
+ * whole record after them.
+ *
+ * Only when everything past `sizeBefore` is a strict prefix of `line`: bytes
+ * this append wrote, and not all of them. Ordinary appends take no lock, so
+ * another writer's record can land before this one's bytes; then they don't
+ * match and the file is left as the failure left it, as before. Blanked in
+ * place rather than cut off: a record another writer appends after the check
+ * lands past this range, and an append never rewrites bytes already there,
+ * so nothing but this append's own bytes can be touched. Best effort: a
+ * failure here leaves the append's own error as the one reported.
+ */
+const blankTornAppend = async (filePath: string, sizeBefore: number, line: Buffer): Promise<void> => {
+  let handle;
+  try {
+    // Not 'a': a positional write to a file opened for appending lands at
+    // the end on Linux, whatever position it names.
+    handle = await open(filePath, 'r+');
+  } catch {
+    return;
+  }
+  try {
+    const { size } = await handle.stat();
+    const written = size - sizeBefore;
+    if (written <= 0 || written >= line.length) {
+      return;
+    }
+    const landed = Buffer.alloc(written);
+    const { bytesRead } = await handle.read(landed, 0, written, sizeBefore);
+    if (bytesRead === written && landed.equals(line.subarray(0, written))) {
+      await handle.write(Buffer.alloc(written), 0, written, sizeBefore);
+    }
+  } catch {
+    // Left as the failed append left it.
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+};
+
 export const createFileMemoryStore = (
   filePath: string,
   options: FileMemoryStoreOptions = {},
@@ -302,7 +375,7 @@ export const createFileMemoryStore = (
       }
     }
     const prefix = (await needsLeadingNewline()) ? '\n' : '';
-    await appendFile(filePath, `${prefix}${JSON.stringify(record)}\n`, { mode: 0o600 });
+    await appendMemoryLine(filePath, `${prefix}${JSON.stringify(record)}\n`);
   };
 
   const openIndex = async (): Promise<SqliteDatabase> => {

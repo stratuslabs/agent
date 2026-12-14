@@ -1,4 +1,4 @@
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -40,7 +40,7 @@ import {
 import type { AgentConnection } from './connection.ts';
 import type { Handover } from './handover.ts';
 import type { PendingApprovalPost, PendingCredentialPost } from './pending-posts.ts';
-import type { PendingIntake } from './pending-intake.ts';
+import { replaceKeptList, type PendingIntake } from './pending-intake.ts';
 import { slackErrorCode } from './slack-errors.ts';
 import { SLACK_REPLY_FORMAT } from './mrkdwn.ts';
 import {
@@ -761,11 +761,9 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       if (entries.length === 0) {
         await rm(file, { force: true });
       } else {
-        // Whole or not at all: a crash mid-write must not leave half a list
-        // that the next start reads as no list.
-        const temporary = `${file}.${process.pid}.tmp`;
-        await writeFile(temporary, `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 });
-        await rename(temporary, file);
+        // Whole or not at all: a crash mid-write must not leave half a list,
+        // or an empty one, that the next start reads as no list.
+        await replaceKeptList(file, entries);
       }
       return result;
     });

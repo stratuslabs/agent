@@ -1038,7 +1038,11 @@ The request shows the tool's **arguments**, not just its name — for
 anything whose danger lives in what it was called with, approving a bare
 tool name is approving something you cannot see. Arguments are escaped (a
 model-written argument cannot mention or broadcast to the workspace through
-the prompt) and truncated with a visible notice when they are long.
+the prompt) and truncated with a visible notice when they are long. Control
+characters and Unicode bidi controls in them, and in the site and task id,
+are spelled out the way JSON does (`\u202e`), so a right-to-left override
+can't make a command read differently in the prompt than what would run;
+the arguments shown still parse back to the call.
 
 For `browser.act` it also shows the **site**, beside the tool name. The
 arguments there are a CSS selector, which says nothing about where a click
