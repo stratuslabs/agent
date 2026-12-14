@@ -2,7 +2,7 @@
  * `stratus restart`, `stratus health`, `stratus events` and
  * `stratus schedules`: asking the running gateway, or telling it.
  */
-import { type ParsedHelpCommand, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
 
 export interface ParsedRestartCommand {
   command: 'restart';
@@ -93,11 +93,7 @@ export const parseRestartCommand = (rest: string[]): ParsedRestartCommand | Pars
       continue;
     }
     if (token === '--drain-timeout') {
-      const seconds = Number(readOptionValue(rest, index, '--drain-timeout'));
-      if (!Number.isFinite(seconds) || seconds < 0) {
-        throw new Error(`Invalid value for --drain-timeout: ${rest[index + 1] ?? '(missing)'}`);
-      }
-      parsed.drainTimeoutMs = Math.round(seconds * 1000);
+      parsed.drainTimeoutMs = Math.round(readNumberOption(rest, index, '--drain-timeout', 'seconds') * 1000);
       index += 1;
       continue;
     }

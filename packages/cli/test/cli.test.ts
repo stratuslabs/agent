@@ -20297,7 +20297,7 @@ test('a mistyped command still points at its help under the error', async () => 
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   for (const [argv, error] of [
     [['run', '--bogus'], /^Error: Unknown option: --bogus$/m],
-    [['run', '--max-turns', 'many', '--prompt', 'hi'], /^Error: Invalid value for --max-turns: many$/m],
+    [['run', '--max-turns', 'many', '--prompt', 'hi'], /^Error: Invalid value for --max-turns: many\. Use a whole number of 1 or more\.$/m],
     [['agents', '--gateway'], /^Error: Missing value for --gateway$/m],
   ] as const) {
     const { streams, output } = createStreams();
@@ -20937,8 +20937,8 @@ test('parseCommand reads stratus sessions and its filters', () => {
     /Unknown status: done\. One of: idle, running, pending_approval, completed, failed, stopped-early/,
   );
   assert.deepEqual(parseCommand(['sessions', '--status', 'stopped-early']), { command: 'sessions', status: 'stopped-early', format: 'text' });
-  assert.throws(() => parseCommand(['sessions', '--limit', '0']), /--limit takes a whole number of 1 or more/);
-  assert.throws(() => parseCommand(['sessions', '--limit', 'ten']), /--limit takes a whole number of 1 or more/);
+  assert.throws(() => parseCommand(['sessions', '--limit', '0']), /Invalid value for --limit: 0\. Use a whole number of 1 or more\./);
+  assert.throws(() => parseCommand(['sessions', '--limit', 'ten']), /Invalid value for --limit: ten\. Use a whole number of 1 or more\./);
   assert.throws(() => parseCommand(['sessions', '--format', 'yaml']), /Unsupported --format: yaml\. Use text or json\./);
   assert.throws(() => parseCommand(['sessions', 'extra']), /Unexpected argument: extra/);
   assert.deepEqual(parseCommand(['sessions', '--help']), { command: 'help' });
