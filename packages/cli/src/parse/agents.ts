@@ -72,11 +72,11 @@ export const parseAgentsCommand = (command: 'agents' | 'agent', rest: string[]):
 
 export const parseAgentCommand = (rest: string[]): ParsedAgentNewCommand | ParsedHelpCommand => {
   const [subcommand, ...agentRest] = rest;
-  if (subcommand === '--help' || subcommand === '-h') {
+  if (subcommand === undefined || subcommand === '--help' || subcommand === '-h') {
     return { command: 'help' };
   }
   if (subcommand !== 'new') {
-    throw new Error(`Unknown agent subcommand: ${subcommand ?? '(missing)'}. Try: stratus agent new, stratus agent list`);
+    throw new Error(`Unknown agent subcommand: ${subcommand}. Try: stratus agent new, stratus agent list`);
   }
 
   let name: string | undefined;
