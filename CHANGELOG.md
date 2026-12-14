@@ -8,6 +8,174 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.7 (2026-12-14)
+
+### New
+
+- **Updates can let running turns finish.** `stratus update
+  --drain-timeout <seconds>` asks the running daemon to stop taking new
+  work, gives the turns already running that long to finish, and then stops
+  it for good before the update replaces it. Without the flag, the service
+  manager's stop gives turns 30 seconds before they're aborted. Slack
+  messages that arrive during the drain are kept and answered when the
+  daemon starts again. If the daemon can't be asked (no control API, a
+  different version, no answer within 10 seconds, already restarting) or is
+  still running well past the window, the update says so in one line and
+  stops it the usual way, so the flag never makes an update worse. The
+  daemon has to run the same version as the CLI, so this first helps on the
+  update after this one. For hosts: `POST /api/v1/restart` takes
+  `"stop": true` for the same drain-then-stop.
+- **Credential forms reach Slack from turns that can't show one.** When an
+  agent asks for a key with `credential.request` from a conversation that
+  can't show a form (a scheduled or HTTP turn, or a channel without forms),
+  the form now goes to Slack: the agent's approval channel
+  (`approvals.slackChannel`), else the scheduled firing's Slack
+  destination, else the agent's first home channel. It never DMs an
+  approver. A one-time link is used only when none of those exist, and
+  replacing a key still never uses a link. Before, these turns got a link,
+  and a replace was refused. Channel adapters opt in with the new optional
+  `credentialFormsElsewhere`.
+
+### Improved
+
+- **Slack shows right away that an agent took a message.** When an agent
+  decides for itself whether to answer an untagged message
+  (`listens: judge`), "is thinking…" now shows as soon as it takes the
+  message, not at its first tool call. If it decides to stay out, the
+  status clears and nothing is posted, so a message that gets no reply can
+  show "is thinking…" briefly.
+- **Agents can tell a real Slack tag from a typed name.** In the messages an
+  agent is given and in `message.read`, a real tag of someone the agent
+  answers to reads as their name with the tag beside it, and anyone else's
+  tag stays a tag, so the agent can tag them back. A typed "@Name" that
+  notified nobody still reads as plain text.
+- **Slack text copies back the way it was typed.** Slack turns typed text
+  that looks like an address into a link, even inside code, so an event
+  name like `message.im` came back from `message.read` with an address
+  nobody wrote. A link whose label is its own address now reads as the
+  label alone. A link whose label differs still shows where it goes.
+- **CLI commands give up on a daemon that never answers.** `stratus
+  sessions`, `tasks`, `grants`, `agents --gateway` and `restart` stop after
+  10 seconds, and `stratus dashboard`'s first check after 3, instead of
+  waiting minutes on a stuck daemon or a stale `gateway.json`. The message
+  says the daemon didn't answer and points at `stratus logs`. A `restart`
+  that times out says it may or may not be restarting.
+- **`stratus doctor` reports what actually blocks a run.** It flags a home
+  with no agents yet, since every run stops there. It names a missing
+  `--config` file as the config in use, says `stratus serve` won't start
+  when its config can't be used (instead of listing what serve would warn
+  at start), names the project config a run uses when the global one can't
+  be read, and calls the provider and default soul of an unusable config
+  unknown rather than unset. When the daemon's token file is missing, doctor
+  and every other command say so, with the stop-and-start fix, instead of
+  saying the daemon didn't answer or to run `stratus serve`.
+- **A config Stratus can't use is named once, in plain words.** Every
+  command now says `<path> can't be used (<reason>)`, with the path once and
+  without Node's error codes. A file with one bad setting is no longer
+  called unreadable or unparseable, and the configured soul is no longer
+  blamed for its config's fault.
+- **Mistyped agent ids are pointed out.** `stratus memory list`, `search`,
+  `audit` and `passes`, and `stratus grants`, on an id no agent on the
+  roster has, add a line saying so instead of reading like an agent with
+  nothing saved. Exit codes and `--format json` don't change. `stratus logs
+  --agent` or `--session` that matches nothing says the filter matched
+  nothing instead of telling you to start the daemon.
+- **Clearer CLI messages.** `Warning:` and `Error:` lines end in exactly one
+  full stop. `stratus health` and `stratus events` quote a daemon's error
+  after a colon. A daemon that refuses the host name it was reached by (a
+  tunnel without `api.publicUrl`) now shows its own reason, not "rejected
+  this token". A skipped soul's warning names its file once, and `stratus
+  agents` words a missing soul the way doctor does. `stratus run` prints its
+  start line only once it can start, its no-agent refusal starts with
+  `Error:`, and its banner leaves the model out when a plugin provider sets
+  none. `memory forget`, `pin`, `unpin` and `reassert` print no "0 entries"
+  line when nothing changed. The no-daemon error stops mentioning skills
+  outside `stratus skill reload`. `stratus people` shows the shared lists
+  before the first agent exists.
+- **Help and messages work from an npm install.** Help examples make the
+  soul file they use with `stratus agent new --format soul` instead of
+  reading the repository's `examples/` folder, and messages that pointed at
+  a docs page by its repository path now link it.
+- **American spelling** in the docs, help and the built-in `stratus` skill,
+  which agents read and tend to echo.
+- **Dependency updates**, including the Anthropic SDK 1.20.0, the Claude
+  Agent SDK 0.3.346, the Codex SDK 0.177.4 and the Slack Web API 8.8.0.
+
+### Fixed
+
+- **A full disk can't leave an agent's files unreadable.** A write that
+  failed partway (a full disk, a file-size limit) used to leave a file cut
+  short. Soul edits from `stratus skill add --agent` and the control API
+  (behind the dashboard's soul editor), and changes to an agent's standing
+  grants in `whitelist.json`, now write a flushed copy beside the file and
+  rename it into place, keeping its mode, owner and group, so the file
+  holds the old version or the new one. Before, a cut-short soul loaded
+  with most of its instructions silently gone, and a cut-short grant file
+  made the agent ignore every standing grant until someone repaired it by
+  hand. A memory record cut short is now blanked, so the rest of the
+  agent's memory stays readable instead of every recall failing. Slack's
+  list of messages kept during a restart is flushed to disk, so a crash
+  right after a restart can't empty it and leave those messages
+  unanswered.
+- **`stratus setup` no longer wipes a config it can't use.** Run against a
+  config with one bad value or broken JSON, setup warned, started fresh,
+  and on save replaced the file, dropping its people, approvals, plugins
+  and Slack settings. It now refuses before any menu, exits 1 and leaves the
+  file untouched.
+- **What an agent or a skill wrote can't rewrite your terminal or disguise
+  an approval.** Control characters, including escape sequences and
+  right-to-left overrides, are now spelled out (`\u001b`, `\u202e`) in
+  `stratus schedules`, `stratus grants`, the terminal approval prompt in
+  `stratus chat` and `stratus run`, the Slack approval prompt, `stratus
+  skill add`, `skills` and `skill validate`, `stratus logs`, a foreground
+  `stratus serve`, `stratus doctor`, and every `Warning:` and `Error:`
+  line. Before, a schedule's prompt could hide part of itself or print a
+  row for a schedule that doesn't exist, a command in an approval prompt
+  could make the prompt show a different command, and a skill's description
+  could hide half of itself from the person installing it. The call a Slack
+  approval prompt shows still parses back to the exact call. The approval
+  reviewer's one-line reason now also drops the left-to-right and
+  right-to-left marks.
+- **Slack approval prompts stay inside Slack's limit.** The call a prompt
+  shows is now measured after Slack's own escaping, so a long call full of
+  `&`, `<` or `>` (an `&&` chain, a heredoc of HTML) is cut, with the
+  notice, before it passes Slack's 3,000-character section limit.
+- **Paths whose name starts with two dots count as inside their folder.**
+  Six path checks read a name like `..bin` as outside its folder. That could
+  leave such a workspace folder on a command's `PATH`, skip a sandbox deny
+  for it, let a write under git's config folder through, and ask before a
+  workspace read that should run unattended.
+- **Souls Stratus writes are valid YAML.** `stratus setup`, `stratus agent
+  new` and soul edits through the control API wrote the every-tool grant as
+  a bare `- *`, which YAML tools (GitHub's frontmatter view, editors,
+  gray-matter) refuse. It's quoted now, as is any value YAML wouldn't read
+  as the same plain text, such as a name with ` #` in it. Existing souls
+  load as before.
+- **`stratus agent new --format soul` pins the provider this machine runs
+  on.** It always pinned Anthropic, so on a home set up for OpenAI, Codex or
+  ChatGPT the printed soul couldn't run. It now pins what a run from that
+  directory would use, like the guided `stratus agent new`.
+- **`stratus template add` installs the agent the roster loads.** A soul
+  with no `name:` or `id:` was reviewed and installed under a generated id no
+  agent had, a different one each run, and `--force` left the earlier run's
+  folder behind. The review, the install and `stratus agent list` now name
+  the same agent.
+- **A mistyped local path isn't fetched from GitHub.** `stratus skill add`
+  and `stratus template add` read a source like `./missing` that isn't a
+  directory as a GitHub `owner/repo` and tried to clone it. It's now refused
+  with the path that was looked for.
+- **Hourly schedules run through the hour clocks repeat.** When clocks fall
+  back, a cron with a wildcard minute or hour (`0 * * * *`) skipped the
+  repeated hour. It now fires in both passes, as cron does. A fixed-time
+  cron still fires once.
+- **A very large idle timeout no longer aborts every turn.** `stratus serve
+  --idle-timeout` above about 24.8 days made Node fire the watchdog after
+  1 ms, so every streaming turn aborted at once. It's clamped to Node's
+  timer range now, with a warning.
+- **Memory commands on an unknown agent create nothing.** `stratus memory
+  search`, `pin` and `reassert` on an id that never saved a memory left an
+  index or lock file behind, and on a fresh home created `~/.stratus`.
+
 ## 0.15.6 (2026-12-12)
 
 ### New
