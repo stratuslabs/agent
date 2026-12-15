@@ -232,6 +232,11 @@ machines, turn on `agentMentions`:
 - Only a mention counts. An untagged message from another agent is never a
   turn, and a bot's mention doesn't take over the thread from the people
   in it.
+- A person tagging an agent listed in `team` hands it the thread the way
+  tagging one of this daemon's agents does: the agent here stands down, and
+  that person's untagged replies after it go to the agent they tagged, so
+  two daemons don't both answer them. Each daemon needs the other's agents
+  in its `team`, and at least one of its agents with `agentMentions` on.
 - An agent addresses a teammate the way a person would: `@Name` anywhere,
   or `Name,` opening the message, goes out as a real mention of that
   agent's bot, in replies, `message.say` and `message.send` alike. A
