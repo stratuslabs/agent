@@ -104,10 +104,15 @@ export const FRONT_TASK_TOOLS: readonly string[] = [
 ];
 
 /**
- * The quick set a front gets when `front.tools` names none: reads, memory
- * and messages, each answered in moments. No writes, no shell, no web: a
- * front and a task writing one file is the failure that is hard to see, and
- * a slow tool holds the conversation it exists to keep moving.
+ * The quick set a front gets when `front.tools` names none: reads, memory,
+ * messages and one-shot reminders, each answered in moments. No writes, no
+ * shell, no web: a front and a task writing one file is the failure that is
+ * hard to see, and a slow tool holds the conversation it exists to keep
+ * moving. `schedule.at` is here because "remind me at 2pm" is asked in a
+ * conversation and is one call: without it the front saved a memory nothing
+ * read back at 2pm. It stays gated, so the person is asked before the
+ * reminder exists. Recurring schedules and event triggers are standing
+ * commitments, so they are not: a soul names them in `front.tools`.
  */
 export const DEFAULT_FRONT_TOOLS: readonly string[] = [
   'memory.recall',
@@ -117,6 +122,9 @@ export const DEFAULT_FRONT_TOOLS: readonly string[] = [
   'fs.read',
   'fs.list',
   'fs.search',
+  'schedule.at',
+  'schedule.list',
+  'schedule.cancel',
 ];
 
 /**

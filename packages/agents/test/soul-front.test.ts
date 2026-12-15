@@ -9,6 +9,12 @@ import {
   MESSAGE_TASK_TOOL_NAME,
   frontToolEntries,
   parseSoul,
+  SCHEDULE_AT_TOOL_NAME,
+  SCHEDULE_CANCEL_TOOL_NAME,
+  SCHEDULE_EVERY_TOOL_NAME,
+  SCHEDULE_EXTEND_TOOL_NAME,
+  SCHEDULE_LIST_TOOL_NAME,
+  SCHEDULE_ON_TOOL_NAME,
   TASKS_TOOL_NAME,
 } from '../src/index.ts';
 
@@ -109,4 +115,17 @@ test('the front always holds the task tools, and the quick set unless front.tool
   assert.deepEqual(frontToolEntries({ tools: [] }), [...FRONT_TASK_TOOLS]);
   // No writes, shell or web by default.
   assert.equal(DEFAULT_FRONT_TOOLS.some((tool) => /write|edit|shell|web|browser/.test(tool)), false);
+});
+
+test('the quick set can set a one-shot reminder, list schedules and cancel one, but not start a recurring one', () => {
+  // A person who asks for a reminder at 2pm gets one from the turn they
+  // asked in, instead of a memory nothing ever reads back at 2pm.
+  for (const name of [SCHEDULE_AT_TOOL_NAME, SCHEDULE_LIST_TOOL_NAME, SCHEDULE_CANCEL_TOOL_NAME]) {
+    assert.ok(DEFAULT_FRONT_TOOLS.includes(name), name);
+  }
+  // Recurring schedules and event triggers are standing commitments: a soul
+  // that wants them on its front names them in front.tools.
+  for (const name of [SCHEDULE_EVERY_TOOL_NAME, SCHEDULE_ON_TOOL_NAME, SCHEDULE_EXTEND_TOOL_NAME]) {
+    assert.equal(DEFAULT_FRONT_TOOLS.includes(name), false, name);
+  }
 });

@@ -4,10 +4,17 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { FRONT_NOTE } from '@stratusagent/core';
+import { FRONT_NOTE, type StratusEvent } from '@stratusagent/core';
 import { FRONT_MAX_STEPS, frontToolEntries } from '@stratusagent/agents';
+import { createPermissionPolicy } from '@stratusagent/permissions';
 import { fleetDbPath } from '@stratusagent/state';
-import { createGateway, SqliteScheduleStore } from '../src/index.ts';
+import {
+  createGateway,
+  SqliteScheduleStore,
+  type ApprovalTransport,
+  type GatewayChannelAdapter,
+} from '../src/index.ts';
+import { until } from './until.ts';
 
 /*
  * A soul's `front:` (the conversation side of an agent): the turns a person
@@ -126,8 +133,12 @@ test('with front: set, a DM turn runs on the agent\'s own model with only the fr
     // Nothing the front set leaves out, however wide the agent's own list:
     // no schedules, no forgetting, not even the credential request every
     // other turn is granted.
-    for (const absent of ['memory_forget', 'credential_request', 'schedule_every']) {
+    for (const absent of ['memory_forget', 'credential_request', 'schedule_every', 'schedule_on', 'schedule_extend']) {
       assert.equal(toolsOf(captured[0]).includes(absent), false, absent);
+    }
+    // A reminder is one call away: set one, see them, take one back.
+    for (const present of ['schedule_at', 'schedule_list', 'schedule_cancel']) {
+      assert.ok(toolsOf(captured[0]).includes(present), present);
     }
     assert.ok(systemOf(captured[0]).includes(FRONT_NOTE));
     assert.match(systemOf(captured[0]), /configured to answer as you is main-model on openai\./);
@@ -469,4 +480,179 @@ test('front: effort: runs front turns at that effort on the agent\'s own model, 
   const notice = captured.find((request) => anthropicLastUser(request).said.startsWith('[Background task'));
   assert.ok(notice, 'the outcome notice ran');
   assert.equal(notice.output_config?.effort, 'low');
+});
+
+interface FakeSlack extends GatewayChannelAdapter {
+  posts: Array<{ to: string; text: string; thread?: string }>;
+}
+
+/** A slack-shaped adapter that records what it posts and where. */
+const fakeSlack = (members: string[]): FakeSlack => {
+  const channel: FakeSlack = {
+    name: 'slack',
+    posts: [],
+    async start() {},
+    async stop() {},
+    async resolveOutbound({ agentId, to, thread }) {
+      if (!members.includes(to)) {
+        throw new Error(`slack: ${agentId}'s app is not a member of ${to}.`);
+      }
+      return {
+        post: async (text: string) => {
+          channel.posts.push({ to, text, ...(thread !== undefined ? { thread } : {}) });
+          return { channel: to, ts: '1' };
+        },
+      };
+    },
+  };
+  return channel;
+};
+
+const REMINDER_ROOT = '1791400000.000100';
+const REMINDER_ROOM = { kind: 'public', id: 'CENG00001', thread: true, threadRoot: REMINDER_ROOT };
+const REMINDER_SESSION = `slack:ava:T1:CENG00001:${REMINDER_ROOT}`;
+const REMINDER_PROMPT = 'Remind the team about the launch thread.';
+
+/**
+ * A front turn asked for a reminder in a Slack thread: its first step sets
+ * one with schedule.at, naming the conversation but no thread. Every other
+ * request is a firing's, and posts the reminder the same way.
+ */
+const reminderModel = (captured: CapturedRequest[], inMs: number): typeof fetch => {
+  let frontCalls = 0;
+  let firingCalls = 0;
+  return (async (_url: unknown, init?: RequestInit) => {
+    const request = JSON.parse(String(init?.body)) as CapturedRequest;
+    captured.push(request);
+    if (systemOf(request).includes(FRONT_NOTE)) {
+      frontCalls += 1;
+      return frontCalls === 1
+        ? toolCall('call-at', 'schedule_at', {
+          // Read when the model asks, so a slow runner never names a past time.
+          at: new Date(Date.now() + inMs).toISOString(),
+          prompt: REMINDER_PROMPT,
+          destination: { channel: 'slack', to: 'CENG00001' },
+        })
+        : text('Set.');
+    }
+    firingCalls += 1;
+    return firingCalls === 1
+      ? toolCall('call-send', 'message_send', { destination: { channel: 'slack', to: 'CENG00001' }, text: 'Reminder: the launch thread.' })
+      : text('posted');
+  }) as typeof fetch;
+};
+
+test('a front turn sets a reminder from a Slack thread: the approval is asked there, and the reminder fires into that thread', async () => {
+  const home = await homeWith(AVA_WITH_FRONT);
+  const captured: CapturedRequest[] = [];
+  const slack = fakeSlack(['CENG00001']);
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: reminderModel(captured, 1_500) };
+  const gateway = createGateway({
+    env,
+    idleTimeoutMs: 0,
+    log: () => {},
+    warn: () => {},
+    schedules: { minIntervalMs: 500, tickMs: 25 },
+    channels: [slack],
+    approvals: (transport: ApprovalTransport) =>
+      createPermissionPolicy({ mode: 'remote', request: transport.request, destinations: transport.destinations }),
+  });
+  const asked: Array<{ tool: string; sessionId: string; threadRoot: unknown }> = [];
+  const fired: string[] = [];
+  gateway.bus.subscribe((event: StratusEvent) => {
+    if (event.type === 'tool.approval-requested') {
+      const room = event.metadata?.conversation as { threadRoot?: unknown } | undefined;
+      asked.push({ tool: event.call.toolName, sessionId: event.sessionId, threadRoot: room?.threadRoot });
+      gateway.resolveApproval({ requestId: event.requestId, answer: 'once', actor: 'U-DYLAN' });
+    }
+    if (event.type === 'session.completed' && event.sessionId.startsWith('schedule:')) {
+      fired.push(event.sessionId);
+    }
+  });
+  await gateway.start();
+  try {
+    const session = await gateway.dispatch({
+      sessionId: REMINDER_SESSION,
+      agentId: 'ava',
+      userMessage: 'remind us about this thread at 2pm',
+      metadata: { channel: 'slack', conversation: REMINDER_ROOM },
+    });
+    assert.equal(session.status, 'completed');
+    // It ran as the front, and the front held schedule.at.
+    assert.ok(systemOf(captured[0]).includes(FRONT_NOTE));
+    assert.ok(toolsOf(captured[0]).includes('schedule_at'));
+    // The person is asked once, in the conversation the turn is in.
+    assert.deepEqual(asked, [{ tool: 'schedule.at', sessionId: REMINDER_SESSION, threadRoot: REMINDER_ROOT }]);
+    const [created] = gateway.schedules();
+    assert.deepEqual(created?.destination, { channel: 'slack', to: 'CENG00001', thread: REMINDER_ROOT });
+    assert.equal(created?.cadence.kind, 'at');
+
+    await until('the reminder to fire', () => fired.length > 0);
+    // It posts into the thread it was asked in, on the grant its approval
+    // made: nobody is asked again when it fires.
+    assert.deepEqual(slack.posts, [{ to: 'CENG00001', text: 'Reminder: the launch thread.', thread: REMINDER_ROOT }]);
+    assert.equal(asked.length, 1);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('a front turn whose reminder is denied leaves no schedule behind', async () => {
+  const home = await homeWith(AVA_WITH_FRONT);
+  const captured: CapturedRequest[] = [];
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: reminderModel(captured, 60 * 60_000) };
+  const gateway = createGateway({
+    env,
+    idleTimeoutMs: 0,
+    log: () => {},
+    warn: () => {},
+    schedules: { minIntervalMs: 500, tickMs: 25 },
+    channels: [fakeSlack(['CENG00001'])],
+    approvals: (transport: ApprovalTransport) =>
+      createPermissionPolicy({ mode: 'remote', request: transport.request, destinations: transport.destinations }),
+  });
+  const asked: string[] = [];
+  gateway.bus.subscribe((event: StratusEvent) => {
+    if (event.type === 'tool.approval-requested') {
+      asked.push(event.call.toolName);
+      gateway.resolveApproval({ requestId: event.requestId, answer: 'deny', actor: 'U-DYLAN' });
+    }
+  });
+  await gateway.start();
+  try {
+    const session = await gateway.dispatch({
+      sessionId: REMINDER_SESSION,
+      agentId: 'ava',
+      userMessage: 'remind us about this thread at 2pm',
+      metadata: { channel: 'slack', conversation: REMINDER_ROOM },
+    });
+    assert.deepEqual(asked, ['schedule.at']);
+    assert.deepEqual(gateway.schedules(), []);
+    const result = session.messages.find((message) => message.toolResult)?.toolResult;
+    assert.equal(result?.ok, false);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('a front on an agent whose own tools: leaves out schedule.* gets no schedule tools', async () => {
+  const home = await homeWith([
+    '---', 'name: Ava', 'id: ava', 'provider: openai', 'model: main-model', 'tools: [memory.recall, message.send]',
+    'front:', '---', '', 'You are Ava.', '',
+  ].join('\n'));
+  const captured: CapturedRequest[] = [];
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    captured.push(JSON.parse(String(init?.body)) as CapturedRequest);
+    return text('ok');
+  }) as typeof fetch;
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  const gateway = createGateway({ env, idleTimeoutMs: 0, log: () => {}, warn: () => {} });
+  await gateway.start();
+  try {
+    await gateway.dispatch({ sessionId: 'front-no-schedules', agentId: 'ava', userMessage: 'remind me at 2pm' });
+  } finally {
+    await gateway.stop();
+  }
+  assert.ok(systemOf(captured[0]).includes(FRONT_NOTE));
+  assert.deepEqual(toolsOf(captured[0]), ['memory_recall', 'message_send', 'skill_read']);
 });
