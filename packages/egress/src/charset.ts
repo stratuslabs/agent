@@ -82,9 +82,11 @@ export const decodeBody = (bytes: Buffer, contentType: string | undefined, compl
   }
   if (!decoder && isHtml(contentType)) {
     const label = charsetOfMeta(bytes);
+    const named = label === undefined ? undefined : decoderFor(label);
     // A page whose <meta> could be read as ASCII is not UTF-16, whatever
-    // it says; a browser reads it as UTF-8.
-    decoder = label === undefined ? undefined : decoderFor(/^utf-?16/i.test(label) ? 'utf-8' : label);
+    // it says (`utf-16`, or an alias such as `unicode`); a browser reads it
+    // as UTF-8.
+    decoder = named?.encoding.startsWith('utf-16') ? decoderFor('utf-8') : named;
   }
   if (decoder !== undefined && SINGLE_BYTE_LATIN.has(decoder.encoding)) {
     // One byte a character, so a cut can't split one.

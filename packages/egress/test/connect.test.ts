@@ -142,6 +142,7 @@ test('a body is read in the character set the page declares, and as UTF-8 when i
     { name: 'utf-16le BOM', type: 'text/plain', body: Buffer.concat([of(0xff, 0xfe), Buffer.from('naïve', 'utf16le')]), expected: 'naïve' },
     // A page that names UTF-16 in ASCII isn't UTF-16.
     { name: 'meta utf-16', type: 'text/html', body: Buffer.concat([latin('<meta charset="utf-16">'), Buffer.from('é')]), expected: '<meta charset="utf-16">é' },
+    { name: 'meta utf-16 alias', type: 'text/html', body: Buffer.concat([latin('<meta charset="unicode">'), Buffer.from('é')]), expected: '<meta charset="unicode">é' },
     // No declaration, or one nobody knows: UTF-8, as before.
     { name: 'undeclared', body: Buffer.from('naïve 東京 \u{1f426}'), expected: 'naïve 東京 \u{1f426}' },
     { name: 'unknown label', type: 'text/plain; charset=x-made-up', body: Buffer.from('naïve'), expected: 'naïve' },
