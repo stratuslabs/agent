@@ -489,6 +489,13 @@ what the fact is about — and marks anything outside its validity window.
 `--format json` carries the content as stored, along with each entry's
 `kind`, `about`, validity, and recall count.
 
+A word is what it is in the text: letters and digits, with the vowel signs
+and accents written on them, so `किताब` (Hindi for "book") is one word
+rather than its three consonants. Case is ignored and accents are not:
+`café` and `cafe` are different words. Languages written without spaces
+between words, such as Chinese, Japanese and Thai, match a whole run of
+text between spaces or punctuation, not a word inside it.
+
 Every read reports the **ordering** it applied. `memory.recall` and
 `stratus memory search` ask for `hybrid`, and the built-in store serves it:
 
