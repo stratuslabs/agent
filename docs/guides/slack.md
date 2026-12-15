@@ -384,7 +384,9 @@ people is still split. Messages the agent sends with `message.send` and
 error notices are posted as written.
 
 Slack shows about 4,000 characters in one message, so a longer reply is
-posted in parts, in every mode, and so is a longer `message.send`. When a
+posted in parts, in every mode, and so is a longer `message.send`. A part
+ends at a line break where there is one near the limit, else between words,
+so a long paragraph never arrives with a word cut in two. When a
 part tags another agent, it goes up as a file upload instead: the part is
 the message, as it would have been, and the whole reply is attached as
 `full-reply.md`. The tagged agent reads only the message that names it, and

@@ -1828,8 +1828,9 @@ const truncateForSlack = (text: string): string =>
     : `${text.slice(0, safeCutIndex(text, SLACK_MAX_MESSAGE_CHARS - 1))}…`;
 
 /**
- * Text as however many messages Slack's limit makes it, never leaving a
- * code block broken across the cut. A cut blind to fences ended one
+ * Text as however many messages Slack's limit makes it, cut at a line or
+ * between words where it can, and never leaving a code block broken
+ * across the cut. A cut blind to fences ended one
  * message on an unterminated block and started the next mid-block, where
  * Slack read the rest of somebody's log as prose — every `*` and `_` in it
  * formatting. So a cut that would land inside a code run moves in front of
@@ -1843,10 +1844,18 @@ const splitForSlack = (text: string): string[] => {
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > SLACK_MAX_MESSAGE_CHARS) {
-    // Prefer a newline break inside the window; fall back to a hard cut.
+    // Prefer a newline break inside the window, then the end of a word,
+    // and only then a hard cut. Without the middle step a paragraph longer
+    // than half a message was cut at the limit wherever that fell, and a
+    // word arrived in two halves, one ending a message and one starting
+    // the next. The space stays with the first message, so the chunks
+    // still reassemble to exactly the reply.
     const window = rest.slice(0, SLACK_MAX_MESSAGE_CHARS);
     const newline = window.lastIndexOf('\n');
-    const cut = newline > SLACK_MAX_MESSAGE_CHARS / 2 ? newline : safeCutIndex(rest, SLACK_MAX_MESSAGE_CHARS);
+    const space = Math.max(window.lastIndexOf(' '), window.lastIndexOf('\t'));
+    const cut = newline > SLACK_MAX_MESSAGE_CHARS / 2
+      ? newline
+      : space > SLACK_MAX_MESSAGE_CHARS / 2 ? space + 1 : safeCutIndex(rest, SLACK_MAX_MESSAGE_CHARS);
     // Scanned two messages deep, not to the end: rescanning the whole rest
     // for every chunk made a megabyte reply quadratic on the event loop. A
     // fence that closes past the window still reads as open to its end,
