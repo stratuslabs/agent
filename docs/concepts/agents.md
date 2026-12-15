@@ -410,7 +410,13 @@ front:
 - **Which tools.** Always `agent.delegate`, `agent.tasks`,
   `agent.cancelTask` and `agent.messageTask`, plus a quick set:
   `memory.recall`, `memory.remember`, `message.read`, `message.send`,
-  `fs.read`, `fs.list` and `fs.search`. `front.tools` replaces the quick set.
+  `fs.read`, `fs.list`, `fs.search`, `schedule.at`, `schedule.list` and
+  `schedule.cancel`. `front.tools` replaces the quick set.
+  `schedule.at` lets the front set a reminder in the conversation it was
+  asked in: the person is asked to approve it there, and it fires into that
+  thread. Recurring schedules and event triggers (`schedule.every`,
+  `schedule.on`) are not in the quick set; name them in `front.tools` to add
+  them.
   Nothing else, not even the `credential.request` every other turn holds (a
   task asks for a key instead). Neither list ever grants a tool the soul's
   own `tools:` does not, and with no
