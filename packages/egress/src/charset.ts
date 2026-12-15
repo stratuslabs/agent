@@ -2,8 +2,10 @@
  * A response body as text, in the character set it was written in.
  *
  * Decided the way a browser decides, without the guessing: a byte order
- * mark, then the `charset` of the Content-Type header, then, for an HTML
- * page, a `<meta>` charset near its start, and otherwise UTF-8. UTF-8 is
+ * mark, then the `charset` of the Content-Type header, then what the
+ * document says about itself near its start (an XML declaration in an XML
+ * document such as a feed; a `<meta>` charset, then an XML declaration, in
+ * an HTML page), and otherwise UTF-8. UTF-8 is
  * what every body was read as before, so an undeclared page, or one naming
  * a charset this Node can't decode, reads exactly as it did. Before this, a
  * page in windows-1252 or Shift_JIS came back as a row of U+FFFD.
@@ -59,8 +61,41 @@ const charsetOfMeta = (head: Buffer): string | undefined => {
   return match?.[1];
 };
 
+/**
+ * The encoding an XML declaration names: `<?xml version="1.0"
+ * encoding="ISO-8859-1"?>` at the very start of the body. An XML parser
+ * reads it, and so does a browser for an HTML page whose `<meta>` names
+ * nothing; this is the HTML standard's "get an XML encoding". RSS and Atom
+ * feeds very often name their encoding here and nowhere else.
+ */
+const charsetOfXmlDeclaration = (head: Buffer): string | undefined => {
+  const text = head.subarray(0, META_PRESCAN_BYTES).toString('latin1');
+  if (!text.startsWith('<?xml')) {
+    return undefined;
+  }
+  const declaration = text.slice(0, Math.max(text.indexOf('>'), 0));
+  const at = declaration.indexOf('encoding');
+  const match = at === -1 ? null : /^encoding[\x00-\x20]*=[\x00-\x20]*(?:"([^"]*)"|'([^']*)')/.exec(declaration.slice(at));
+  const label = match?.[1] ?? match?.[2];
+  return label === undefined || /[\x00-\x20]/.test(label) ? undefined : label;
+};
+
 const isHtml = (contentType: string | undefined): boolean =>
   contentType === undefined || /^\s*(?:text\/html|application\/xhtml\+xml)\s*(?:;|$)/i.test(contentType);
+
+/** text/xml, application/xml, or any `+xml` type: application/rss+xml, application/atom+xml. */
+const isXml = (contentType: string | undefined): boolean =>
+  contentType !== undefined && /^\s*(?:text\/xml|application\/xml|[^\s/;]+\/[^\s;]+\+xml)\s*(?:;|$)/i.test(contentType);
+
+/**
+ * A decoder for what the document names about itself. A label that could
+ * be read as ASCII is not UTF-16, whatever it says (`utf-16`, or an alias
+ * such as `unicode`); a browser reads it as UTF-8.
+ */
+const decoderNamedInside = (label: string | undefined): TextDecoder | undefined => {
+  const named = label === undefined ? undefined : decoderFor(label);
+  return named?.encoding.startsWith('utf-16') ? decoderFor('utf-8') : named;
+};
 
 /**
  * `complete` is false when the cap cut the body short: then a character the
@@ -80,13 +115,11 @@ export const decodeBody = (bytes: Buffer, contentType: string | undefined, compl
     const label = charsetOfContentType(contentType);
     decoder = label === undefined ? undefined : decoderFor(label);
   }
+  if (!decoder && isXml(contentType)) {
+    decoder = decoderNamedInside(charsetOfXmlDeclaration(bytes));
+  }
   if (!decoder && isHtml(contentType)) {
-    const label = charsetOfMeta(bytes);
-    const named = label === undefined ? undefined : decoderFor(label);
-    // A page whose <meta> could be read as ASCII is not UTF-16, whatever
-    // it says (`utf-16`, or an alias such as `unicode`); a browser reads it
-    // as UTF-8.
-    decoder = named?.encoding.startsWith('utf-16') ? decoderFor('utf-8') : named;
+    decoder = decoderNamedInside(charsetOfMeta(bytes)) ?? decoderNamedInside(charsetOfXmlDeclaration(bytes));
   }
   if (decoder !== undefined && SINGLE_BYTE_LATIN.has(decoder.encoding)) {
     // One byte a character, so a cut can't split one.

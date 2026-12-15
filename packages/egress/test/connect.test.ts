@@ -170,6 +170,66 @@ test('a body is read in the character set the page declares, and as UTF-8 when i
   }
 });
 
+test('a document that names its encoding only in an XML declaration is read in that encoding', async (t) => {
+  const latin = (text: string): Buffer => Buffer.from(text, 'latin1');
+  const of = (...values: number[]): Buffer => Buffer.from(values);
+  const shiftJis = of(0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea);
+  const eucKr = of(0xc7, 0xd1, 0xb1, 0xb9, 0xbe, 0xee);
+  const declaring = (encoding: string, quote = '"'): string => `<?xml version="1.0" encoding=${quote}${encoding}${quote}?>`;
+  const cases: Array<{ name: string; type?: string; body: Buffer; expected: string }> = [
+    // Feeds very often send their encoding this way and nowhere else.
+    {
+      name: 'RSS feed in ISO-8859-1',
+      type: 'application/rss+xml',
+      body: Buffer.concat([latin(`${declaring('ISO-8859-1')}<title>Gr`), of(0xfc, 0xdf), latin('e</title>')]),
+      expected: `${declaring('ISO-8859-1')}<title>Grüße</title>`,
+    },
+    {
+      name: 'text/xml in windows-1252, single quotes',
+      type: 'text/xml',
+      body: Buffer.concat([latin(`${declaring('windows-1252', "'")}<a>it`), of(0x92), latin('s</a>')]),
+      expected: `${declaring('windows-1252', "'")}<a>it’s</a>`,
+    },
+    {
+      name: 'Atom feed in Shift_JIS',
+      type: 'application/atom+xml',
+      body: Buffer.concat([latin(`${declaring('Shift_JIS')}<title>`), shiftJis, latin('</title>')]),
+      expected: `${declaring('Shift_JIS')}<title>日本語</title>`,
+    },
+    // As a browser does for HTML whose <meta> names nothing, and for a
+    // body that comes with no type at all.
+    { name: 'text/html with no <meta>', type: 'text/html', body: Buffer.concat([latin(`${declaring('euc-kr')}<p>`), eucKr]), expected: `${declaring('euc-kr')}<p>한국어` },
+    { name: 'no Content-Type', body: Buffer.concat([latin(`${declaring('iso-8859-1')}<a>caf`), of(0xe9), latin('</a>')]), expected: `${declaring('iso-8859-1')}<a>café</a>` },
+    // The header outranks the declaration, and a <meta> outranks it in HTML.
+    { name: 'header over declaration', type: 'application/xml; charset=utf-8', body: Buffer.concat([latin(declaring('shift_jis')), Buffer.from('é')]), expected: `${declaring('shift_jis')}é` },
+    {
+      name: '<meta> over declaration',
+      type: 'text/html',
+      body: Buffer.concat([latin(`${declaring('shift_jis')}<meta charset="euc-kr"><p>`), eucKr]),
+      expected: `${declaring('shift_jis')}<meta charset="euc-kr"><p>한국어`,
+    },
+    // Plain text is just text, and a declaration counts only at the very start.
+    { name: 'declaration in text/plain', type: 'text/plain', body: Buffer.concat([latin(declaring('shift_jis')), Buffer.from('é')]), expected: `${declaring('shift_jis')}é` },
+    { name: 'declaration after a space', type: 'application/xml', body: Buffer.concat([latin(` ${declaring('shift_jis')}`), Buffer.from('é')]), expected: ` ${declaring('shift_jis')}é` },
+    // UTF-16 named in bytes that read as ASCII isn't UTF-16; an unknown name is UTF-8, as before.
+    { name: 'declaration naming UTF-16', type: 'application/xml', body: Buffer.concat([latin(declaring('UTF-16')), Buffer.from('é')]), expected: `${declaring('UTF-16')}é` },
+    { name: 'declaration naming an unknown encoding', type: 'application/xml', body: Buffer.concat([latin(declaring('x-made-up')), Buffer.from('é')]), expected: `${declaring('x-made-up')}é` },
+  ];
+  const server = http.createServer((request, response) => {
+    const found = cases[Number(request.url?.slice(1))]!;
+    response.writeHead(200, found.type === undefined ? {} : { 'content-type': found.type });
+    response.end(found.body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as AddressInfo).port;
+
+  for (const [index, { name, expected }] of cases.entries()) {
+    const response = await requestThroughPolicy(`http://localhost:${port}/${index}`, { policy: { allowedHosts: ['localhost'] } });
+    assert.equal(response.body, expected, name);
+  }
+});
+
 test('a compressed body is read as the text it holds, and the cap counts that text, not the compressed bytes', { timeout: 20_000 }, async (t) => {
   const page = Buffer.from('Le café, naïve 東京 \u{1f426}. '.repeat(40));
   // A server that compresses whatever the request asked for, as S3 does

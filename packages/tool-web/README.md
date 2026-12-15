@@ -47,7 +47,9 @@ has approved that URL — not the redirect it answers with.
 
 A page is read in the character set it is written in, decided as a
 browser decides it: a byte order mark, then the `charset` the server sends
-with the page, then, for HTML, a `<meta>` charset in its first kilobyte,
+with the page, then what the page says in its first kilobyte (for HTML a
+`<meta>` charset, then an XML declaration; for XML, such as an RSS or Atom
+feed, its XML declaration, `<?xml version="1.0" encoding="ISO-8859-1"?>`),
 and otherwise UTF-8. A charset Node can't decode is read as UTF-8.
 
 A page a server sends compressed (`Content-Encoding` gzip, deflate or br,
