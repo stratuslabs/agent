@@ -14,6 +14,7 @@ import {
   type SessionStatus,
   type SessionStoppedEarly,
   type TrustLevel,
+  wholeCharactersUpTo,
 } from '@stratusagent/core';
 import {
   canonicalDestination,
@@ -368,7 +369,7 @@ const renderUndeliveredNotice = (
   const firstLine = error.split('\n', 1)[0]!.trim();
   const quoted = firstLine.length <= UNDELIVERED_ERROR_MAX_CHARS
     ? firstLine
-    : `${firstLine.slice(0, UNDELIVERED_ERROR_MAX_CHARS - 1).trimEnd()}…`;
+    : `${wholeCharactersUpTo(firstLine, UNDELIVERED_ERROR_MAX_CHARS - 1).trimEnd()}…`;
   const run = record.cadence.kind === 'event' ? 'event-triggered run' : 'scheduled run';
   return `${record.agentId}'s ${run} didn't report here. A message.send in it failed: ${quoted}`
     + `${/[.!?…]$/.test(quoted) ? '' : '.'} Schedule ${record.id}, session ${sessionId}.`;

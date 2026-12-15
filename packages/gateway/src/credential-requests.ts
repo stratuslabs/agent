@@ -18,6 +18,7 @@ import {
   type Session,
   type ToolRegistry,
   type UnlistedTools,
+  wholeCharactersUpTo,
 } from '@stratusagent/core';
 import {
   createCredentialRequestTool,
@@ -306,7 +307,7 @@ export const createCredentialRequests = ({
             });
             await announce(requestId, 'form', elsewhereKind);
             const where = typeof placed?.where === 'string' && placed.where.trim() !== ''
-              ? placed.where.trim().slice(0, 120)
+              ? wholeCharactersUpTo(placed.where.trim(), 120)
               : undefined;
             return { requestId, via: 'form', askedIn: elsewhereKind, ...(where !== undefined ? { where } : {}) };
           } catch (error) {

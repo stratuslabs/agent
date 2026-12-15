@@ -1167,7 +1167,7 @@ const pagerChannel = (): GatewayChannelAdapter => ({ name: 'pager', start: async
  * A `slack` channel that also shows forms for conversations that are not
  * its own, in a place its config names, and says where.
  */
-const createElsewhereChannel = (options: { refuse?: string; replaceForms?: boolean; envForms?: boolean } = {}) => {
+const createElsewhereChannel = (options: { refuse?: string; replaceForms?: boolean; envForms?: boolean; where?: string } = {}) => {
   const delivered: DeliveredRequest[] = [];
   const adapter: GatewayChannelAdapter = {
     name: 'slack',
@@ -1181,7 +1181,7 @@ const createElsewhereChannel = (options: { refuse?: string; replaceForms?: boole
       if (options.refuse !== undefined) {
         throw new Error(options.refuse);
       }
-      return request.askedFrom !== undefined ? { where: '#approvals in Slack' } : undefined;
+      return request.askedFrom !== undefined ? { where: options.where ?? '#approvals in Slack' } : undefined;
     },
   };
   return { adapter, delivered };
@@ -1219,6 +1219,21 @@ test('a conversation that cannot show a form gets one where the operator is aske
     const line = JSON.parse((await readFile(path.join(home, '.stratus', 'credential-audit.log'), 'utf8')).trim()) as Record<string, string>;
     assert.equal(line.via, 'form');
     assert.equal(line.askedIn, 'slack');
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('where a form went up elsewhere is cut between characters, never through an emoji', async () => {
+  // 120 characters are kept; the 120th is the first half of an emoji.
+  const elsewhere = createElsewhereChannel({ where: `${'#'.repeat(119)}🙂 in Slack` });
+  const { gateway } = await startRequesting({ channel: elsewhere.adapter, also: [pagerChannel()] });
+  try {
+    const session = await gateway.dispatch({ sessionId: 'kai-p9', agentId: 'kai', userMessage: 'go', metadata: PAGER });
+    const output = toolOutput(session);
+    assert.equal(output?.via, 'form');
+    assert.equal(output?.where, '#'.repeat(119));
+    assert.ok(output?.note?.isWellFormed(), output?.note);
   } finally {
     await gateway.stop();
   }

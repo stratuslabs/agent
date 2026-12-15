@@ -9,6 +9,7 @@ import { DEFAULT_INHERITED_ENV_VARS, StdioClientTransport } from '@modelcontextp
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { wholeCharactersUpTo } from '@stratusagent/core';
 
 import { accessSync, constants, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -46,7 +47,7 @@ const ERROR_TEXT_MAX_CHARS = 200;
 
 export const describeError = (error: unknown): string => {
   const message = error instanceof Error ? error.message : String(error);
-  return message.length > ERROR_TEXT_MAX_CHARS ? `${message.slice(0, ERROR_TEXT_MAX_CHARS)}…` : message;
+  return message.length > ERROR_TEXT_MAX_CHARS ? `${wholeCharactersUpTo(message, ERROR_TEXT_MAX_CHARS)}…` : message;
 };
 
 /**
@@ -99,7 +100,7 @@ export const describeEndpoint = (url: string): string => {
 const LOG_LINE_MAX_CHARS = 1000;
 
 export const boundedSink = (sink: (message: string) => void) => (message: string): void => {
-  sink(message.length > LOG_LINE_MAX_CHARS ? `${message.slice(0, LOG_LINE_MAX_CHARS)}…` : message);
+  sink(message.length > LOG_LINE_MAX_CHARS ? `${wholeCharactersUpTo(message, LOG_LINE_MAX_CHARS)}…` : message);
 };
 
 export const describeTransportError = (error: unknown, spec: McpServerSpec): string => {
