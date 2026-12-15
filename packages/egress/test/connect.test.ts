@@ -186,6 +186,7 @@ test('a compressed body is read as the text it holds, and the cap counts that te
     { name: 'gzip of windows-1252', encoding: 'gzip', type: 'text/plain; charset=windows-1252', body: zlib.gzipSync(Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x92])), expected: 'café ’' },
     // Nothing to uncompress.
     { name: 'empty 204', encoding: 'gzip', status: 204, body: Buffer.alloc(0), expected: '' },
+    { name: '204 naming an encoding it cannot undo', encoding: 'zstd', status: 204, body: Buffer.alloc(0), expected: '' },
     // Ten megabytes in about ten kilobytes: the cap holds on what it expands to.
     { name: 'gzip bomb', encoding: 'gzip', body: zlib.gzipSync(Buffer.alloc(10_000_000, 'a')), maxBytes: 1_000, expected: 'a'.repeat(1_000), truncated: true },
     // And still cuts between characters.

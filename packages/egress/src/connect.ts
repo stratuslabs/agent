@@ -167,7 +167,12 @@ export const requestThroughPolicy = async (
         ...(options.signal ? { signal: options.signal } : {}),
       },
       (response) => {
-        const decoding = contentDecodingFor(response.headers['content-encoding']);
+        // A response that can't have a body (1xx, 204, 304) has nothing to
+        // uncompress, whatever its Content-Encoding names.
+        const status = response.statusCode ?? 0;
+        const decoding = status < 200 || status === 204 || status === 304
+          ? { decoders: [] }
+          : contentDecodingFor(response.headers['content-encoding']);
         if ('refused' in decoding) {
           response.destroy();
           fail(new Error(`Can't read the response from ${url.href}: ${decoding.refused}.`));
@@ -186,7 +191,7 @@ export const requestThroughPolicy = async (
         // the charset the response declares (see decodeBody).
         const finish = (): void => {
           text ??= decodeBody(Buffer.concat(chunks), response.headers['content-type'], !truncated);
-          succeed({ status: response.statusCode ?? 0, headers: response.headers, body: text, truncated });
+          succeed({ status, headers: response.headers, body: text, truncated });
         };
         const teardown = (): void => {
           response.destroy();
@@ -236,8 +241,8 @@ export const requestThroughPolicy = async (
             // Kept to the cap, not to the end of whichever chunk crossed
             // it: a single response can arrive in one piece, and "stop
             // after the chunk that went over" is no cap at all. The cap
-            // counts bytes as they arrive; decodeBody leaves off a
-            // character the cut split.
+            // counts bytes as they arrive (uncompressed, when they come
+            // compressed); decodeBody leaves off a character the cut split.
             chunks.push(chunk.subarray(0, maxBytes - bytes));
             bytes = maxBytes;
             full = true;
