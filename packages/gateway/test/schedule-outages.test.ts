@@ -383,6 +383,45 @@ test('a notice that could not be posted is tried again on the next failure, and 
   );
 });
 
+test('a running-again notice that could not be posted is tried again by the next run that gets through', async () => {
+  const store = new SqliteScheduleStore(await newDb());
+  const notices: Notice[] = [];
+  const warnings: string[] = [];
+  let calls = 0;
+  let refused = 0;
+  const runtime = runtimeWith(store, notices, {
+    dispatch: async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw LIMIT;
+      }
+    },
+    notify: async (agentId, destination, text) => {
+      if (text === RUNNING && refused === 0) {
+        refused += 1;
+        throw new Error('slack: the API is having trouble; try again later.');
+      }
+      notices.push({ agentId, to: destination.to, text });
+    },
+    warn: (line) => warnings.push(line),
+  });
+  store.insert(record({ id: 'loop' }));
+  await runtime.start();
+  try {
+    await until('a failure, a refused running-again, its retry, and more runs after it', () => notices.length === 2 && calls >= 5);
+  } finally {
+    runtime.stop();
+    await runtime.drain();
+    store.close();
+  }
+  assert.equal(refused, 1);
+  assert.deepEqual(notices.map((notice) => notice.text), [FAILING, RUNNING]);
+  assert.ok(
+    warnings.some((line) => line.startsWith('schedule loop: the notice that its runs are getting through again could not be posted') && line.includes('try again later')),
+    warnings.join(' | '),
+  );
+});
+
 // ---- through the gateway ------------------------------------------------------
 
 const SOUL = ['---', 'name: Ava', 'provider: openai', 'model: model-a', 'tools:', '  - message.send', '---', '', 'You are Ava.', ''].join('\n');

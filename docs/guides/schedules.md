@@ -155,7 +155,9 @@ destination, because that is what is being approved. See
   says so itself, since it won't run again. A stop someone asked for (from
   the dashboard or the control API, or the agent's deletion) and a firing
   the daemon's own stop or restart cut short post nothing. A notice that
-  can't be posted is a warning, and the next failure tries again. Cancelling
+  can't be posted is a warning: the next failure tries the failing line
+  again, and the next run that gets through tries the running-again line
+  again. Cancelling
   the last of an agent's schedules that report somewhere forgets an outage
   there. Event triggers count toward the same outage.
 - **A schedule never overlaps itself.** Its next slot waits while its

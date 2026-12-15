@@ -850,24 +850,41 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
 
   /**
    * A firing that got through ends its agent's outage where it reports, if
-   * one was announced, and says so there once. Not while the scheduler is
-   * stopping: its channels may already be gone, and the outage left standing
-   * is ended by the next start's first run that gets through. Never throws.
+   * one was announced, and says so there once. A notice that can't be
+   * posted puts the outage back, so the next run that gets through tries
+   * again; the readers last heard the runs were failing. Not while the
+   * scheduler is stopping: its channels may already be gone, and the
+   * outage left standing is ended by the next start's first run that gets
+   * through. Never throws.
    */
   const reportRecovery = async (record: ScheduleRecord): Promise<void> => {
     const { notify } = options;
-    if (stopped || !notify || !store.endOutage) {
+    if (stopped || !notify || !store.beginOutage || !store.endOutage) {
       return;
     }
     const what = record.cadence.kind === 'event' ? 'event trigger' : 'schedule';
+    let ended: { agentId: string; where: string } | undefined;
     try {
       const current = liveReporting(record);
-      if (current === undefined || !store.endOutage(current.agentId, reportLocation(current.destination))) {
+      if (current === undefined) {
         return;
       }
+      const where = reportLocation(current.destination);
+      if (!store.endOutage(current.agentId, where)) {
+        return;
+      }
+      ended = { agentId: current.agentId, where };
       await notify(current.agentId, current.destination, renderRunningAgainNotice(current.agentId));
     } catch (error) {
-      warn(`${what} ${record.id}: the notice that its runs are getting through again could not be posted: ${error instanceof Error ? error.message : String(error)}`);
+      if (ended !== undefined) {
+        try {
+          // A failure announced meanwhile already stands in its place.
+          store.beginOutage(ended.agentId, ended.where, clock().toISOString());
+        } catch {
+          // Then the readers aren't told: the log line below is the trace.
+        }
+      }
+      warn(`${what} ${record.id}: the notice that its runs are getting through again could not be posted; the next run that gets through tries again: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
