@@ -81,6 +81,96 @@ test('a query matching only an about key finds the entry, in the FTS store as in
   }
 });
 
+test('a Hindi or Tamil word is found as that word in both stores, not by its consonants', async () => {
+  const file = createFileMemoryStore(await newFile(), frozen());
+  const reference = new InMemoryAgentMemoryStore(frozen());
+  for (const store of [file, reference]) {
+    await store.append('ava', 'मेरी किताब मेज़ पर है');
+    // Shares every consonant of किताब, and no word.
+    await store.append('ava', 'किसी ताला बाहर रखा');
+    // कि ("that") is a word here, and only the first syllable of किताब above.
+    await store.append('ava', 'उसने कहा कि वह आएगा');
+    await store.append('ava', 'நான் தமிழ் பேசுகிறேன்');
+    // Shares the first syllable of தமிழ், and no word.
+    await store.append('ava', 'தம்பி வீட்டில் இல்லை');
+  }
+  for (const [label, store] of [['file', file], ['in-memory', reference]] as const) {
+    for (const strategy of ['recency', 'relevance', 'hybrid'] as const) {
+      const found = async (query: string) => (await store.search('ava', query, { strategy })).entries.map((entry) => entry.content);
+      assert.deepEqual(await found('किताब'), ['मेरी किताब मेज़ पर है'], `${label} ${strategy}`);
+      assert.deepEqual(await found('தமிழ்'), ['நான் தமிழ் பேசுகிறேன்'], `${label} ${strategy}`);
+      assert.deepEqual(await found('कि'), ['उसने कहा कि वह आएगा'], `${label} ${strategy}`);
+    }
+  }
+});
+
+test('an index an older build made, splitting words at their marks, is re-made and keeps its usage counters', async () => {
+  const filePath = await newFile();
+  const store = createFileMemoryStore(filePath, frozen());
+  await store.append('ava', 'मेरी किताब मेज़ पर है');
+  await store.append('ava', 'उसने कहा कि वह आएगा');
+  assert.equal((await store.search('ava', 'मेज़')).entries[0]?.usage?.recallCount, 1);
+
+  // What 0.15.8 leaves behind: the same rows in a table whose own tokenizer
+  // splits at combining marks, stamped with that build's schema.
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(`${filePath}.index`);
+  const columns = 'tokens, id, agent_id, content, created_at, trust, origin, fields';
+  db.exec('ALTER TABLE memory_fts RENAME TO memory_fts_current;');
+  db.exec(`CREATE VIRTUAL TABLE memory_fts USING fts5(tokens, id UNINDEXED, agent_id UNINDEXED, content UNINDEXED,
+    created_at UNINDEXED, trust UNINDEXED, origin UNINDEXED, fields UNINDEXED, tokenize = 'unicode61 remove_diacritics 0');`);
+  db.exec(`INSERT INTO memory_fts (${columns}) SELECT ${columns} FROM memory_fts_current;`);
+  db.exec('DROP TABLE memory_fts_current;');
+  db.exec(`UPDATE meta SET value = '8' WHERE key = 'schema_version';`);
+  db.close();
+
+  const upgraded = createFileMemoryStore(filePath, frozen());
+  // कि ("that") is a word of its own in the second fact, and only the first
+  // syllable of किताब in the first: a table still splitting at marks finds both.
+  assert.deepEqual((await upgraded.search('ava', 'कि')).entries.map((entry) => entry.content), ['उसने कहा कि वह आएगा']);
+  const [book] = (await upgraded.search('ava', 'किताब')).entries;
+  assert.equal(book?.content, 'मेरी किताब मेज़ पर है');
+  assert.equal(book?.usage?.recallCount, 2);
+
+  // And what an older build leaves when it reuses the table this one made:
+  // rows it tokenized at the marks, under its own stamp.
+  const reused = new DatabaseSync(`${filePath}.index`);
+  const splitAtMarks = (text: string) => (text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
+  for (const row of reused.prepare('SELECT rowid, content FROM memory_fts').all() as { rowid: number; content: string }[]) {
+    reused.prepare('UPDATE memory_fts SET tokens = ? WHERE rowid = ?').run(splitAtMarks(row.content), row.rowid);
+  }
+  reused.exec(`UPDATE meta SET value = '8' WHERE key = 'schema_version';`);
+  reused.close();
+  const again = createFileMemoryStore(filePath, frozen());
+  assert.deepEqual((await again.search('ava', 'किताब')).entries.map((entry) => entry.content), ['मेरी किताब मेज़ पर है']);
+});
+
+test('an index two upgrades old has both of its old tables re-made in one open', async () => {
+  const filePath = await newFile();
+  const store = createFileMemoryStore(filePath, frozen());
+  await store.append('ava', 'मेरी किताब मेज़ पर है');
+  await store.append('ava', 'उसने कहा कि वह आएगा');
+  await store.search('ava', 'किताब');
+
+  // `revisions` keyed by (successor, agent) and the tokenizer splitting at
+  // marks, under the stamp of the build before both changes.
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(`${filePath}.index`);
+  db.exec('DROP TABLE revisions;');
+  db.exec(`CREATE TABLE revisions (
+    successor_id TEXT NOT NULL, target_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+    valid_from_ms INTEGER, valid_until_ms INTEGER, PRIMARY KEY (successor_id, agent_id));`);
+  db.exec('DROP TABLE memory_fts;');
+  db.exec(`CREATE VIRTUAL TABLE memory_fts USING fts5(tokens, id UNINDEXED, agent_id UNINDEXED, content UNINDEXED,
+    created_at UNINDEXED, trust UNINDEXED, origin UNINDEXED, fields UNINDEXED, tokenize = 'unicode61 remove_diacritics 0');`);
+  db.exec(`UPDATE meta SET value = '7' WHERE key = 'schema_version';`);
+  db.close();
+
+  const upgraded = createFileMemoryStore(filePath, frozen());
+  assert.deepEqual((await upgraded.search('ava', 'कि')).entries.map((entry) => entry.content), ['उसने कहा कि वह आएगा']);
+  assert.deepEqual((await upgraded.search('ava', 'किताब')).entries.map((entry) => entry.content), ['मेरी किताब मेज़ पर है']);
+});
+
 test('an out-of-window entry leaves what is true now, stays in search, and comes back marked', async () => {
   const store = createFileMemoryStore(await newFile(), frozen());
   const expired = await store.append('ava', 'Ada works at Northwind', { validUntil: '2026-02-01T00:00:00.000Z' });
