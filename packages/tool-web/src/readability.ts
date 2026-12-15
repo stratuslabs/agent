@@ -1889,13 +1889,26 @@ const NAMED_ENTITIES: Record<string, string> = {
 };
 
 /**
+ * What a browser reads `&#128;` to `&#159;` as: the character windows-1252
+ * has at that byte, from the HTML parser's own table, because that is what
+ * pages writing `&#146;` meant (’, not the control U+0092). The five
+ * numbers windows-1252 leaves undefined stay as they are, as there.
+ */
+const C1_REFERENCES =
+  '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f'
+  + '\u0090‘’“”•–—˜™š›œ\u009džŸ';
+
+/**
  * A numeric reference as a browser reads it: nothing past U+10FFFF, no
  * surrogate, and no NUL is a character, so each becomes U+FFFD. Handed to
  * `String.fromCodePoint`, the first throws — and one `&#1114112;` anywhere
  * on a page, an attribute included, failed the whole fetch.
  */
-const codePointText = (code: number): string =>
-  code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '\uFFFD' : String.fromCodePoint(code);
+const codePointText = (code: number): string => {
+  if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return '\uFFFD';
+  if (code >= 0x80 && code <= 0x9f) return C1_REFERENCES[code - 0x80]!;
+  return String.fromCodePoint(code);
+};
 
 /**
  * Numeric references decode with or without their semicolon, as a browser
