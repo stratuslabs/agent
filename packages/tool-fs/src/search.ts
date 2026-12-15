@@ -37,6 +37,9 @@ interface SearchMatch extends JsonObject {
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** A character that belongs to a word, in any script: a letter, a mark, a number, or `_`. */
+const WORD_CHARACTER = '[\\p{L}\\p{M}\\p{N}\\p{Pc}]';
+
 /**
  * The matcher for one search.
  *
@@ -54,10 +57,15 @@ const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\
  */
 const matcherFor = (query: string, options: { caseSensitive?: boolean; wholeWord?: boolean }): RegExp => {
   const literal = escapeRegExp(query);
-  return new RegExp(
-    options.wholeWord ? `\\b${literal}\\b` : literal,
-    options.caseSensitive ? '' : 'i',
-  );
+  const caseFlag = options.caseSensitive ? '' : 'i';
+  if (!options.wholeWord) {
+    return new RegExp(literal, caseFlag);
+  }
+  // Whole word as `grep -w` means it: no word character right before or
+  // after the match. Not `\b`: it knows only ASCII letters (so `café` is
+  // never whole, and `über` is whole inside `xüber`), and it needs a word
+  // character on one side (so `--verbose`, `C++` and `foo()` never match).
+  return new RegExp(`(?<!${WORD_CHARACTER})${literal}(?!${WORD_CHARACTER})`, `${caseFlag}u`);
 };
 
 /**
@@ -158,9 +166,10 @@ const bounded = (text: string): LineRead => {
  * Whether the query occurs inside the part of this line that was searched.
  *
  * A clipped line ends where the tool stopped reading, not where the file's
- * line ends, and `\b` at that artificial end would call a word cut in half
- * a whole word. The code point that came next is kept for exactly this: the
- * match runs against it too, and counts only if it ends before it.
+ * line ends, and a whole-word check at that artificial end would call a
+ * word cut in half a whole word. The code point that came next is kept for
+ * exactly this: the match runs against it too, and counts only if it ends
+ * before it.
  */
 const matchesWithin = (pattern: RegExp, line: LineRead): boolean => {
   if (!line.clipped || line.next.length === 0) {

@@ -542,6 +542,42 @@ test('a search pattern is literal text, so no query can stall the process', asyn
   assert.deepEqual((words.matches as Array<{ text: string }>).map((match) => match.text), ['cup']);
 });
 
+test('a whole-word search finds non-English words and queries that start or end in punctuation, and nothing inside a longer word', async () => {
+  // Whole word means what `grep -w` means: nothing that belongs to a word
+  // right before or after the match. A word is letters, marks, numbers and
+  // `_` in any script, not only ASCII; and a query that starts or ends in
+  // punctuation (a flag, an operator, a call) is whole when a space or the
+  // line's edge sits next to it.
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-wholeword-'));
+  const tools = await registryFor({ roots: [root] });
+  const session = sessionFor('ava');
+  const cases: Array<[line: string, query: string, whole: boolean]> = [
+    ['le café noir', 'café', true],
+    ['über alles', 'über', true],
+    ['東京 に 行く', '東京', true],
+    ['run with --verbose now', '--verbose', true],
+    ['I like C++ a lot', 'C++', true],
+    ['call foo() here', 'foo()', true],
+    ['--verbose', '--verbose', true],
+    ['Ünïcode', 'ünïcode', true],
+    ['xüber', 'über', false],
+    ['naïve', 'na', false],
+    ['cafe\u0301', 'cafe', false],
+    ['C++11', 'C++', false],
+    ['x--verbose', '--verbose', false],
+    ['foo_bar', 'foo', false],
+  ];
+  for (const [index, [line, query, whole]] of cases.entries()) {
+    await writeFile(path.join(root, `case-${index}.txt`), `${line}\n`);
+    const found = await run(tools, 'fs.search', { query, wholeWord: true, path: `case-${index}.txt` }, session) as JsonObject;
+    assert.equal((found.matches as unknown[]).length, whole ? 1 : 0, `${JSON.stringify(query)} in ${JSON.stringify(line)}`);
+  }
+
+  // A directory search judges words the same way.
+  const walked = await run(tools, 'fs.search', { query: '--verbose', wholeWord: true }, session) as JsonObject;
+  assert.deepEqual((walked.matches as Array<{ text: string }>).map((match) => match.text).sort(), ['--verbose', 'run with --verbose now']);
+});
+
 test('searching a fifo is refused rather than waited on', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-search-fifo-'));
   const fifo = path.join(root, 'pipe');
