@@ -850,6 +850,85 @@ test('PUT /config neither writes nor deletes the executor and memoryStore select
   }
 });
 
+test('PUT /config takes back every setting GET returns, and keeps the ones it does not write', async () => {
+  const harness = await startApi();
+  try {
+    // Settings the loader reads but this endpoint does not write. GET
+    // returns them, so the documented round trip sends them back: refusing
+    // one blocks every settings save on that daemon, and a client that
+    // drops one to get past the refusal deletes it, because PUT replaces.
+    const kept = {
+      promptCache: false,
+      promptCacheTtl: '1h',
+      maxTokens: 8000,
+      maxTurns: 100,
+      agentMaxTurns: { kai: 300 },
+      turnMinutes: 60,
+      agentTurnMinutes: { kai: 240 },
+      autoContinue: { kai: true },
+      concurrentScheduledTurns: { kai: 2 },
+      tasks: { enabled: false },
+      slack: { agentMentions: true },
+      events: { listen: { port: 8790 } },
+    };
+    await writeFile(
+      path.join(harness.home, '.stratus', 'config.json'),
+      `${JSON.stringify({ provider: 'demo', model: 'a', ...kept })}\n`,
+    );
+    const read = await json<{ config: Record<string, unknown> }>(await harness.call('/api/v1/config'));
+    for (const key of Object.keys(kept)) {
+      assert.ok(key in read.config, `GET returns ${key}`);
+    }
+
+    const saved = await harness.call('/api/v1/config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ config: { ...read.config, model: 'b' } }),
+    });
+    assert.equal(saved.status, 200, await saved.clone().text());
+    const reread = await json<{ config: Record<string, unknown> }>(await harness.call('/api/v1/config'));
+    assert.equal(reread.config.model, 'b');
+    assert.deepEqual({ ...reread.config, model: 'a' }, read.config, 'the round trip changed only the model');
+
+    // A save that leaves them out keeps them, like the plugins block.
+    const partial = await harness.call('/api/v1/config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ config: { provider: 'demo', model: 'c' } }),
+    });
+    assert.equal(partial.status, 200);
+    const afterPartial = await json<{ config: Record<string, unknown> }>(await harness.call('/api/v1/config'));
+    for (const [key, value] of Object.entries(kept)) {
+      assert.deepEqual(afterPartial.config[key], value, `a save without ${key} keeps it`);
+    }
+
+    // And one that names another value is ignored rather than obeyed: these
+    // stay an edit to the file, as before.
+    const raised = await harness.call('/api/v1/config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ config: { ...afterPartial.config, maxTurns: 5000, autoContinue: { kai: 99 } } }),
+    });
+    assert.equal(raised.status, 200);
+    const afterRaise = await json<{ config: Record<string, unknown> }>(await harness.call('/api/v1/config'));
+    assert.equal(afterRaise.config.maxTurns, 100);
+    assert.deepEqual(afterRaise.config.autoContinue, { kai: true });
+
+    // A key the file does not have is still one this endpoint will not
+    // write, so it is refused as before rather than quietly dropped.
+    await writeFile(path.join(harness.home, '.stratus', 'config.json'), `${JSON.stringify({ provider: 'demo' })}\n`);
+    const fresh = await harness.call('/api/v1/config', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ config: { provider: 'demo', maxTurns: 5000 } }),
+    });
+    assert.equal(fresh.status, 400);
+    assert.equal((await json<{ error: { code: string } }>(fresh)).error.code, 'unknown_config_key');
+  } finally {
+    await harness.stop();
+  }
+});
+
 test('the model catalog never probes an endpoint an untrusted project config chose', async () => {
   // The catalog asks the resolver first and falls back to the config's own
   // values when the resolution fails. That refusal is exactly what an
