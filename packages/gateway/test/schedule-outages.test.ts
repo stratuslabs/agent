@@ -422,6 +422,52 @@ test('a running-again notice that could not be posted is tried again by the next
   );
 });
 
+test('a run that gets through while the failing notice is still being posted waits for it, so running again comes last', async () => {
+  const store = new SqliteScheduleStore(await newDb());
+  const notices: Notice[] = [];
+  const failingPosting = Promise.withResolvers<void>();
+  const releaseFailing = Promise.withResolvers<void>();
+  const goodDone = Promise.withResolvers<void>();
+  const runtime = runtimeWith(store, notices, {
+    dispatch: async (input) => {
+      if (input.sessionId.startsWith('schedule:bad:')) {
+        throw LIMIT;
+      }
+      // The good run completes while the failing notice is in flight.
+      await failingPosting.promise;
+      goodDone.resolve();
+    },
+    notify: async (agentId, destination, text) => {
+      if (text === FAILING) {
+        failingPosting.resolve();
+        await releaseFailing.promise;
+      }
+      notices.push({ agentId, to: destination.to, text });
+    },
+    limits: { minIntervalMs: 1, tickMs: 5, maxConcurrentPerAgent: 2 },
+  });
+  const hourly = { kind: 'every', intervalMs: 3_600_000 } as const;
+  store.insert(record({ id: 'bad', cadence: hourly }));
+  store.insert(record({ id: 'good', cadence: hourly }));
+  await runtime.start();
+  try {
+    await goodDone.promise;
+    // Long enough for a recovery that didn't wait to have posted.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(notices.length, 0, 'nothing posted ahead of the failing notice');
+    releaseFailing.resolve();
+    await until('both notices', () => notices.length === 2);
+  } finally {
+    releaseFailing.resolve();
+    runtime.stop();
+    await runtime.drain();
+  }
+  assert.deepEqual(notices.map((notice) => notice.text), [FAILING, RUNNING]);
+  // And the record agrees: the outage is over, so a new failure is news.
+  assert.equal(store.beginOutage('ava', 'slack:C-ENG', new Date().toISOString()), true);
+  store.close();
+});
+
 // ---- through the gateway ------------------------------------------------------
 
 const SOUL = ['---', 'name: Ava', 'provider: openai', 'model: model-a', 'tools:', '  - message.send', '---', '', 'You are Ava.', ''].join('\n');

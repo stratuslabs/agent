@@ -802,6 +802,25 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
   };
 
   /**
+   * Outage changes and their notices, one at a time per agent and report
+   * location: a run that gets through while a failure's notice is still
+   * being posted waits for it, so the channel's last word and the record
+   * agree. One process fires schedules, so in-process order is enough.
+   */
+  const outageSteps = new Map<string, Promise<void>>();
+  const outageStep = (agentId: string, where: string, step: () => Promise<void>): Promise<void> => {
+    const key = `${agentId}\u0000${where}`;
+    const done = (outageSteps.get(key) ?? Promise.resolve()).then(step).catch(() => {});
+    outageSteps.set(key, done);
+    void done.then(() => {
+      if (outageSteps.get(key) === done) {
+        outageSteps.delete(key);
+      }
+    });
+    return done;
+  };
+
+  /**
    * A firing that failed says so where its schedule reports. The caller
    * rules out a stop someone asked for and the daemon's own shutdown. A
    * one-time run says so itself, since it won't run again. A recurring
@@ -814,38 +833,56 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
    */
   const reportFailure = async (record: ScheduleRecord, error: unknown): Promise<void> => {
     const { notify } = options;
+    const { beginOutage, endOutage } = store;
     const what = record.cadence.kind === 'event' ? 'event trigger' : 'schedule';
-    let outage: string | undefined;
+    const text = (error instanceof Error ? error.message : String(error)).trim() || 'it failed without saying why';
+    let first: (ScheduleRecord & { destination: ScheduleDestination }) | undefined;
     try {
-      const current = notify ? liveReporting(record) : undefined;
-      if (!notify || current === undefined) {
+      first = notify ? liveReporting(record) : undefined;
+      if (!notify || first === undefined) {
         return;
       }
-      const text = (error instanceof Error ? error.message : String(error)).trim() || 'it failed without saying why';
-      if (current.cadence.kind === 'at') {
-        await notify(current.agentId, current.destination, renderOneShotFailedNotice(current.agentId, text));
+      if (first.cadence.kind === 'at') {
+        await notify(first.agentId, first.destination, renderOneShotFailedNotice(first.agentId, text));
         return;
       }
-      const where = reportLocation(current.destination);
-      if (!store.beginOutage || !store.endOutage || !store.beginOutage(current.agentId, where, clock().toISOString())) {
-        return;
-      }
-      outage = where;
-      await notify(current.agentId, current.destination, renderFailingNotice(current.agentId, text));
-      warn(`${what} ${record.id}: ${current.agentId}'s scheduled runs at ${where} are failing; posted a notice there`);
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : String(caught);
-      if (outage === undefined) {
-        warn(`${what} ${record.id}: the notice that its run failed could not be posted: ${message}`);
-        return;
-      }
-      try {
-        store.endOutage?.(record.agentId, outage);
-      } catch {
-        // Left standing: the outage is then quiet until a run gets through.
-      }
-      warn(`${what} ${record.id}: the notice that its runs are failing could not be posted (${outage}); the next failure tries again: ${message}`);
+      warn(`${what} ${record.id}: the notice that its run failed could not be posted: ${caught instanceof Error ? caught.message : String(caught)}`);
+      return;
     }
+    if (!beginOutage || !endOutage) {
+      return;
+    }
+    const where = reportLocation(first.destination);
+    await outageStep(first.agentId, where, async () => {
+      let begun = false;
+      try {
+        // Read again after the wait: a schedule cancelled meanwhile took
+        // its grant with it.
+        const current = liveReporting(record);
+        if (current === undefined || reportLocation(current.destination) !== where) {
+          return;
+        }
+        if (!beginOutage.call(store, current.agentId, where, clock().toISOString())) {
+          return;
+        }
+        begun = true;
+        await notify(current.agentId, current.destination, renderFailingNotice(current.agentId, text));
+        warn(`${what} ${record.id}: ${current.agentId}'s scheduled runs at ${where} are failing; posted a notice there`);
+      } catch (caught) {
+        const message = caught instanceof Error ? caught.message : String(caught);
+        if (!begun) {
+          warn(`${what} ${record.id}: the notice that its runs are failing could not be posted: ${message}`);
+          return;
+        }
+        try {
+          endOutage.call(store, record.agentId, where);
+        } catch {
+          // Left standing: the outage is then quiet until a run gets through.
+        }
+        warn(`${what} ${record.id}: the notice that its runs are failing could not be posted (${where}); the next failure tries again: ${message}`);
+      }
+    });
   };
 
   /**
@@ -859,33 +896,45 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
    */
   const reportRecovery = async (record: ScheduleRecord): Promise<void> => {
     const { notify } = options;
-    if (stopped || !notify || !store.beginOutage || !store.endOutage) {
+    const { beginOutage, endOutage } = store;
+    if (stopped || !notify || !beginOutage || !endOutage) {
       return;
     }
     const what = record.cadence.kind === 'event' ? 'event trigger' : 'schedule';
-    let ended: { agentId: string; where: string } | undefined;
+    let first: (ScheduleRecord & { destination: ScheduleDestination }) | undefined;
     try {
-      const current = liveReporting(record);
-      if (current === undefined) {
-        return;
-      }
-      const where = reportLocation(current.destination);
-      if (!store.endOutage(current.agentId, where)) {
-        return;
-      }
-      ended = { agentId: current.agentId, where };
-      await notify(current.agentId, current.destination, renderRunningAgainNotice(current.agentId));
+      first = liveReporting(record);
     } catch (error) {
-      if (ended !== undefined) {
-        try {
-          // A failure announced meanwhile already stands in its place.
-          store.beginOutage(ended.agentId, ended.where, clock().toISOString());
-        } catch {
-          // Then the readers aren't told: the log line below is the trace.
-        }
-      }
-      warn(`${what} ${record.id}: the notice that its runs are getting through again could not be posted; the next run that gets through tries again: ${error instanceof Error ? error.message : String(error)}`);
+      warn(`${what} ${record.id}: could not check whether its runs were failing: ${error instanceof Error ? error.message : String(error)}`);
+      return;
     }
+    if (first === undefined) {
+      return;
+    }
+    const where = reportLocation(first.destination);
+    await outageStep(first.agentId, where, async () => {
+      let ended = false;
+      try {
+        const current = liveReporting(record);
+        if (stopped || current === undefined || reportLocation(current.destination) !== where) {
+          return;
+        }
+        if (!endOutage.call(store, current.agentId, where)) {
+          return;
+        }
+        ended = true;
+        await notify(current.agentId, current.destination, renderRunningAgainNotice(current.agentId));
+      } catch (error) {
+        if (ended) {
+          try {
+            beginOutage.call(store, record.agentId, where, clock().toISOString());
+          } catch {
+            // Then the readers aren't told: the log line below is the trace.
+          }
+        }
+        warn(`${what} ${record.id}: the notice that its runs are getting through again could not be posted; the next run that gets through tries again: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
   };
 
   /**
