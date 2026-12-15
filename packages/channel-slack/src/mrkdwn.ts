@@ -78,6 +78,22 @@ const LINK_DESTINATION = /^(?:https?:\/\/|mailto:)\S+$/;
 const LINK_SCHEME = /^(?:https?:\/\/|mailto:)/;
 
 /**
+ * A link's label and address as they go between Slack's `<` and `>`. Slack
+ * ends that markup at the first `>` and splits it at the first `|`, so a
+ * label naming a menu path (`Settings > API keys`) or an address with a pipe
+ * in its query was cut short, and the link stopped partway or pointed at
+ * half the address. The label's `<` and `>` become the entities Slack shows
+ * as those characters (its docs: `&`, `<` and `>` are its control
+ * characters); a `|` in the label is already the label's, since the split
+ * is at the first one. The address's `|`, `<` and `>` are percent-encoded,
+ * which browsers and servers read as the same address — there is no entity
+ * for `|`.
+ */
+const asLinkLabel = (text: string): string => text.replace(/[<>]/g, (char) => (char === '<' ? '&lt;' : '&gt;'));
+const asLinkAddress = (address: string): string =>
+  address.replace(/[|<>]/g, (char) => ({ '|': '%7C', '<': '%3C', '>': '%3E' })[char] ?? char);
+
+/**
  * A heading's opening syntax: up to three spaces, its hashes, then air.
  *
  * What follows the air is deliberately not this pattern's business. The
@@ -832,7 +848,12 @@ const renderRange = (context: Context, from: number, to: number): Rendered => {
         }
       } else {
         labels -= 1;
-        chunks[frame.slot] = `<${frame.link.destination}|`;
+        // Everything after the slot is this label's text, each chunk
+        // visited once when its one label closes.
+        for (let index = frame.slot + 1; index < chunks.length; index += 1) {
+          chunks[index] = asLinkLabel(chunks[index] ?? '');
+        }
+        chunks[frame.slot] = `<${asLinkAddress(frame.link.destination)}|`;
         chunks.push('>');
         // The destination is an address rather than markup, so its
         // delimiters pair with nothing — but they are still standing there,
