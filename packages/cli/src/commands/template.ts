@@ -26,6 +26,7 @@ import {
   declaredAgentIds,
   loadSoulFile,
   loadConfigFile,
+  parseConfigText,
   validateConfigFile,
   saveConfigFile,
   stratusHomePath,
@@ -294,7 +295,7 @@ const readTemplateJson = async (file: string, shown: string): Promise<JsonObject
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseConfigText(raw);
   } catch (error) {
     throw new Error(`${shown} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
   }

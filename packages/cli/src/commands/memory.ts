@@ -21,6 +21,7 @@ import {
   memoryPassSummaries,
   memoryShadowEntriesOf,
   migrateLegacyMemory,
+  parseConfigText,
   stratusHomePath,
   undoMemoryPass,
   type MemoryPassSummary,
@@ -502,7 +503,9 @@ export const runMemory = async (
       }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(line);
+        // Line by line, so a second export joined on with `cat` reads past
+        // its byte order mark as the first one does.
+        parsed = parseConfigText(line);
       } catch {
         writeLine(streams.stderr, `Error: ${command.file} line ${lineNumber} is not JSON. Nothing was imported.`);
         return 1;
