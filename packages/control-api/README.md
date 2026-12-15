@@ -200,7 +200,13 @@ Enabling a plugin runs somebody else's code inside the daemon — that is the
 boundary the whole trust model rests on — and choosing which of that code
 an agent's commands run in, or where its memories are written, is the same
 boundary one step on; all three stay a deliberate edit to a file rather
-than a settings save.
+than a settings save. Every other setting in the file this endpoint does not
+write is kept the same way — the turn and cost limits (`maxTurns`,
+`turnMinutes`, `autoContinue`, `concurrentScheduledTurns` and their
+per-agent forms), `maxTokens`, `promptCache`, `tasks`, `slack` and `events`:
+a `PUT` sending one back is accepted, the value sent is ignored, and the
+file's is kept. A key the file does not have and this endpoint does not
+write answers `400 unknown_config_key`.
 
 ### Reload and restart
 
@@ -235,7 +241,8 @@ needs a restart and what does not is tabled in
 
 `PUT /config` **replaces** the file rather than merging into it — `GET` hands
 you the whole document and `PUT` takes the whole document back, so a partial
-body silently drops the keys it omits. Every accepted key is type-checked
+body silently drops the settings it omits that this endpoint writes (the
+ones it does not write are kept, above). Every accepted key is type-checked
 first: the config loader ignores values of the wrong shape, so writing one
 would leave the file, the response, and the running daemon disagreeing about
 what was just saved.

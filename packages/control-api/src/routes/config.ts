@@ -101,6 +101,20 @@ export const configRoutes: Route[] = [
         throw new ApiError(400, 'invalid_body', '"config" must be a JSON object.');
       }
 
+      // PUT replaces, so anything this endpoint does not write has to be
+      // carried across explicitly or it is deleted by omission — and
+      // deleting somebody's plugin list because they saved a model change
+      // would silently take capability away from every agent.
+      const configPath = await activeConfigPath(context);
+      let current: StratusConfigFile = {};
+      try {
+        current = await loadConfigFile(configPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw new ApiError(500, 'config_unreadable', error instanceof Error ? error.message : String(error));
+        }
+      }
+
       // Whitelisted, not merged wholesale. An unknown key would be silently
       // preserved and silently ignored by every reader — and this endpoint
       // must not become a way to write into a namespace it does not own.
@@ -121,8 +135,20 @@ export const configRoutes: Route[] = [
         if (key === 'plugins' || key === 'executor' || key === 'memoryStore') {
           continue;
         }
-        const expected = (CONFIG_KEYS as Record<string, string>)[key];
+        const expected = Object.hasOwn(CONFIG_KEYS, key)
+          ? (CONFIG_KEYS as Record<string, string>)[key]
+          : undefined;
         if (!expected) {
+          // Every other setting the file holds that this endpoint does not
+          // write — the turn and cost limits, `slack`, `events`, `tasks`,
+          // and whatever the loader learns next — comes back on the round
+          // trip the same way, since `GET` returned it: accepted, the value
+          // sent ignored, the file's carried across below. Refusing it
+          // blocked every settings save on a daemon that had one, and a
+          // caller who dropped it to get past the refusal deleted it.
+          if (Object.hasOwn(current, key)) {
+            continue;
+          }
           throw new ApiError(
             400,
             'unknown_config_key',
@@ -144,32 +170,17 @@ export const configRoutes: Route[] = [
         }
         next[key] = value;
       }
+      for (const [key, value] of Object.entries(current)) {
+        if (!Object.hasOwn(CONFIG_KEYS, key) && value !== undefined) {
+          next[key] = value;
+        }
+      }
 
       // Through the loader's own validator before anything is written. The
       // shape check above only knows `api` and `approvals` are objects; what
       // is *inside* them is a rule those blocks' parsers own, and an
       // `enabled` of `"false"` would otherwise be written, reported as saved,
       // and then make every later read of the file fail.
-      const configPath = await activeConfigPath(context);
-      // PUT replaces, so anything this endpoint does not write has to be
-      // carried across explicitly or it is deleted by omission — and
-      // deleting somebody's plugin list because they saved a model change
-      // would silently take capability away from every agent.
-      try {
-        const current = await loadConfigFile(configPath);
-        if (current.plugins) {
-          next.plugins = current.plugins;
-        }
-        for (const key of ['executor', 'memoryStore'] as const) {
-          if (current[key] !== undefined) {
-            next[key] = current[key];
-          }
-        }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          throw new ApiError(500, 'config_unreadable', error instanceof Error ? error.message : String(error));
-        }
-      }
       let validated: StratusConfigFile;
       try {
         validated = validateConfigFile(next, configPath);
