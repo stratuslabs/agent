@@ -185,14 +185,20 @@ const defaultServeRespawn = (env: CliEnvironment) => (argv: string[], handoff: R
       const sessions: SupervisorMessage = { type: 'stratusd.sessions', sessions: handoff.sessions };
       child.send(sessions, () => undefined);
     }
+    // The stops this supervisor passed on. A daemon that ends by one of them
+    // was stopped as asked, even when it is the default action that ends it:
+    // a stop sent to the whole process group (systemd's KillMode=
+    // control-group, a terminal's Ctrl+C) reaches the daemon from the kernel
+    // and again from here, and a forward that lands once its drain is over
+    // and its own handler is gone ends a daemon that had already stopped.
+    const passedOn = new Set<NodeJS.Signals>();
     const forward = (signal: NodeJS.Signals) => (): void => {
+      passedOn.add(signal);
       child.kill(signal);
     };
     const onTerm = forward('SIGTERM');
     const onInt = forward('SIGINT');
-    const onAbort = (): void => {
-      child.kill('SIGTERM');
-    };
+    const onAbort = forward('SIGTERM');
     process.on('SIGTERM', onTerm);
     process.on('SIGINT', onInt);
     env.shutdownSignal?.addEventListener('abort', onAbort, { once: true });
@@ -219,9 +225,11 @@ const defaultServeRespawn = (env: CliEnvironment) => (argv: string[], handoff: R
     });
     child.once('exit', (code, signal) => {
       done();
-      // Killed by a signal is a stop, not a request to come back.
+      // Killed by a signal is a stop, not a request to come back: a clean
+      // one for a stop passed on above, otherwise a failure (an OOM kill, a
+      // crash), which the service manager restarts.
       resolve({
-        code: code ?? (signal ? 1 : 0),
+        code: code ?? (signal !== null && !passedOn.has(signal) ? 1 : 0),
         ...(reportedPort !== undefined ? { boundApiPort: reportedPort } : {}),
         ...(handedBack !== undefined ? { sessions: handedBack } : {}),
       });
