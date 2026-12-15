@@ -93,6 +93,25 @@ test('the timeout bounds the whole exchange, redirects included', async (t) => {
   assert.ok(Date.now() - startedAt < 600, `gave up after ${Date.now() - startedAt}ms, not at the budget`);
 });
 
+test('a timeout longer than Node can arm a timer for waits instead of firing at once', async (t) => {
+  // Over 2^31-1 ms (about 24.8 days), Node fires a timer after 1 ms. A big
+  // number meant as "don't time out" must not turn into "time out now".
+  const server = http.createServer((_request, response) => {
+    setTimeout(() => {
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('worth the wait');
+    }, 100);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as AddressInfo).port;
+
+  const tool = await fetchTool({ allowedHosts: ['localhost'], timeoutMs: 3_000_000_000 });
+  const result = await tool.execute({ url: `http://localhost:${port}/` }, session) as JsonObject;
+  assert.equal(result.status, 200);
+  assert.equal(result.text, 'worth the wait');
+});
+
 test('a call may narrow maxBytes, never raise it', async (t) => {
   const server = http.createServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'text/plain' });

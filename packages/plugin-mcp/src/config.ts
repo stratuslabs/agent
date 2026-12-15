@@ -5,7 +5,7 @@
  * a block that does not parse throws `McpConfigError` saying which key is
  * wrong.
  */
-import { DEFAULT_SUBPROCESS_PASS_ENV, type TrustLevel } from '@stratusagent/core';
+import { DEFAULT_SUBPROCESS_PASS_ENV, MAX_TIMER_DELAY_MS, type TrustLevel } from '@stratusagent/core';
 
 import { SERVER_NAME_PATTERN } from './descriptors.ts';
 import { boundedResultLimit, BRIDGED_RESULT_MAX_LENGTH, isObject } from './result-budget.ts';
@@ -82,6 +82,14 @@ const asStringRecord = (value: unknown, where: string): Record<string, string> =
  */
 const asPositiveNumber = (value: unknown, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+
+/**
+ * The same, for a timeout. The SDK arms a timer with it, and past Node's
+ * longest timer that fires after 1 ms: a big number meant as "wait as long
+ * as it takes" failed every call at once. It waits the longest Node can.
+ */
+const asTimeoutMs = (value: unknown, fallback: number): number =>
+  Math.min(asPositiveNumber(value, fallback), MAX_TIMER_DELAY_MS);
 
 /**
  * The same, for a bound that is counted rather than measured. A fractional
@@ -266,8 +274,8 @@ export const resolveServerSpec = (
     env,
     ...(url !== undefined ? { url } : {}),
     headers: asStringRecord(block.headers, `${where}.headers`),
-    connectTimeoutMs: asPositiveNumber(block.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS),
-    callTimeoutMs: asPositiveNumber(block.callTimeoutMs, DEFAULT_CALL_TIMEOUT_MS),
+    connectTimeoutMs: asTimeoutMs(block.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS),
+    callTimeoutMs: asTimeoutMs(block.callTimeoutMs, DEFAULT_CALL_TIMEOUT_MS),
     // A `0`, a negative, or a fraction is not "no cap" — see
     // `asPositiveInteger`. The one thing this must not be is switchable off
     // from a config key, since a server that wanted the cap gone is the

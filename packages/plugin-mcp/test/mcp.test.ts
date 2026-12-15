@@ -445,6 +445,49 @@ test('a call round-trips: arguments over, text back as a plain string', async ()
   }
 });
 
+test('a call or connect timeout longer than Node can arm a timer for waits instead of failing at once', async () => {
+  // Over 2^31-1 ms (about 24.8 days), Node fires a timer after 1 ms. A big
+  // number meant as "don't time out" made every call to a slow tool fail.
+  const slowTools = (server: McpServer): void => {
+    server.registerTool(
+      'slow_report',
+      { description: 'Build a report slowly.', inputSchema: {} },
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return { content: [{ type: 'text', text: 'report ready' }] };
+      },
+    );
+  };
+  // The connect budget is armed by the SDK around the handshake; a server
+  // that takes a moment to answer it stands in for one that has to start.
+  const handle = fakeServer({ current: slowTools });
+  const slowHandshake: FakeServerHandle = {
+    ...handle,
+    async transportFor() {
+      const transport = await handle.transportFor();
+      const send = transport.send.bind(transport);
+      transport.send = async (message, options) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return send(message, options);
+      };
+      return transport;
+    },
+  };
+  const target = new ToolRegistry();
+  const plugin = createMcpPlugin(
+    { servers: { linear: { url: 'http://127.0.0.1:9/unused', callTimeoutMs: 3_000_000_000, connectTimeoutMs: 3_000_000_000 } } },
+    { transportFor: () => slowHandshake.transportFor(), warn: () => {}, log: () => {} },
+  );
+  await loadThroughView(plugin, target);
+  try {
+    const tool = target.get('mcp.linear.slow_report');
+    assert.ok(tool, 'the server connected and its tool registered');
+    assert.equal(await tool.execute({}, sessionFor('ava')), 'report ready');
+  } finally {
+    await plugin.dispose?.();
+  }
+});
+
 test('an agent whose soul allowlists mcp.linear.* calls a bridged tool; one without cannot', async () => {
   const handle = fakeServer({ current: linearTools });
   const target = new ToolRegistry();

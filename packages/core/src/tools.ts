@@ -24,6 +24,14 @@ import {
   type SkillRegistry,
 } from './index.ts';
 
+/**
+ * Node's longest timer delay, about 24.8 days. A timer asked for more does
+ * not wait longer: Node fires it after 1 ms, so a timeout meant as
+ * "practically never" times out at once. Anything that arms a timer from a
+ * setting, a plugin's included, holds the setting to this.
+ */
+export const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 export interface ToolCall {
   id: string;
   toolName: string;
