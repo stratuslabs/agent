@@ -50,6 +50,12 @@ browser decides it: a byte order mark, then the `charset` the server sends
 with the page, then, for HTML, a `<meta>` charset in its first kilobyte,
 and otherwise UTF-8. A charset Node can't decode is read as UTF-8.
 
+A page a server sends compressed (`Content-Encoding` gzip, deflate or br,
+which some hosts send even when nobody asked) is uncompressed first, and
+`maxBytes` holds on both what is downloaded and what it uncompresses to. A
+page in any other encoding is refused with an error that names it, rather
+than returned as bytes.
+
 ## What the text leaves out
 
 Scripts, styles, `svg` and `canvas`, frames, navigation, headers, footers,
@@ -101,7 +107,7 @@ anyone else.
 | `allowPrivateAddresses` | `false` | Reach any non-global address. The trusted-workstation posture — it turns the SSRF protection off rather than adjusting it. |
 | `onlyHosts` | unset (every public host) | The only hosts `web.fetch` may reach, by name or literal address, or `*.example.com` for every subdomain (the apex is its own entry). Every redirect hop is checked against it, and a refused name is never looked up. `allowedHosts` entries stay reachable. Under `agents`, `["*"]` lifts a list the agent would otherwise inherit. |
 | `maxBytes` | `400000` | Stop reading here; the result says `truncated`. A call's own `maxBytes` may ask for less, never more, and under 1 counts as not set. |
-| `maxChars` | `40000` | The most text one call returns, and never more than 48 KB of UTF-8, so dense text such as CJK comes back in shorter pages. A longer page comes back with `offset`, `totalChars` and `nextOffset`; calling again with `offset: nextOffset` reads on. `truncated` still means only that the download hit `maxBytes`. |
+| `maxChars` | `40000` | The most text one call returns, and never more than 48 KB of UTF-8, so dense text such as CJK comes back in shorter pages. A longer page comes back with `offset`, `totalChars` and `nextOffset`; calling again with `offset: nextOffset` reads on. `truncated` still means only that `maxBytes` cut the page short. |
 | `timeoutMs` | `20000` | Give up on the whole exchange — every redirect hop draws on the one budget. |
 | `maxRedirects` | `5` | Hops to follow before refusing. `0` follows none: the first redirect is refused. |
 | `userAgent` | `StratusAgent/0.5 …` | What to send. |

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
+import zlib from 'node:zlib';
 
 import {
   chromiumProxyArgs,
@@ -167,6 +168,118 @@ test('a body is read in the character set the page declares, and as UTF-8 when i
     assert.equal(response.body, expected, name);
     assert.equal(response.truncated, truncated ?? false, name);
   }
+});
+
+test('a compressed body is read as the text it holds, and the cap counts that text, not the compressed bytes', { timeout: 20_000 }, async (t) => {
+  const page = Buffer.from('Le café, naïve 東京 \u{1f426}. '.repeat(40));
+  // A server that compresses whatever the request asked for, as S3 does
+  // for a file uploaded with Content-Encoding: gzip.
+  const cases: Array<{ name: string; encoding: string; body: Buffer; type?: string; status?: number; maxBytes?: number; expected: string; truncated?: boolean }> = [
+    { name: 'gzip', encoding: 'gzip', body: zlib.gzipSync(page), expected: page.toString() },
+    { name: 'x-gzip, in capitals', encoding: 'X-GZIP', body: zlib.gzipSync(page), expected: page.toString() },
+    { name: 'deflate', encoding: 'deflate', body: zlib.deflateSync(page), expected: page.toString() },
+    { name: 'br', encoding: 'br', body: zlib.brotliCompressSync(page), expected: page.toString() },
+    // Listed in the order they were applied, so undone last to first.
+    { name: 'gzip then br', encoding: 'gzip, br', body: zlib.brotliCompressSync(zlib.gzipSync(page)), expected: page.toString() },
+    { name: 'identity', encoding: 'identity', body: page, expected: page.toString() },
+    // The character set applies to the text, once it is uncompressed.
+    { name: 'gzip of windows-1252', encoding: 'gzip', type: 'text/plain; charset=windows-1252', body: zlib.gzipSync(Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x92])), expected: 'café ’' },
+    // Nothing to uncompress.
+    { name: 'empty 204', encoding: 'gzip', status: 204, body: Buffer.alloc(0), expected: '' },
+    { name: '204 naming an encoding it cannot undo', encoding: 'zstd', status: 204, body: Buffer.alloc(0), expected: '' },
+    // Ten megabytes in about ten kilobytes: the cap holds on what it expands to.
+    { name: 'gzip bomb', encoding: 'gzip', body: zlib.gzipSync(Buffer.alloc(10_000_000, 'a')), maxBytes: 1_000, expected: 'a'.repeat(1_000), truncated: true },
+    // And still cuts between characters.
+    { name: 'cap inside a character', encoding: 'br', body: zlib.brotliCompressSync(Buffer.from('日'.repeat(100))), maxBytes: 10, expected: '日'.repeat(3), truncated: true },
+  ];
+  const refused: Array<{ name: string; encoding: string; body: Buffer; error: RegExp }> = [
+    { name: 'an encoding it cannot undo', encoding: 'zstd', body: Buffer.from('anything'), error: /encoded as "zstd".*gzip, deflate and br/ },
+    { name: 'a body that is not what it says', encoding: 'gzip', body: Buffer.from('plain text, not gzip'), error: /said it was gzip-compressed, but it could not be uncompressed/ },
+    // Not a coding's name at all, so not repeated back.
+    { name: 'not a name', encoding: 'gzip, {"x": 1}', body: Buffer.from('anything'), error: /encoded as something unnamed, and only/ },
+    { name: 'six layers', encoding: 'gzip, gzip, gzip, gzip, gzip, gzip', body: Buffer.from('anything'), error: /encoded 6 times over, and at most 5/ },
+    // Names every object answers to are still not codings.
+    { name: 'constructor', encoding: 'constructor', body: Buffer.from('anything'), error: /encoded as "constructor", and only/ },
+    { name: '__proto__ after gzip', encoding: 'gzip, __proto__', body: Buffer.from('anything'), error: /encoded as "__proto__", and only/ },
+  ];
+  const all = [...cases, ...refused];
+  const server = http.createServer((request, response) => {
+    const found = all[Number(request.url?.slice(1))]!;
+    response.writeHead('status' in found && found.status !== undefined ? found.status : 200, {
+      'content-type': 'type' in found && found.type !== undefined ? found.type : 'text/plain; charset=utf-8',
+      'content-encoding': found.encoding,
+    });
+    response.end(found.body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as AddressInfo).port;
+
+  for (const [index, { name, maxBytes, expected, truncated, status }] of cases.entries()) {
+    const response = await requestThroughPolicy(`http://localhost:${port}/${index}`, {
+      policy: { allowedHosts: ['localhost'] },
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    });
+    assert.equal(response.status, status ?? 200, name);
+    assert.equal(response.body, expected, name);
+    assert.equal(response.truncated, truncated ?? false, name);
+  }
+  for (const [offset, { name, error }] of refused.entries()) {
+    await assert.rejects(
+      () => requestThroughPolicy(`http://localhost:${port}/${cases.length + offset}`, { policy: { allowedHosts: ['localhost'] } }),
+      error,
+      name,
+    );
+  }
+});
+
+test('uncompressing is bounded on every layer, and by the deadline, not only by the text it ends in', { timeout: 30_000 }, async (t) => {
+  // Empty gzip members uncompress to nothing, so a body made of them never
+  // reaches the cap on the text, however much work it is.
+  const empty = zlib.gzipSync(Buffer.alloc(0));
+  const membersOf = (bytes: number): Buffer => Buffer.alloc(bytes - (bytes % empty.length), empty);
+  // Gzip of those members, sent as 'gzip, gzip': small enough to arrive
+  // whole at once, and what it holds is the problem.
+  const nested = (bytes: number): Buffer => zlib.gzipSync(membersOf(bytes));
+  const tenMegabytes = nested(10_000_000);
+  const twentyMegabytes = nested(20_000_000);
+  const server = http.createServer((request, response) => {
+    if (request.url === '/endless') {
+      // For as long as anyone reads.
+      response.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip' });
+      const timer = setInterval(() => response.write(membersOf(1_000)), 1);
+      response.on('close', () => clearInterval(timer));
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip, gzip' });
+    response.end(request.url === '/ten' ? tenMegabytes : twentyMegabytes);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => {
+    server.closeAllConnections();
+    server.close(() => resolve());
+  }));
+  const port = (server.address() as AddressInfo).port;
+  const policy = { allowedHosts: ['localhost'] };
+
+  // What arrives is held to the cap: an endless download stops.
+  const endless = await requestThroughPolicy(`http://localhost:${port}/endless`, { policy, maxBytes: 10_000 });
+  assert.equal(endless.truncated, true);
+  assert.equal(endless.body, '');
+
+  // So is each layer in between: a few kilobytes that say ten megabytes
+  // of gzip that say nothing stop at the cap too, not after all of it.
+  assert.ok(tenMegabytes.length < 100_000);
+  const layered = await requestThroughPolicy(`http://localhost:${port}/ten`, { policy, maxBytes: 100_000 });
+  assert.equal(layered.truncated, true);
+  assert.equal(layered.body, '');
+
+  // And with a cap too large to stop it, the deadline does: the response is
+  // over long before what it says has been uncompressed.
+  await assert.rejects(
+    () => requestThroughPolicy(`http://localhost:${port}/twenty`, { policy, maxBytes: 1_000_000_000, timeoutMs: 40 }),
+    /Timed out after 40ms/,
+  );
 });
 
 test('the browser proxy refuses a request the policy refuses, and forwards one it does not', async (t) => {
