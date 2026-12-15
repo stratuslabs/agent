@@ -8,6 +8,88 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.8 (2026-12-15)
+
+### Improved
+
+- **A tag for an agent on another machine hands it the thread.** When a
+  person tagged an agent served by another daemon, the agents on this one
+  didn't know the tag was for an agent. One of them kept answering that
+  person's messages in the thread while the tagged agent answered them too.
+  An agent listed in `slack.team` now counts as named the same way an agent
+  on this daemon does: the agents here stand down, and that person's
+  untagged replies after the tag go to the agent they tagged. Each daemon
+  needs the other's agents in its `slack.team`, and at least one agent with
+  `agentMentions` on.
+- **A skipped agent tag no longer posts in the thread.** When an agent
+  skips another agent's tag at its limit (4 agent tags per thread in 30
+  minutes), it used to post "I'm skipping …'s tag" in the thread. Now the
+  skip shows up only as a warning in the daemon log, which says when the
+  agent will answer agent tags there again. The limit itself is unchanged.
+- **Slack links come through whole.** A Markdown link whose address has
+  parentheses, like a Wikipedia page ending in `_(planet)`, now posts as a
+  link instead of raw Markdown. A label with `>` or `|` in it (`Settings >
+  API keys`) keeps all of its text and its address.
+- **The CLI answers mistakes the same way everywhere.** A command family
+  typed on its own (`stratus agent`, `skill`, `schedule`, `plugin`)
+  prints its usage. A wrong word after `stratus schedule` or `stratus
+  plugin` names the subcommand, not the command. `stratus agents list`,
+  `skills list`, `plugins list` and `sessions list` work like the bare
+  plural. A stray word after a command that takes none is called an
+  unexpected argument, not an unknown option. `stratus credentials`
+  refuses a word it would have ignored, so a name after it no longer reads
+  as a filter. Every command that needs the daemon says the same thing when
+  none is running.
+- **Number options read the same way in every command.** `--lines`,
+  `--limit`, `--max-turns`, ports and timeouts all take plain digits and
+  refuse anything else with one message. Before, values like `0x10` or a
+  blank were read differently from command to command.
+- **`stratus --help` fits an 80-column terminal**, and so does each
+  command's help.
+- **Plainer messages.** On a fresh home, `stratus doctor`'s provider line
+  says where a provider would come from. A plugin setting of the wrong type
+  is described in plain words ("must be a whole number"). The first `stratus
+  serve` on a new home no longer prints state-migration lines when there was
+  nothing to migrate.
+
+### Fixed
+
+- **A failed write can't cut `config.json` short.** Every command and
+  dashboard edit that saves the config now replaces the file whole, so a
+  full disk or a crash partway through leaves the old config in place.
+- **A full disk can't break an agent's file tools.** A record cut short
+  in an agent's file-provenance ledger made every later `fs.read`,
+  `fs.list`, `fs.search` and `fs.move` fail. The torn record is now blanked
+  and the tools keep working.
+- **`web.fetch` reads pages as they were sent.** It uses the character set
+  a page declares (windows-1252, ISO-8859-1, Shift_JIS and so on) instead
+  of always UTF-8. It decompresses a gzip, deflate or br response instead
+  of returning the compressed bytes. `maxRedirects: 0` follows no redirects
+  (it used to follow up to five). Its byte cap counts bytes.
+- **Text is never cut inside a character.** Text clipped to a length (in
+  requests to a model, Slack posts, approval prompts, `browser.read`, and
+  `shell.run`'s fallback output cap) keeps whole characters. A request to
+  the Anthropic API never carries half a character, which the API refuses
+  with a 400.
+- **Files saved with a UTF-8 byte order mark work.** A soul or `SKILL.md`
+  keeps its frontmatter, and a `config.json` is read like any other, when
+  an editor started the file with a byte order mark.
+- **`fs.search` with `wholeWord`** finds words with non-ASCII letters
+  (`café`) and queries that start or end with punctuation (`C++`,
+  `--verbose`), and no longer matches `über` inside `xüber`.
+- **The fs tools read a fractional limit as a whole count.** A `maxBytes`,
+  `maxMatches` or `maxEntries` is rounded down, and one under 1 counts as
+  not set. Before, a `maxBytes` under 1 made `fs.read` return the same
+  empty page forever.
+- **`schedule.at` takes only an ISO-8601 date and time.** It refuses a bare
+  date and locale-shaped dates like `01/02/2031`, which JavaScript read by
+  its own rules, so a one-shot could fire on a day nobody named. It also
+  refuses a date its month doesn't have.
+- **A plugin timeout longer than about 24.8 days waits.** Node can't set a
+  timer that long, so a very large timeout made every call fail at once.
+- **`STRATUS_CONFIG` is read one way everywhere**, so a value with a stray
+  space or newline can't send setup and runs to different files.
+
 ## 0.15.7 (2026-12-14)
 
 ### New
