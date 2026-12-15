@@ -441,8 +441,9 @@ In 0.15 the block named a model of its own, `front.model`, and optionally
 the front runs on the agent's own model, and `stratus serve` says so once
 when it loads the soul (`agent <id>'s front: names model <model>, which is
 ignored: a front runs on the agent's own model (<soul path>)`). A field edit
-through `stratus` keeps those lines in the file. `stratus agents` and the
-control API's `GET /agents` show the front on the agent's own model.
+through `stratus` or the control API (the dashboard's agent settings) keeps
+the block, those lines included. `stratus agents` and the control API's
+`GET /agents` show the front on the agent's own model.
 
 A 0.15 build refuses a `front:` block with no `model:` line, and a build from
 before 0.15 refuses any `front:` block, as it refuses any key it does not

@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+import { parseSoul } from '@stratusagent/agents';
 import { createGateway } from '@stratusagent/gateway';
 
 import { CONTROL_API_VERSION, createControlApi } from '../src/index.ts';
@@ -1407,6 +1408,47 @@ test('a soul effort survives every field edit', async () => {
     assert.equal(edited.status, 200);
     assert.match(await readFile(soulFile, 'utf8'), /^effort: high$/m);
     assert.equal((await json<{ effort?: string }>(await harness.call('/api/v1/agents/blair'))).effort, 'high');
+  } finally {
+    await harness.stop();
+  }
+});
+
+test('a soul front: block survives every field edit, older lines and all', async () => {
+  // Rebuilt from fields, a soul that lost this block would stop answering
+  // as a front: its conversation turns would run with every tool the agent
+  // has, at its own effort, with nobody having asked.
+  const home = await newHome();
+  const soulFile = path.join(home, '.stratus', 'agents', 'ava.md');
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: anthropic\nmodel: claude-opus-5\nfront:\n  model: claude-haiku-5-5\n  effort: low\n  tools: [memory.recall, message.send]\n---\n\nYou are Ava.\n');
+  const harness = await startApi({ home });
+  try {
+    const edited = await harness.call('/api/v1/agents/ava', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Ava B', tools: ['memory.*', 'message.*'], listens: 'judge' }),
+    });
+    assert.equal(edited.status, 200);
+    const written = parseSoul(await readFile(soulFile, 'utf8'), { seed: soulFile });
+    assert.equal(written.agent.name, 'Ava B');
+    assert.deepEqual(written.front, { effort: 'low', tools: ['memory.recall', 'message.send'] });
+    // The older block's model line stays in the file: an older build still
+    // needs it to load the soul.
+    assert.deepEqual(written.ignoredFront, { model: 'claude-haiku-5-5' });
+    const { agents } = await json<{ agents: Array<Record<string, unknown>> }>(await harness.call('/api/v1/agents'));
+    assert.deepEqual(agents.find((agent) => agent.id === 'ava')?.front, { model: 'claude-opus-5', effort: 'low', tools: ['memory.recall', 'message.send'] });
+
+    // An empty provider and model still clear the pin, as "Use the default"
+    // does, and the block stays.
+    const cleared = await harness.call('/api/v1/agents/ava', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: '', model: '' }),
+    });
+    assert.equal(cleared.status, 200);
+    const unpinned = parseSoul(await readFile(soulFile, 'utf8'), { seed: soulFile });
+    assert.equal(unpinned.provider, undefined);
+    assert.equal(unpinned.model, undefined);
+    assert.deepEqual(unpinned.front, { effort: 'low', tools: ['memory.recall', 'message.send'] });
   } finally {
     await harness.stop();
   }

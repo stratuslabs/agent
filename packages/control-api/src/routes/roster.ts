@@ -291,7 +291,13 @@ export const rosterRoutes: Route[] = [
           // Cleared by an empty string, which the spread below cannot do: a
           // key the current definition carries has to be taken off it.
           const { listens: _kept, ...currentAgent } = current.agent;
+          // Everything else the soul holds is carried whole and only what
+          // this edit names changes. Rebuilt from a list of keys instead, the
+          // soul lost each key added after the list: its effort pin, and its
+          // front: block, which turned a front back into a full-tools turn.
+          const { provider: _provider, model: _model, language: _language, ...kept } = current;
           next = {
+            ...kept,
             agent: {
               ...(listens === undefined ? current.agent : currentAgent),
               ...(optionalString(body, 'name') !== undefined ? { name: optionalString(body, 'name') as string } : {}),
@@ -310,9 +316,6 @@ export const rosterRoutes: Route[] = [
             ...(language === undefined
               ? (current.language ? { language: current.language } : {})
               : (language ? { language } : {})),
-            // Not editable through these fields, but rebuilt with them: a
-            // name change must not drop the agent's effort pin.
-            ...(current.effort ? { effort: current.effort } : {}),
           };
         }
 
