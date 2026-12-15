@@ -3,9 +3,11 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
+import type { Readable } from 'node:stream';
 
 import { assertRequestAllowed, checkAddress, checkHost, EgressPolicyError, type EgressPolicy } from './addresses.ts';
 import { decodeBody } from './charset.ts';
+import { contentDecodingFor } from './content-coding.ts';
 
 /**
  * One policy, as a key — sorted, because `{a,b}` and `{b,a}` are the same
@@ -116,7 +118,11 @@ export interface PolicyRequestOptions {
 export interface PolicyResponse {
   status: number;
   headers: http.IncomingHttpHeaders;
-  /** The body as text, read in the character set the response declares. */
+  /**
+   * The body as text: uncompressed when its Content-Encoding is gzip,
+   * deflate or br (the header is left as the server sent it), then read in
+   * the character set the response declares.
+   */
   body: string;
   /** True when `maxBytes` cut the body short. */
   truncated: boolean;
@@ -161,9 +167,20 @@ export const requestThroughPolicy = async (
         ...(options.signal ? { signal: options.signal } : {}),
       },
       (response) => {
+        const decoding = contentDecodingFor(response.headers['content-encoding']);
+        if ('refused' in decoding) {
+          response.destroy();
+          fail(new Error(`Can't read the response from ${url.href}: ${decoding.refused}.`));
+          return;
+        }
         const chunks: Buffer[] = [];
         let bytes = 0;
+        let received = 0;
+        // Cut short, either end: the response read no further, or the text
+        // reached the cap.
         let truncated = false;
+        // The text reached the cap: nothing more is kept.
+        let full = false;
         let text: string | undefined;
         // Decoded once, when the body is whole or the cap has cut it, in
         // the charset the response declares (see decodeBody).
@@ -171,12 +188,51 @@ export const requestThroughPolicy = async (
           text ??= decodeBody(Buffer.concat(chunks), response.headers['content-type'], !truncated);
           succeed({ status: response.statusCode ?? 0, headers: response.headers, body: text, truncated });
         };
-        response.on('data', (chunk: Buffer) => {
-          if (truncated) {
+        const teardown = (): void => {
+          response.destroy();
+          for (const { stream } of decoding.decoders) {
+            stream.destroy();
+          }
+        };
+
+        // The body is read as it reads once uncompressed (see
+        // contentDecodingFor), so the cap holds on what it expands to: ten
+        // kilobytes of gzip can say ten megabytes.
+        let body: Readable = response;
+        for (const { coding, stream } of decoding.decoders) {
+          body.pipe(stream);
+          stream.on('error', (error) => {
+            if (full) {
+              return;
+            }
+            teardown();
+            fail(new Error(
+              `The response from ${url.href} said it was ${coding}-compressed, but it could not be uncompressed (${error.message}).`,
+            ));
+          });
+          body = stream;
+        }
+        const [first] = decoding.decoders;
+        if (first) {
+          // The cap also holds on what arrives, as it always has, so a
+          // body that never expands can't download forever. What did
+          // arrive is still uncompressed, up to the cap.
+          response.on('data', (chunk: Buffer) => {
+            received += chunk.length;
+            if (!truncated && received > maxBytes) {
+              truncated = true;
+              response.unpipe(first.stream);
+              first.stream.end();
+              response.destroy();
+            }
+          });
+        }
+
+        body.on('data', (chunk: Buffer) => {
+          if (full) {
             return;
           }
           if (bytes + chunk.length > maxBytes) {
-            truncated = true;
             // Kept to the cap, not to the end of whichever chunk crossed
             // it: a single response can arrive in one piece, and "stop
             // after the chunk that went over" is no cap at all. The cap
@@ -184,9 +240,13 @@ export const requestThroughPolicy = async (
             // character the cut split.
             chunks.push(chunk.subarray(0, maxBytes - bytes));
             bytes = maxBytes;
+            full = true;
+            truncated = true;
             // Stop the transfer rather than reading a gigabyte we have
-            // already decided not to keep.
-            response.destroy();
+            // already decided not to keep, and answer now: a decoder can
+            // cross the cap after the response itself has closed.
+            teardown();
+            finish();
             return;
           }
           bytes += chunk.length;
@@ -194,17 +254,12 @@ export const requestThroughPolicy = async (
         });
         response.on('error', (error) => {
           if (truncated) {
-            finish();
             return;
           }
+          teardown();
           fail(error);
         });
-        response.on('end', finish);
-        response.on('close', () => {
-          if (truncated) {
-            finish();
-          }
-        });
+        body.on('end', finish);
       },
     );
 
