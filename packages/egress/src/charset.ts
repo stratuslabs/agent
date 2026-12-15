@@ -24,6 +24,23 @@ const decoderFor = (label: string): TextDecoder | undefined => {
   }
 };
 
+/**
+ * What windows-1252 puts at 0x80–0x9F; every other byte is its own code
+ * point. Decoded here rather than by TextDecoder because Node 22.16 and
+ * 24.0, both supported, decode windows-1252 as ISO-8859-1, so the curly
+ * quotes and dashes in this range came back as invisible C1 controls. It
+ * is the charset every page labeled ISO-8859-1, latin1 or US-ASCII means,
+ * so it is the one that matters most.
+ */
+const WINDOWS_1252_HIGH =
+  '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f'
+  + '\u0090‘’“”•–—˜™š›œ\u009džŸ';
+
+const decodeWindows1252 = (bytes: Buffer): string =>
+  bytes.toString('latin1').replace(/[\u0080-\u009f]/g, (control) => WINDOWS_1252_HIGH[control.charCodeAt(0) - 0x80]!);
+
+const SINGLE_BYTE_LATIN = new Set(['windows-1252', 'iso-8859-1', 'latin1', 'us-ascii', 'ascii']);
+
 const charsetOfContentType = (contentType: string): string | undefined => {
   const match = /;\s*charset\s*=\s*(?:"([^"]*)"|([^;\s]*))/i.exec(contentType);
   const label = (match?.[1] ?? match?.[2] ?? '').trim();
@@ -68,6 +85,10 @@ export const decodeBody = (bytes: Buffer, contentType: string | undefined, compl
     // A page whose <meta> could be read as ASCII is not UTF-16, whatever
     // it says; a browser reads it as UTF-8.
     decoder = label === undefined ? undefined : decoderFor(/^utf-?16/i.test(label) ? 'utf-8' : label);
+  }
+  if (decoder !== undefined && SINGLE_BYTE_LATIN.has(decoder.encoding)) {
+    // One byte a character, so a cut can't split one.
+    return decodeWindows1252(bytes);
   }
   return (decoder ?? new TextDecoder('utf-8')).decode(bytes, { stream: !complete });
 };

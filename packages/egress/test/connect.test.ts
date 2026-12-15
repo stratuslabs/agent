@@ -113,6 +113,14 @@ test('a body is read in the character set the page declares, and as UTF-8 when i
   const cases: Array<{ name: string; type?: string; body: Buffer; maxBytes?: number; expected: string; truncated?: boolean }> = [
     // café ’ in windows-1252, named in the header.
     { name: 'header windows-1252', type: 'text/html; charset=windows-1252', body: Buffer.concat([latin('caf'), of(0xe9, 0x20, 0x92)]), expected: 'café ’' },
+    // All of windows-1252's 0x80–0x9F, the range Node 22.16 and 24.0 read
+    // as C1 controls; five bytes there have no character and stay as they are.
+    {
+      name: 'windows-1252 0x80-0x9f',
+      type: 'text/plain; charset=windows-1252',
+      body: Buffer.from(Array.from({ length: 32 }, (_, index) => 0x80 + index)),
+      expected: '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ',
+    },
     // ISO-8859-1, quoted and in capitals, reads as a browser reads it.
     { name: 'header iso-8859-1', type: 'text/plain; charset="ISO-8859-1"', body: Buffer.concat([latin('Gr'), of(0xfc, 0xdf), latin('e')]), expected: 'Grüße' },
     // Named only in the page, both ways a page names it.
