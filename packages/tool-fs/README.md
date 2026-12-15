@@ -176,7 +176,10 @@ it runs every session in the daemon is stopped — for a tool classified
 
 There is no timeout to give a running regex and no way to interrupt one from
 the thread it is on, so the expressive form is gone rather than bounded.
-`wholeWord` covers what it was mostly wanted for. Anything genuinely
+`wholeWord` covers what it was mostly wanted for. It means what `grep -w`
+means: no letter, mark, number or `_` right before or after the match, in
+any script, so `café`, `C++` and `--verbose` count as whole words wherever
+they stand apart, and `über` is not one inside `xüber`. Anything genuinely
 regex-shaped is a `grep` away through
 [`@stratusagent/tool-shell`](../tool-shell), where a human approves the
 command and the executor can kill it.
