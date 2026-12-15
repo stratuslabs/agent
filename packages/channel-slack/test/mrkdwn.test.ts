@@ -380,6 +380,59 @@ test('a destination is an address, and its characters are not markup', () => {
   // was only assumed to ignore.
 });
 
+test('a link whose address holds parentheses is still a link', () => {
+  // Markdown lets an address hold parentheses as long as they balance, and
+  // the addresses that do are common in a cited answer: a Wikipedia page
+  // with a disambiguation, an old docs page with a version in it. A bare
+  // address already reads them; written as a link, the reply used to go
+  // out as the Markdown it was written in, brackets and all.
+  converts([
+    ['[Mercury](https://en.wikipedia.org/wiki/Mercury_(planet))', '<https://en.wikipedia.org/wiki/Mercury_(planet)|Mercury>'],
+    [
+      'See [Function](https://en.wikipedia.org/wiki/Function_(mathematics)), then go.',
+      'See <https://en.wikipedia.org/wiki/Function_(mathematics)|Function>, then go.',
+    ],
+    ['([Mercury](https://en.wikipedia.org/wiki/Mercury_(planet)))', '(<https://en.wikipedia.org/wiki/Mercury_(planet)|Mercury>)'],
+    ['[docs](https://learn.microsoft.com/x/ms123(v=vs.85).aspx)', '<https://learn.microsoft.com/x/ms123(v=vs.85).aspx|docs>'],
+    ['[nested](https://h/a((b)c)d)', '<https://h/a((b)c)d|nested>'],
+    ['**[Mercury](https://h/Mercury_(planet))**', '*<https://h/Mercury_(planet)|Mercury>*'],
+    // The `)` that ends the link is the one matching its `(`; a later one
+    // belongs to the sentence.
+    ['[x](https://h/a)b)', '<https://h/a|x>b)'],
+    ['[x](https://h/(a)b)c)', '<https://h/(a)b|x>c)'],
+    // Parentheses that don't balance, or a space inside them, mean it was
+    // never an address, and the line stays as it was written.
+    ['[x](https://h/(a)', '[x](https://h/(a)'],
+    ['[x](https://h/a(b c))', '[x](https://h/a(b c))'],
+    ['[x]((https://h/a))', '[x]((https://h/a))'],
+    // A snippet's parentheses are the address's characters too, counted
+    // where they stand: the `)` after a snippet's `(` closes that one.
+    ['[x](https://h/`f(x`))', '<https://h/`f(x`)|x>'],
+    ['[x](https://h/`f(x`)', '[x](https://h/`f(x`)'],
+    ['[x](https://h/`a)`)', '[x](https://h/`a)`)'],
+  ]);
+});
+
+test('link candidates with parentheses after them convert in linear time', () => {
+  // Each `[x](` asks where its address ends. Walked per candidate, a reply
+  // of thousands that never close (or close once, at the very end, or
+  // nest) does quadratic work before the first edit is posted.
+  for (const reply of [
+    '[x]('.repeat(16_000),
+    `${'[x](a'.repeat(16_000)})`,
+    `${'[x](a'.repeat(16_000)}${')'.repeat(16_000)}`,
+    `${'[x](https://h/a'.repeat(16_000)}${')'.repeat(16_000)}`,
+    `${'[x](https://h/ a'.repeat(16_000)}${')'.repeat(16_000)}`,
+    `${'[x](https://h/('.repeat(16_000)}`,
+    `${'[x](https://h/`(`'.repeat(16_000)}${')'.repeat(16_000)}`,
+  ]) {
+    const started = cpuNow();
+    toSlackMrkdwn(reply);
+    const elapsed = cpuNow() - started;
+    assert.ok(elapsed < 2_000, `${reply.slice(0, 20)}… took ${Math.round(elapsed)} ms`);
+  }
+});
+
 test('a marker still being written stays literal until its closing half arrives', () => {
   // An edit is what a reader is looking at, not a draft nobody sees, so
   // nothing may be rewritten on the guess that a partner is coming.
