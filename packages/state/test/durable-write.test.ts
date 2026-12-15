@@ -4,7 +4,7 @@ import { chmod, chown, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath,
 import os from 'node:os';
 import path from 'node:path';
 
-import { agentsDirPath, claimAgentsHome, replaceSoulFile, runStateMigrations, saveCredentials, syncDirectory, writeFileSynced, writeNewSoulFile } from '../src/index.ts';
+import { agentsDirPath, claimAgentsHome, replaceSoulFile, runStateMigrations, saveConfigFile, saveCredentials, syncDirectory, writeFileSynced, writeNewSoulFile } from '../src/index.ts';
 
 const newDir = async (): Promise<string> => mkdtemp(path.join(os.tmpdir(), 'stratus-durable-'));
 
@@ -219,4 +219,41 @@ test('a soul edit keeps a group the soul is shared through', async (t) => {
   await replaceSoulFile(soul, '---\nid: ava\n---\nYou are Ava, edited.\n');
   assert.equal((await stat(soul)).gid, shared);
   assert.equal(await readFile(soul, 'utf8'), '---\nid: ava\n---\nYou are Ava, edited.\n');
+});
+
+// Every config.json edit (stratus people, channel set, setup, agent new,
+// template add, the dashboard's config route) goes through saveConfigFile:
+// a config cut short by a failed write refuses every Slack sender and every
+// gated call until someone repairs it by hand.
+test('a config.json edit replaces the file whole: a reader holding the old one still reads it, and a link stays', async () => {
+  const dir = await realpath(await newDir());
+  const real = path.join(dir, 'dotfiles', 'config.json');
+  const link = path.join(dir, 'config.json');
+  await mkdir(path.dirname(real), { recursive: true });
+  await writeFile(real, '{\n  "provider": "demo"\n}\n', { mode: 0o600 });
+  await symlink(real, link);
+  const reader = await open(real, 'r');
+  try {
+    await saveConfigFile(link, { provider: 'anthropic' });
+    assert.equal(await reader.readFile('utf8'), '{\n  "provider": "demo"\n}\n', 'the old file is never rewritten in place');
+  } finally {
+    await reader.close();
+  }
+  assert.equal(await readFile(link, 'utf8'), '{\n  "provider": "anthropic"\n}\n');
+  assert.equal((await lstat(link)).isSymbolicLink(), true, 'a config linked from a dotfiles checkout stays a link');
+  assert.equal((await stat(real)).mode & 0o777, 0o600);
+  assert.deepEqual((await readdir(path.dirname(real))).filter((name) => name.endsWith('.tmp')), []);
+});
+
+test('a config.json edit whose write fails leaves the config as it was and no temporary behind', async (t) => {
+  const dir = await realpath(await newDir());
+  const config = path.join(dir, 'config.json');
+  await writeFile(config, '{\n  "provider": "demo"\n}\n', { mode: 0o600 });
+  const proto = await handleProto();
+  t.mock.method(proto, 'sync', async () => {
+    throw Object.assign(new Error('disk on fire'), { code: 'EIO' });
+  });
+  await assert.rejects(saveConfigFile(config, { provider: 'anthropic' }), /disk on fire/);
+  assert.equal(await readFile(config, 'utf8'), '{\n  "provider": "demo"\n}\n');
+  assert.deepEqual((await readdir(dir)).filter((name) => name.endsWith('.tmp')), []);
 });

@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { chmod, chown, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readdir, readFile, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { formatSoul, parseSoul, type ParsedSoul } from '@stratusagent/agents';
 import { loadConfigFile } from './config-file.ts';
@@ -12,7 +11,7 @@ import {
   readNonEmptyString,
 } from './environment.ts';
 import { agentsDirPath, foldedAgentId } from './paths.ts';
-import { syncDirectory, writeFileSynced } from './durable-write.ts';
+import { replaceFileWhole } from './durable-write.ts';
 
 /**
  * The id of the agent that used to live in code and answer every run with
@@ -163,57 +162,18 @@ export const loadSoulFile = async (resolvedPath: string): Promise<ParsedSoul> =>
 };
 
 /**
- * Replaces an existing soul file's contents with `contents`: written to a
- * flushed sibling, renamed over the file, then the directory flushed. Never
- * truncated and refilled in place, so a dispatch re-reading the soul sees
- * the old soul or the new one and never part of either, and a write that
- * fails partway (a full disk) or a crash leaves the old soul whole.
- *
- * The soul keeps what a rename would otherwise reset: its link (the rename
- * lands on the file a symlink points at), its permission bits, umask or
- * not, and its owner and group. A soul this user can't hand back to its
- * owner or group (another user's, or one in a group this user isn't in) is
- * written in place, as it always was, rather than taken over.
+ * Replaces an existing soul file's contents with `contents`, whole: see
+ * {@link replaceFileWhole}. A dispatch re-reading the soul sees the old
+ * soul or the new one and never part of either, and a write that fails
+ * partway (a full disk) or a crash leaves the old soul whole. The soul
+ * keeps its link, permission bits, owner and group.
  *
  * It does not lock: a read-modify-write in the daemon runs it under
  * {@link withSoulFileLock}.
  */
-export const replaceSoulFile = async (soulPath: string, contents: string): Promise<void> => {
-  const target = await realpath(soulPath);
-  const { mode, uid, gid } = await stat(target);
-  const self = process.getuid?.();
-  if (self !== undefined && self !== 0 && self !== uid) {
-    await writeFile(target, contents);
-    return;
-  }
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  try {
-    await writeFileSynced(temporary, contents, { mode: mode & 0o777 });
-    // A new file takes this user's group or its directory's, which can
-    // differ from the soul's (one shared through a group): hand it back.
-    const created = await stat(temporary);
-    if (created.uid !== uid || created.gid !== gid) {
-      try {
-        await chown(temporary, uid, gid);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EPERM') {
-          throw error;
-        }
-        await rm(temporary, { force: true });
-        await writeFile(target, contents);
-        return;
-      }
-    }
-    // The mode above passes through the umask, which would take a shared
-    // soul's group bits away: set it back too.
-    await chmod(temporary, mode & 0o777);
-    await rename(temporary, target);
-    await syncDirectory(path.dirname(target));
-  } catch (error) {
-    await rm(temporary, { force: true });
-    throw error;
-  }
-};
+export const replaceSoulFile = async (soulPath: string, contents: string): Promise<void> => (
+  replaceFileWhole(soulPath, contents)
+);
 
 /**
  * Add a credential name to a soul's `credentials:` list, reporting whether
