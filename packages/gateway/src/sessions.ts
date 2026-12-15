@@ -635,8 +635,9 @@ export class FleetSessionIndex {
 
   list(agentId?: string, limit?: number): SessionListRow[] {
     // -1 is SQLite's "no limit", so one prepared statement serves both cases
-    // rather than four.
-    const bound = limit !== undefined && Number.isInteger(limit) && limit >= 0 ? limit : -1;
+    // rather than four. A bound past 2^53 is no bound either: no index holds
+    // that many rows, and from 2^63 SQLite gets it as a float it refuses.
+    const bound = limit !== undefined && Number.isSafeInteger(limit) && limit >= 0 ? limit : -1;
     const rows = (agentId
       ? this.db.prepare('SELECT id, agent_id, status, created_at, updated_at, stopped_early FROM session_index WHERE agent_id = ? ORDER BY updated_at DESC LIMIT ?').all(agentId, bound)
       : this.db.prepare('SELECT id, agent_id, status, created_at, updated_at, stopped_early FROM session_index ORDER BY updated_at DESC LIMIT ?').all(bound)) as Array<{

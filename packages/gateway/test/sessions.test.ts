@@ -103,6 +103,27 @@ test('the fleet-wide reads answer across every sharded store', async () => {
   store.close();
 });
 
+test('a listing bound past what SQLite can count lists everything rather than failing', async () => {
+  const stateDir = await newStateDir();
+  const store = new ShardedSessionStore({ stateDir });
+  await store.create(session('a-1', 'ava'));
+  await store.create(session('a-2', 'ava'));
+  await store.create(session('b-1', 'bea'));
+
+  // SQLite reads LIMIT as a 64-bit integer, and a larger number reaches it
+  // as a float it refuses ("datatype mismatch"). A bound that big means
+  // every row there is, so that is what the listing gives.
+  for (const limit of [2 ** 53, 2 ** 53 + 2, 2 ** 63, 1e19, 1e300, Number.MAX_VALUE]) {
+    assert.equal(store.list(undefined, limit).length, 3, `fleet limit ${limit}`);
+    assert.equal(store.list('ava', limit).length, 2, `agent limit ${limit}`);
+    assert.equal(store.listTitled(undefined, limit).length, 3, `titled limit ${limit}`);
+  }
+  // Smaller bounds keep meaning what they say.
+  assert.equal(store.list(undefined, 0).length, 0);
+  assert.equal(store.list(undefined, 2).length, 2);
+  store.close();
+});
+
 test('a crash after the index claim and before the store write leaves a released id', async () => {
   const stateDir = await newStateDir();
   // Exactly what a kill between the two durable writes leaves: the claim
