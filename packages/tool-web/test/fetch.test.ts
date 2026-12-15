@@ -7,7 +7,7 @@ import { Worker } from 'node:worker_threads';
 import { HOSTILE_URLS, egressPolicyFrom } from '@stratusagent/egress';
 import { ToolRegistry, type JsonObject, type Session, type Tool } from '@stratusagent/core';
 
-import { createWebPlugin, extractTitle, fetchThroughPolicy, htmlToText } from '../src/index.ts';
+import { createWebPlugin, decodeEntities, extractTitle, fetchThroughPolicy, htmlToText } from '../src/index.ts';
 
 const session: Session = {
   id: 'session-web',
@@ -480,6 +480,26 @@ test('an out-of-range numeric entity reads as a replacement character, never a t
   assert.equal(htmlToText('<p>a&#x110000;b&#0;c&#xD800;d</p>'), 'a�b�c�d');
   assert.equal(htmlToText('<p>&#99999999999999999999;</p>'), '�');
   assert.equal(htmlToText('<p>&#x1F600;</p>'), '😀');
+});
+
+test('a numeric reference from 128 to 159 reads as the character a browser shows there, not a control', () => {
+  // The HTML parser reads these as windows-1252 did, since that is what
+  // pages meant by them: `&#146;` is an apostrophe, not U+0092. The five
+  // numbers windows-1252 leaves undefined stay as they are.
+  const browser = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+  for (let code = 0x80; code <= 0x9f; code += 1) {
+    const expected = browser[code - 0x80];
+    assert.equal(decodeEntities(`&#${code};`), expected, `&#${code};`);
+    assert.equal(decodeEntities(`&#x${code.toString(16)};`), expected, `&#x${code.toString(16)};`);
+    assert.equal(decodeEntities(`&#${code}`), expected, `&#${code} without its semicolon`);
+  }
+  assert.equal(
+    htmlToText('<p>It&#146;s &#147;quoted&#148; &#150; a &#151; dash, &#128;5, Brand&#153;</p>'),
+    'It’s “quoted” – a — dash, €5, Brand™',
+  );
+  assert.equal(extractTitle('<title>Ann&#146;s &#147;notes&#148;</title>'), 'Ann’s “notes”');
+  // Either side of the range is unchanged.
+  assert.equal(decodeEntities('&#127;&#160;&#8217;'), '\u007f\u00a0’');
 });
 
 test('a semicolon inside a quoted CSS value or a comment is not a declaration boundary', () => {
