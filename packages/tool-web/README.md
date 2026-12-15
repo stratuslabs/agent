@@ -45,6 +45,11 @@ Approval decides *whether*; the address policy decides *where*, and it is
 not the same question. An approver looking at `https://example.com/report`
 has approved that URL — not the redirect it answers with.
 
+A page is read in the character set it is written in, decided as a
+browser decides it: a byte order mark, then the `charset` the server sends
+with the page, then, for HTML, a `<meta>` charset in its first kilobyte,
+and otherwise UTF-8. A charset Node can't decode is read as UTF-8.
+
 ## What the text leaves out
 
 Scripts, styles, `svg` and `canvas`, frames, navigation, headers, footers,
