@@ -8834,6 +8834,42 @@ test('a mention gets a display name beside its tag only for a principal; a stran
   assert.deepEqual(messages, ['Dylan: ask @name-UBEA1 (<@UBEA1>) and <@USTRANGER1> about the budget']);
 });
 
+test('a link in what a person said reaches the turn with the address they sent: Slack\'s &amp; inside it is undone, and typed text stays escaped', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  const messages: string[] = [];
+  const dispatch = gateway.dispatch.bind(gateway);
+  gateway.dispatch = async (input) => {
+    messages.push(input.userMessage);
+    return dispatch(input);
+  };
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', principals: ['U-DYLAN'] }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  // Slack stores every `&` as `&amp;`, inside a link's address too. Read
+  // as written, `?q=a&amp;page=2` is a request for a parameter named
+  // `amp;page`. A `&amp;amp;` is an `&amp;` someone really sent.
+  await socket.deliver('app_mention', mention(
+    '<@B-AVA> fetch <https://example.com/search?q=a&amp;page=2> and <https://example.com/doc?id=7&amp;tab=x&amp;amp;y|the Q&amp;A doc>, '
+      + 'mail <mailto:ops@example.com?subject=a&amp;body=b>. '
+      + 'In #ops, AT&amp;T said 1 &lt; 2 and typed &lt;!channel&gt;',
+    { ts: '100.1' },
+  ));
+  await adapter.stop();
+  assert.deepEqual(messages, [
+    'Dylan: fetch <https://example.com/search?q=a&page=2> and <https://example.com/doc?id=7&tab=x&amp;y|the Q&amp;A doc>, '
+      + 'mail <mailto:ops@example.com?subject=a&body=b>. '
+      // Outside an address the text keeps Slack's escapes, so what someone
+      // typed can never read as markup: an agent quoting it back pings nobody.
+      + 'In #ops, AT&amp;T said 1 &lt; 2 and typed &lt;!channel&gt;',
+  ]);
+});
+
 test('an agent with no principals configured takes every sender as unknown, its operator’s DMs included', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

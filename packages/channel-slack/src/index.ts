@@ -345,6 +345,26 @@ const typedAsAddress = (target: string, label: string): boolean =>
   target === `http://${label}` || target === `https://${label}` || target === `mailto:${label}`;
 
 /**
+ * A message's links with their addresses as they were sent. Slack stores
+ * every `&` as `&amp;`, inside a link's address too, so
+ * `<https://example.com/?q=a&amp;page=2>` read as stored asks for a
+ * parameter named `amp;page`, and an agent that copies it into a fetch, a
+ * file or a command uses an address nobody sent. Link markup is
+ * `<address>` or `<address|label>`, anything not opened by `@`, `#` or `!`;
+ * a raw `<` in stored text is always markup, since Slack escapes a typed
+ * one. Only the address's `&amp;` is undone: an address holds no raw `<`
+ * or `>`, and the label and the rest of the text keep Slack's escapes, so
+ * nothing someone typed can read as markup (a typed `&lt;!channel&gt;`
+ * quoted back pings nobody). The classes leave out `<`, so crafted text
+ * stays linear.
+ */
+const withSentAddresses = (text: string): string =>
+  text.replace(
+    /<([^@#!<>|][^<>|]*)(\|[^<>]*)?>/g,
+    (_whole, address: string, label: string | undefined) => `<${address.replaceAll('&amp;', '&')}${label ?? ''}>`,
+  );
+
+/**
  * The users a message's `<@U123>` and `<@U123|name>` mentions name, in
  * order. The classes leave out `<` so that reading crafted text such as
  * `<@<@<@…` stays linear. Slack escapes `<` in message text,
@@ -1522,7 +1542,8 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
    * turn labelled by its sender alone: an operator's `user` message with a
    * stranger's chosen text inside it. A principal's profile is trusted the
    * way their messages are; everyone else stays a stable id, which names
-   * them without quoting them.
+   * them without quoting them. A link keeps its markup, with its address
+   * as it was sent (`withSentAddresses`).
    */
   const humanizeMentions = async (connection: AgentConnection, text: string): Promise<string> => {
     const withoutBot = text.replaceAll(`<@${connection.botUserId}>`, '').trim();
@@ -1535,8 +1556,9 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         names.set(id, boundedDisplayName(await displayNameFor(connection, id)));
       }
     }
-    // One pass, so a name put in is never itself read as a mention.
-    return withoutBot.replace(mentionPattern, (_whole, id: string) => mentionAsRead(id, names.get(id))).trim();
+    // One pass, so a name put in is never itself read as a mention, and
+    // addresses before names, so a name is never read as a link either.
+    return withSentAddresses(withoutBot).replace(mentionPattern, (_whole, id: string) => mentionAsRead(id, names.get(id))).trim();
   };
 
   /**
