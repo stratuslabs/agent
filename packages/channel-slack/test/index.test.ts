@@ -5788,6 +5788,26 @@ test('a paragraph longer than one message is cut between words', async () => {
   }
 });
 
+test('a space inside a snippet or a link that fits is not where a message ends', async () => {
+  // The last space before the limit sat inside an inline code span, and
+  // then inside a link's label, each of which ended before the limit. The
+  // cut at the limit carried each one whole; a cut at that space left half
+  // a snippet or half a link in each message.
+  const tail = 'x'.repeat(500);
+  const snippet = await replyInThread(`${'a '.repeat(300)}\`${'word '.repeat(650)}\`${tail}`);
+  assert.ok(snippet.length >= 2);
+  for (const chunk of snippet) {
+    assert.equal((chunk.match(/`/g) ?? []).length % 2, 0, `a message holds half a snippet: …${chunk.slice(-20)}`);
+  }
+
+  const link = await replyInThread(`${'a '.repeat(300)}[${'word '.repeat(650).trim()}](https://example.com/page)${tail}`);
+  assert.ok(link.length >= 2);
+  for (const chunk of link) {
+    assert.equal((chunk.match(/</g) ?? []).length, (chunk.match(/>/g) ?? []).length, `a message holds half a link: …${chunk.slice(-20)}`);
+  }
+  assert.ok(link[0]?.includes('<https://example.com/page|word '), 'the link arrives whole in the first message');
+});
+
 test('a token longer than half a message is still cut within the limit', async () => {
   // A space only near the start leaves nothing worth sending before it,
   // so the cut falls where it did before: at the limit, whole characters.
