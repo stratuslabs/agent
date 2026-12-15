@@ -572,6 +572,10 @@ test('a whole-word search finds non-English words and queries that start or end 
     const found = await run(tools, 'fs.search', { query, wholeWord: true, path: `case-${index}.txt` }, session) as JsonObject;
     assert.equal((found.matches as unknown[]).length, whole ? 1 : 0, `${JSON.stringify(query)} in ${JSON.stringify(line)}`);
   }
+
+  // A directory search judges words the same way.
+  const walked = await run(tools, 'fs.search', { query: '--verbose', wholeWord: true }, session) as JsonObject;
+  assert.deepEqual((walked.matches as Array<{ text: string }>).map((match) => match.text).sort(), ['--verbose', 'run with --verbose now']);
 });
 
 test('searching a fifo is refused rather than waited on', async () => {

@@ -167,8 +167,9 @@ const bounded = (text: string): LineRead => {
  *
  * A clipped line ends where the tool stopped reading, not where the file's
  * line ends, and a whole-word check at that artificial end would call a
- * word cut in half a whole word. The code point that came next is kept for exactly this: the
- * match runs against it too, and counts only if it ends before it.
+ * word cut in half a whole word. The code point that came next is kept for
+ * exactly this: the match runs against it too, and counts only if it ends
+ * before it.
  */
 const matchesWithin = (pattern: RegExp, line: LineRead): boolean => {
   if (!line.clipped || line.next.length === 0) {
