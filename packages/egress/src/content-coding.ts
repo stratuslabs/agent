@@ -26,12 +26,14 @@ const brotli = (): Transform => zlib.createBrotliDecompress({
 
 // `createUnzip` reads either wrapper, so `deflate` with a zlib header (what
 // the name means) and a gzip stream sent under the wrong name both read.
-const DECODERS: Record<string, () => Transform> = {
-  gzip: unzip,
-  'x-gzip': unzip,
-  deflate: unzip,
-  br: brotli,
-};
+// A Map, not an object: the name comes from the server, and `constructor`
+// or `__proto__` must not find something on an object's prototype.
+const DECODERS = new Map<string, () => Transform>([
+  ['gzip', unzip],
+  ['x-gzip', unzip],
+  ['deflate', unzip],
+  ['br', brotli],
+]);
 
 /** More layers than any server sends; each one is a decoder held open. */
 const MAX_CODINGS = 5;
@@ -53,13 +55,13 @@ export const contentDecodingFor = (header: string | string[] | undefined): Conte
   if (listed.length > MAX_CODINGS) {
     return { refused: `it is encoded ${listed.length} times over, and at most ${MAX_CODINGS} layers are undone` };
   }
-  const unknown = listed.find((coding) => DECODERS[coding] === undefined);
+  const unknown = listed.find((coding) => !DECODERS.has(coding));
   if (unknown !== undefined) {
     // A coding is a token; anything else isn't repeated back.
     const named = /^[a-z0-9!#$%&'*+.^_`|~-]{1,32}$/.test(unknown) ? `"${unknown}"` : 'something unnamed';
     return { refused: `it is encoded as ${named}, and only gzip, deflate and br can be undone` };
   }
   return {
-    decoders: listed.reverse().map((coding) => ({ coding, stream: DECODERS[coding]!() })),
+    decoders: listed.reverse().map((coding) => ({ coding, stream: DECODERS.get(coding)!() })),
   };
 };

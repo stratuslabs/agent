@@ -198,6 +198,9 @@ test('a compressed body is read as the text it holds, and the cap counts that te
     // Not a coding's name at all, so not repeated back.
     { name: 'not a name', encoding: 'gzip, {"x": 1}', body: Buffer.from('anything'), error: /encoded as something unnamed, and only/ },
     { name: 'six layers', encoding: 'gzip, gzip, gzip, gzip, gzip, gzip', body: Buffer.from('anything'), error: /encoded 6 times over, and at most 5/ },
+    // Names every object answers to are still not codings.
+    { name: 'constructor', encoding: 'constructor', body: Buffer.from('anything'), error: /encoded as "constructor", and only/ },
+    { name: '__proto__ after gzip', encoding: 'gzip, __proto__', body: Buffer.from('anything'), error: /encoded as "__proto__", and only/ },
   ];
   const all = [...cases, ...refused];
   const server = http.createServer((request, response) => {
