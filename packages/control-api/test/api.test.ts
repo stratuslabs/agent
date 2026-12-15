@@ -1203,6 +1203,15 @@ test('session listings can be bounded, and a bad bound is refused', async () => 
     const bad = await harness.call('/api/v1/sessions?limit=lots');
     assert.equal(bad.status, 400);
     assert.equal((await json<{ error: { code: string } }>(bad)).error.code, 'invalid_limit');
+
+    // A bound past anything the index can count is no bound at all, not a
+    // failure: SQLite takes LIMIT as a 64-bit integer, and a larger number
+    // reaches it as a float it refuses ("datatype mismatch").
+    for (const huge of ['9007199254740993', '9223372036854775808', '10000000000000000000', '9'.repeat(400)]) {
+      const response = await harness.call(`/api/v1/sessions?limit=${huge}`);
+      assert.equal(response.status, 200, `limit=${huge.slice(0, 30)}`);
+      assert.equal((await json<{ sessions: unknown[] }>(response)).sessions.length, 3, `limit=${huge.slice(0, 30)}`);
+    }
   } finally {
     await harness.stop();
   }
