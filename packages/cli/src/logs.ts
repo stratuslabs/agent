@@ -229,6 +229,29 @@ export const parseLogLines = (chunk: string): LogRecord[] => {
 };
 
 /**
+ * The generation a rotated log's name holds, `stratusd.jsonl.3` being 3,
+ * spelled exactly as `rotatedName` writes it. Anything else beside the log
+ * (a person's `stratusd.jsonl.bak`, a compressed `.1.gz`, a padded `.01`)
+ * is not the daemon's and is never read as its history.
+ */
+const generationOf = (name: string): number | undefined => {
+  const suffix = name.startsWith(`${LOG_FILENAME}.`) ? name.slice(LOG_FILENAME.length + 1) : '';
+  return /^[1-9]\d*$/.test(suffix) ? Number(suffix) : undefined;
+};
+
+/** Newest first: the live file, then .1, .2, … */
+export const logNamesNewestFirst = (names: readonly string[]): string[] => [
+  ...(names.includes(LOG_FILENAME) ? [LOG_FILENAME] : []),
+  ...names
+    .flatMap((name) => {
+      const index = generationOf(name);
+      return index === undefined ? [] : [{ name, index }];
+    })
+    .sort((left, right) => left.index - right.index)
+    .map((entry) => entry.name),
+];
+
+/**
  * The most recent `limit` records, oldest first, reaching back through
  * rotated generations when the live file is short — a rotation must not
  * make `stratus logs` look like the daemon just started.
@@ -255,13 +278,7 @@ export const readRecentRecords = async (
     }
     throw error;
   }
-  // Newest first: the live file, then .1, .2, …
-  const ordered = [
-    ...(names.includes(LOG_FILENAME) ? [LOG_FILENAME] : []),
-    ...names
-      .filter((name) => name.startsWith(`${LOG_FILENAME}.`))
-      .sort((left, right) => Number(left.split('.').pop()) - Number(right.split('.').pop())),
-  ];
+  const ordered = logNamesNewestFirst(names);
 
   // slice(-0) is slice(0), which would return everything — the opposite of
   // what `-n 0` asks for, and `-n 0 -f` is the ordinary way to follow
@@ -334,11 +351,8 @@ const rotatedGenerations = async (dir: string): Promise<Array<{ index: number; p
   const names = await readdir(dir).catch(() => [] as string[]);
   const entries: Array<{ index: number; path: string; ino: number }> = [];
   for (const name of names) {
-    if (!name.startsWith(`${LOG_FILENAME}.`)) {
-      continue;
-    }
-    const index = Number(name.slice(LOG_FILENAME.length + 1));
-    if (!Number.isInteger(index) || index < 1) {
+    const index = generationOf(name);
+    if (index === undefined) {
       continue;
     }
     const full = path.join(dir, name);

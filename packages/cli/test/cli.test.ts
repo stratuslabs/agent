@@ -103,6 +103,7 @@ import type { Session, Tool } from '@stratusagent/core';
 import { BUNDLED_PLUGIN_INDEX } from '../src/plugin-index.ts';
 import { memoryCommandWritesState } from '../src/parse.ts';
 import { reloadRunningDaemonChannels } from '../src/daemon.ts';
+import { logNamesNewestFirst } from '../src/logs.ts';
 import { resolveSource } from '../src/source.ts';
 import { addDefaultAgent, agentHome, STRATUS_SOUL } from './default-agent.ts';
 import { assertDocsLinks } from './docs-links.ts';
@@ -8331,6 +8332,40 @@ test('recent records reach back through a rotated generation', async () => {
   const records = await readRecentRecords(dir, 10);
   assert.equal(records.length, 10);
   assert.deepEqual(records.map((record) => record.msg), Array.from({ length: 10 }, (_, i) => `line ${i}`));
+});
+
+test('the log backlog reads only the generations the daemon rotated, not a copy beside them', async () => {
+  const dir = path.join(await mkdtemp(path.join(os.tmpdir(), 'stratus-logs-')), 'logs');
+  await mkdir(dir, { recursive: true });
+  const lines = (...messages: string[]): string => messages
+    .map((msg, index) => `${JSON.stringify({ ts: new Date(index * 1000).toISOString(), level: 'info', msg })}\n`)
+    .join('');
+  await writeFile(path.join(dir, 'stratusd.jsonl'), lines('live 1', 'live 2'));
+  await writeFile(path.join(dir, 'stratusd.jsonl.1'), lines('gen1 1', 'gen1 2'));
+  await writeFile(path.join(dir, 'stratusd.jsonl.2'), lines('gen2 1'));
+  // Files the daemon never wrote: a person's copy kept before an upgrade,
+  // a padded name a numeric read would take for generation 1, and a
+  // compressed generation.
+  await writeFile(path.join(dir, 'stratusd.jsonl.bak'), lines('copy 1', 'copy 2'));
+  await writeFile(path.join(dir, 'stratusd.jsonl.01'), lines('padded'));
+  await writeFile(path.join(dir, 'stratusd.jsonl.1.gz'), lines('compressed'));
+
+  const records = await readRecentRecords(dir, 50);
+  assert.deepEqual(records.map((record) => record.msg), ['gen2 1', 'gen1 1', 'gen1 2', 'live 1', 'live 2']);
+});
+
+test('log generations are ordered by their number whatever else sits in the directory', () => {
+  // A name that isn't a generation used to sort as NaN, which leaves the
+  // order of the real ones to whatever order the directory listed them in.
+  assert.deepEqual(
+    logNamesNewestFirst(['stratusd.jsonl.2', 'stratusd.jsonl.bak', 'stratusd.jsonl.1', 'stratusd.jsonl', 'stratusd.jsonl.10']),
+    ['stratusd.jsonl', 'stratusd.jsonl.1', 'stratusd.jsonl.2', 'stratusd.jsonl.10'],
+  );
+  assert.deepEqual(
+    logNamesNewestFirst(['stratusd.jsonl.0', 'stratusd.jsonl.01', 'stratusd.jsonl.1e0', 'stratusd.jsonl. 1', 'stratusd.jsonl.', 'stratusd.jsonl.3', 'stratusd_jsonl.4', 'other.jsonl.1']),
+    ['stratusd.jsonl.3'],
+  );
+  assert.deepEqual(logNamesNewestFirst([]), []);
 });
 
 test('the structured log names the memory entry a write, forget, supersession, or pin touched — and never its content', () => {

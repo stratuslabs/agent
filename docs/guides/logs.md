@@ -2,9 +2,11 @@
 
 Under a service manager the daemon's stdout is gone, so everything
 `stratus serve` says is also written to `~/.stratus/logs/stratusd.jsonl`
-(owner-read-only, rotated at 8 MB, three generations kept). That file is
-the record of an overnight run, and `stratus logs` reads it from any
-terminal:
+(owner-read-only, rotated at 8 MB, three generations kept as
+`stratusd.jsonl.1` to `.3`). That file is the record of an overnight run,
+and `stratus logs` reads it and its generations from any terminal. Nothing
+else in the directory is read, so a copy you keep beside it
+(`stratusd.jsonl.bak`) never shows up as history:
 
 ```bash
 stratus logs                     # the last 50 records
