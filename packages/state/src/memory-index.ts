@@ -90,7 +90,9 @@ export const rankedOrder = (
 // '8' keyed `revisions` by (successor, target, agent): a merge is one
 // successor naming several targets, one row each. An index an older build
 // made also holds no row for a list it could not read, so it is rebuilt.
-export const INDEX_SCHEMA_VERSION = '8';
+// '9' keeps combining marks inside words (`tokenizeMemoryText`), so every
+// row's tokens change for text written in Hindi, Tamil and the like.
+export const INDEX_SCHEMA_VERSION = '9';
 
 // Loaded on first `search`, never at module load: see the note at the top.
 type SqliteModule = typeof import('node:sqlite');
@@ -102,9 +104,18 @@ export const loadSqlite = (): Promise<SqliteModule> => {
 
 export type SqliteDatabase = InstanceType<SqliteModule['DatabaseSync']>;
 
+// The FTS table's tokenizer, spelled once: the schema below makes the table
+// with it, and opening an index re-makes a table made without it.
+export const MEMORY_FTS_TOKENIZE = "tokenize = 'unicode61 remove_diacritics 0 categories ''L* N* Co Mn Mc'''";
+
 // `remove_diacritics 0`: the in-memory implementation does not fold
 // diacritics, so the index must not either — `café` and `cafe` are
 // different words in both stores or the two implementations diverge.
+// `categories` for the same reason: `unicode61` splits at anything outside
+// them, and its default (`L* N* Co`) leaves out the combining marks the
+// shared tokenizer keeps inside a word, so `किताब` would be split again
+// into its consonants here and nowhere else. The table keeps the tokenizer
+// it was made with, so an index an older build made is re-made on open.
 // Only `tokens` is searchable; it holds `memoryEntryTokens` — the content
 // *and* the `about` keys re-tokenized by the shared tokenizer — so FTS5
 // sees exactly the token stream the in-memory store matches on rather than
@@ -160,7 +171,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
   trust UNINDEXED,
   origin UNINDEXED,
   fields UNINDEXED,
-  tokenize = 'unicode61 remove_diacritics 0'
+  ${MEMORY_FTS_TOKENIZE}
 );
 `;
 

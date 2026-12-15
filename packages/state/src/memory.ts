@@ -51,6 +51,7 @@ import {
   digestOf,
   INDEX_SCHEMA,
   INDEX_SCHEMA_VERSION,
+  MEMORY_FTS_TOKENIZE,
   type IndexWatermark,
   loadSqlite,
   rankedOrder,
@@ -413,24 +414,25 @@ export const createFileMemoryStore = (
       // `target_id` collapses into one (schema '8').
       const revisionsKeyedByTarget = (): boolean =>
         columns('revisions').some((column) => column.name === 'target_id' && column.pk > 0);
-      if (!hasCurrentShape()) {
-        // Under the same write lock catch-up takes, and re-checked once it
-        // is held: the daemon and a `stratus run` opening an upgraded
-        // index at the same moment both see the old shape, and without the
-        // lock the second's drops would empty the tables the first had
-        // just rebuilt. With it, the second waits, looks again, and finds
-        // nothing to do.
+      // The tokenizer is part of the table, not of its rows: a table an older
+      // build made splits words at combining marks however often its rows
+      // are rebuilt, so it is re-made (see `MEMORY_FTS_TOKENIZE`).
+      const tokenizesAsTheStoreDoes = (): boolean => {
+        const table = opened.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_fts'`).get() as
+          { sql?: unknown } | undefined;
+        return typeof table?.sql === 'string' && table.sql.includes(MEMORY_FTS_TOKENIZE);
+      };
+      // Each replacement runs under the same write lock catch-up takes, and
+      // re-checks once it is held: the daemon and a `stratus run` opening an
+      // upgraded index at the same moment both see the old shape, and
+      // without the lock the second's drops would empty the tables the first
+      // had just rebuilt. With it, the second waits, looks again, and finds
+      // nothing to do.
+      const replaceUnlessCurrent = (current: () => boolean, replace: () => void): void => {
         opened.exec('BEGIN IMMEDIATE;');
         try {
-          if (!hasCurrentShape()) {
-            opened.exec('DROP TABLE memory_fts; DROP TABLE forgotten; DROP TABLE reasserted; DROP TABLE meta;');
-            opened.exec('DROP TABLE IF EXISTS revisions;');
-            // The one table a rebuild cannot restore, dropped anyway when
-            // its *key* is wrong: a counter attributed to the wrong agent
-            // is worse than no counter, and losing statistics is the stated
-            // cost of a derived file.
-            opened.exec('DROP TABLE IF EXISTS usage;');
-            opened.exec(INDEX_SCHEMA);
+          if (!current()) {
+            replace();
           }
           opened.exec('COMMIT;');
         } catch (error) {
@@ -442,26 +444,37 @@ export const createFileMemoryStore = (
           }
           throw error;
         }
-      } else if (!revisionsKeyedByTarget()) {
-        // Only `revisions` changed, so only it is replaced: `usage`, the one
-        // table a rebuild cannot restore, is kept. The stale stamp makes the
-        // next catch-up clear the derived rows and re-read the whole record,
-        // which fills the new table. Locked and re-checked like the drop above.
-        opened.exec('BEGIN IMMEDIATE;');
-        try {
-          if (!revisionsKeyedByTarget()) {
+      };
+      if (!hasCurrentShape()) {
+        replaceUnlessCurrent(hasCurrentShape, () => {
+          opened.exec('DROP TABLE memory_fts; DROP TABLE forgotten; DROP TABLE reasserted; DROP TABLE meta;');
+          opened.exec('DROP TABLE IF EXISTS revisions;');
+          // The one table a rebuild cannot restore, dropped anyway when
+          // its *key* is wrong: a counter attributed to the wrong agent
+          // is worse than no counter, and losing statistics is the stated
+          // cost of a derived file.
+          opened.exec('DROP TABLE IF EXISTS usage;');
+          opened.exec(INDEX_SCHEMA);
+        });
+      } else {
+        // Each of these replaces only the table whose shape changed, so
+        // `usage`, the one table a rebuild cannot restore, is kept. The stale
+        // stamp makes the next catch-up clear the derived rows and re-read
+        // the whole record, which fills the new table. Not either/or: an
+        // index two upgrades old needs both.
+        if (!revisionsKeyedByTarget()) {
+          replaceUnlessCurrent(revisionsKeyedByTarget, () => {
             opened.exec('DROP TABLE revisions;');
             opened.exec(INDEX_SCHEMA);
             opened.exec(`UPDATE meta SET value = '0' WHERE key = 'schema_version';`);
-          }
-          opened.exec('COMMIT;');
-        } catch (error) {
-          try {
-            opened.exec('ROLLBACK;');
-          } catch {
-            // As above: the original error is the one worth reporting.
-          }
-          throw error;
+          });
+        }
+        if (!tokenizesAsTheStoreDoes()) {
+          replaceUnlessCurrent(tokenizesAsTheStoreDoes, () => {
+            opened.exec('DROP TABLE memory_fts;');
+            opened.exec(INDEX_SCHEMA);
+            opened.exec(`UPDATE meta SET value = '0' WHERE key = 'schema_version';`);
+          });
         }
       }
       return opened;

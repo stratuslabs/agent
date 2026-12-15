@@ -176,3 +176,19 @@ test('tokenizer and bounding helpers hold their edges', () => {
   assert.equal(boundMemoryRead(entries, 1).truncated, true);
   assert.deepEqual(boundMemoryRead(entries, 1).entries.map((entry) => entry.id), ['b']);
 });
+
+test('a word written with combining marks is one token, and a variation selector is part of none', () => {
+  // Hindi and Tamil write most vowels as combining marks: splitting there
+  // turns one word into its consonants, which many unrelated words share.
+  assert.deepEqual(tokenizeMemoryText('मेरी किताब'), ['मेरी', 'किताब']);
+  assert.deepEqual(tokenizeMemoryText('நான் தமிழ் பேசுகிறேன்'), ['நான்', 'தமிழ்', 'பேசுகிறேன்']);
+  // A mark with no letter before it starts nothing.
+  assert.deepEqual(tokenizeMemoryText('a \u0301b'), ['a', 'b']);
+  // A variation selector picks a glyph, not a word: an ideographic variant
+  // and its plain form are one word, and an emoji's presentation selector
+  // never becomes a token of its own.
+  assert.deepEqual(tokenizeMemoryText('葛\u{E0100}城'), ['葛城']);
+  assert.deepEqual(tokenizeMemoryText('I \u2764\uFE0F it'), ['i', 'it']);
+  // An enclosing mark is no part of a word either: a keycap is its digit.
+  assert.deepEqual(tokenizeMemoryText('1\uFE0F\u20E3 then'), ['1', 'then']);
+});

@@ -430,15 +430,27 @@ export const assertMemoryAboutWithinCap = (about: readonly string[]): void => {
   }
 };
 
+const MEMORY_WORD = /[\p{L}\p{N}][\p{L}\p{N}\p{Mn}\p{Mc}]*/gu;
+const VARIATION_SELECTORS = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+
 /**
  * The tokenizer both store implementations share: NFC-normalized,
- * case-folded, split on anything that is not a Unicode letter or digit.
- * Search matching is defined on these tokens — `Postgres` finds `postgres`,
- * `postgres` does not find `postgresql` — so an implementation that
- * tokenizes differently is wrong, not different.
+ * case-folded, a word being a Unicode letter or digit followed by letters,
+ * digits and combining marks. Search matching is defined on these tokens —
+ * `Postgres` finds `postgres`, `postgres` does not find `postgresql` — so an
+ * implementation that tokenizes differently is wrong, not different.
+ *
+ * Combining marks belong to the word: Hindi, Tamil and the other Indic
+ * scripts write most vowels as marks, and splitting there turns `किताब`
+ * into its consonants, which many unrelated words share. Only the spacing
+ * and non-spacing marks (`Mc`, `Mn`) count; an enclosing one such as a
+ * keycap's stays a separator. Variation selectors go first, before
+ * matching: they pick a glyph, not a word, so a name written with an
+ * ideographic variant is the same word as without it, and an emoji's
+ * presentation selector never becomes a token of its own.
  */
 export const tokenizeMemoryText = (text: string): string[] =>
-  text.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  text.normalize('NFC').replace(VARIATION_SELECTORS, '').toLowerCase().match(MEMORY_WORD) ?? [];
 
 /**
  * An entry's `about` keys, cleaned the one way every consumer reads them:
