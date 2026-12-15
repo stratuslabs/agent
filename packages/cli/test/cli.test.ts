@@ -17161,6 +17161,36 @@ test('stratus memory export then import lands the same entries in order, externa
   assert.match(refused.output.stderr, /line 1 is not JSON. Nothing was imported/);
 });
 
+test('stratus memory import reads a file saved with a byte order mark, and two such files joined', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-memory-bom-'));
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+  const line = (id: string, content: string, createdAt: string): string =>
+    JSON.stringify({ id, agentId: 'ava', content, createdAt });
+  // An export trimmed in an editor that saves a byte order mark and Windows
+  // line endings, then joined to a second one with `cat`: the second file's
+  // mark lands at the start of a line in the middle.
+  const file = path.join(home, 'ava.jsonl');
+  await writeFile(file, [
+    `\uFEFF${line('ava:memory:1', 'Dylan prefers short answers.', '2026-01-01T00:00:00.000Z')}\r\n`,
+    `\uFEFF${line('ava:memory:2', 'The office moved to Southwark.', '2026-02-01T00:00:00.000Z')}\r\n`,
+  ].join(''));
+
+  const imported = createStreams();
+  assert.equal(
+    await runCli({ argv: ['memory', 'import', 'ava', '--file', file, '--format', 'json'], streams: imported.streams, env }),
+    0,
+    imported.output.stderr,
+  );
+  assert.deepEqual(JSON.parse(imported.output.stdout), { agentId: 'ava', imported: 2, skipped: [], preservedTrust: false });
+  const back = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'list', 'ava', '--format', 'json'], streams: back.streams, env }), 0);
+  assert.deepEqual(
+    (JSON.parse(back.output.stdout) as { entries: Array<{ id: string; content: string }> }).entries
+      .map((entry) => [entry.id, entry.content]),
+    [['ava:memory:1', 'Dylan prefers short answers.'], ['ava:memory:2', 'The office moved to Southwark.']],
+  );
+});
+
 test('stratus memory refuses when the fleet keeps its memories in a contributed store', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-memory-store-'));
   await mkdir(path.join(home, '.stratus'), { recursive: true });
@@ -17529,6 +17559,30 @@ test('template add installs the souls, skills, and plugin config a template carr
     'the soul lands verbatim — a template is a copy, not a render',
   );
   await stat(path.join(home, '.stratus', 'skills', 'note-taking', 'SKILL.md'));
+  const config = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8'));
+  assert.deepEqual(config.plugins, { '@stratusagent/tool-fs': { enabled: true, roots: ['~/notes'] } });
+});
+
+test('template add reads a template.json and config.json saved with a byte order mark', async () => {
+  // Some editors save one (older Notepad, PowerShell 5's -Encoding UTF8).
+  // The home config.json already reads past it, so the template's file of
+  // the same name, and the manifest beside it, have to as well.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const source = await writeTemplateDir({
+    'template.json': `\uFEFF${EXAMPLE_MANIFEST}`,
+    'config.json': `\uFEFF${JSON.stringify({ plugins: { '@stratusagent/tool-fs': { enabled: true, roots: ['~/notes'] } } })}`,
+    'agents/scribe.md': EXAMPLE_SOUL,
+  });
+
+  const { streams, output } = createStreams();
+  const code = await runCli({
+    argv: ['template', 'add', source, '--yes'],
+    streams,
+    env: { homeDir: home, cwd: home, processEnv: {} },
+  });
+
+  assert.equal(code, 0, output.stderr);
+  assert.equal(await readFile(path.join(home, '.stratus', 'agents', 'scribe.md'), 'utf8'), EXAMPLE_SOUL);
   const config = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8'));
   assert.deepEqual(config.plugins, { '@stratusagent/tool-fs': { enabled: true, roots: ['~/notes'] } });
 });
