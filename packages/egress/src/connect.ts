@@ -148,6 +148,7 @@ export const requestThroughPolicy = async (
 
   return new Promise<PolicyResponse>((resolve, reject) => {
     let deadline: NodeJS.Timeout | undefined;
+    let abandonBody: (() => void) | undefined;
     const settle = <T>(finish: (value: T) => void) => (value: T): void => {
       if (deadline) {
         clearTimeout(deadline);
@@ -180,7 +181,6 @@ export const requestThroughPolicy = async (
         }
         const chunks: Buffer[] = [];
         let bytes = 0;
-        let received = 0;
         // Cut short, either end: the response read no further, or the text
         // reached the cap.
         let truncated = false;
@@ -193,21 +193,52 @@ export const requestThroughPolicy = async (
           text ??= decodeBody(Buffer.concat(chunks), response.headers['content-type'], !truncated);
           succeed({ status, headers: response.headers, body: text, truncated });
         };
+        // The response, then each decoder in the order it is fed.
+        const stages: Readable[] = [response, ...decoding.decoders.map(({ stream }) => stream)];
         const teardown = (): void => {
-          response.destroy();
-          for (const { stream } of decoding.decoders) {
-            stream.destroy();
+          for (const stage of stages) {
+            stage.destroy();
           }
         };
+        // The deadline may come after the response is over, while what it
+        // said is still being uncompressed.
+        abandonBody = teardown;
 
         // The body is read as it reads once uncompressed (see
         // contentDecodingFor), so the cap holds on what it expands to: ten
         // kilobytes of gzip can say ten megabytes.
-        let body: Readable = response;
-        for (const { coding, stream } of decoding.decoders) {
-          body.pipe(stream);
+        decoding.decoders.forEach(({ coding, stream }, index) => {
+          const source = stages[index]!;
+          source.pipe(stream);
+          // Whatever feeds a decoder is held to the cap too: the response,
+          // as it always has been, so a body that never expands can't
+          // download forever, and each layer in between, so a bomb inside
+          // a bomb can't make work the cap on the text never sees.
+          // Compressed data is no bigger than what it says, give or take a
+          // few bytes, so a real page past the cap here is past it anyway.
+          // What did get in is still uncompressed, up to the cap.
+          let fed = 0;
+          let cut = false;
+          source.on('data', (chunk: Buffer) => {
+            fed += chunk.length;
+            if (!cut && fed > maxBytes) {
+              cut = true;
+              truncated = true;
+              source.unpipe(stream);
+              stream.end();
+              for (const upstream of stages.slice(0, index + 1)) {
+                upstream.destroy();
+              }
+            }
+          });
           stream.on('error', (error) => {
             if (full) {
+              return;
+            }
+            if (truncated) {
+              // Cut short already: keep what was uncompressed.
+              teardown();
+              finish();
               return;
             }
             teardown();
@@ -215,23 +246,8 @@ export const requestThroughPolicy = async (
               `The response from ${url.href} said it was ${coding}-compressed, but it could not be uncompressed (${error.message}).`,
             ));
           });
-          body = stream;
-        }
-        const [first] = decoding.decoders;
-        if (first) {
-          // The cap also holds on what arrives, as it always has, so a
-          // body that never expands can't download forever. What did
-          // arrive is still uncompressed, up to the cap.
-          response.on('data', (chunk: Buffer) => {
-            received += chunk.length;
-            if (!truncated && received > maxBytes) {
-              truncated = true;
-              response.unpipe(first.stream);
-              first.stream.end();
-              response.destroy();
-            }
-          });
-        }
+        });
+        const body = stages[stages.length - 1]!;
 
         body.on('data', (chunk: Buffer) => {
           if (full) {
@@ -276,7 +292,13 @@ export const requestThroughPolicy = async (
       // Both are armed: the wall clock bounds the exchange, and the
       // inactivity timer still ends a connection that has simply stalled.
       deadline = setTimeout(() => {
-        request.destroy(new Error(`Timed out after ${options.timeoutMs}ms: ${url.href}`));
+        const error = new Error(`Timed out after ${options.timeoutMs}ms: ${url.href}`);
+        // Rejected here, not left to the request's error: a response that
+        // is already over no longer reports one, and its decoders would
+        // run on.
+        abandonBody?.();
+        request.destroy(error);
+        fail(error);
       }, options.timeoutMs);
       deadline.unref?.();
       request.setTimeout(options.timeoutMs, () => {

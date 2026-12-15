@@ -233,16 +233,26 @@ test('a compressed body is read as the text it holds, and the cap counts that te
   }
 });
 
-test('a compressed body that never expands still stops at the cap on what arrives', { timeout: 20_000 }, async (t) => {
-  // Empty gzip members, one after another for as long as anyone reads: an
-  // endless download that uncompresses to nothing.
+test('uncompressing is bounded on every layer, and by the deadline, not only by the text it ends in', { timeout: 30_000 }, async (t) => {
+  // Empty gzip members uncompress to nothing, so a body made of them never
+  // reaches the cap on the text, however much work it is.
   const empty = zlib.gzipSync(Buffer.alloc(0));
-  const server = http.createServer((_request, response) => {
-    response.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip' });
-    const timer = setInterval(() => {
-      response.write(Buffer.concat(Array.from({ length: 50 }, () => empty)));
-    }, 1);
-    response.on('close', () => clearInterval(timer));
+  const membersOf = (bytes: number): Buffer => Buffer.alloc(bytes - (bytes % empty.length), empty);
+  // Gzip of those members, sent as 'gzip, gzip': small enough to arrive
+  // whole at once, and what it holds is the problem.
+  const nested = (bytes: number): Buffer => zlib.gzipSync(membersOf(bytes));
+  const tenMegabytes = nested(10_000_000);
+  const twentyMegabytes = nested(20_000_000);
+  const server = http.createServer((request, response) => {
+    if (request.url === '/endless') {
+      // For as long as anyone reads.
+      response.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip' });
+      const timer = setInterval(() => response.write(membersOf(1_000)), 1);
+      response.on('close', () => clearInterval(timer));
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip, gzip' });
+    response.end(request.url === '/ten' ? tenMegabytes : twentyMegabytes);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>((resolve) => {
@@ -250,13 +260,26 @@ test('a compressed body that never expands still stops at the cap on what arrive
     server.close(() => resolve());
   }));
   const port = (server.address() as AddressInfo).port;
+  const policy = { allowedHosts: ['localhost'] };
 
-  const response = await requestThroughPolicy(`http://localhost:${port}/endless`, {
-    policy: { allowedHosts: ['localhost'] },
-    maxBytes: 10_000,
-  });
-  assert.equal(response.truncated, true);
-  assert.equal(response.body, '');
+  // What arrives is held to the cap: an endless download stops.
+  const endless = await requestThroughPolicy(`http://localhost:${port}/endless`, { policy, maxBytes: 10_000 });
+  assert.equal(endless.truncated, true);
+  assert.equal(endless.body, '');
+
+  // So is each layer in between: a few kilobytes that say ten megabytes
+  // of gzip that say nothing stop at the cap too, not after all of it.
+  assert.ok(tenMegabytes.length < 100_000);
+  const layered = await requestThroughPolicy(`http://localhost:${port}/ten`, { policy, maxBytes: 100_000 });
+  assert.equal(layered.truncated, true);
+  assert.equal(layered.body, '');
+
+  // And with a cap too large to stop it, the deadline does: the response is
+  // over long before what it says has been uncompressed.
+  await assert.rejects(
+    () => requestThroughPolicy(`http://localhost:${port}/twenty`, { policy, maxBytes: 1_000_000_000, timeoutMs: 40 }),
+    /Timed out after 40ms/,
+  );
 });
 
 test('the browser proxy refuses a request the policy refuses, and forwards one it does not', async (t) => {
