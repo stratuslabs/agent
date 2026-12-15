@@ -132,8 +132,15 @@ export const sessionTitle = (session: Pick<Session, 'messages'>): string => {
     : line;
 };
 
-/** `LIKE` treats these as wildcards; a search for them means the characters. */
-const likePattern = (query: string): string => `%${query.replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
+/**
+ * A title search's view of a text: case folded in every script, so `über`
+ * finds `Über`, `ПРИВЕТ` finds `Привет` and `STRASSE` finds `Straße`.
+ * Uppercase rather than lowercase because it is the fuller fold: `ß`
+ * meets `SS`, and the two lowercase sigmas meet `Σ`. It maps each
+ * character on its own, so a title that contains the query still contains
+ * it once both are folded. Accents stay: `uber` is not `über`.
+ */
+const searchFold = (text: string): string => text.toUpperCase();
 
 /**
  * Sessions hold complete conversations (prompts, replies, tool output,
@@ -363,20 +370,23 @@ export class SqliteSessionStore implements SessionStore {
   }
 
   /**
-   * The ids whose title contains `query`, case-insensitively (ASCII, as
-   * SQLite's `LIKE` folds). Fills every missing title first, so the first
-   * search on a store from before titles reads each old body once; after
-   * that a search is one indexed-free scan of a short column.
+   * The ids whose title contains `query`, ignoring case in every script
+   * (`searchFold`). Matched here rather than with SQLite's `LIKE`, which
+   * folds ASCII letters only, so `über` never found `Über`. Fills every
+   * missing title first, so the first search on a store from before titles
+   * reads each old body once; after that a search is one scan of a short
+   * column.
    */
   searchTitles(query: string): Set<string> {
     const missing = (this.db.prepare('SELECT id FROM sessions WHERE title IS NULL').all() as Array<{ id: string }>).map((row) => row.id);
     if (missing.length > 0) {
       this.fillTitles(missing);
     }
+    const needle = searchFold(query);
     const rows = this.db
-      .prepare("SELECT id FROM sessions WHERE title LIKE ? ESCAPE '\\'")
-      .all(likePattern(query)) as Array<{ id: string }>;
-    return new Set(rows.map((row) => row.id));
+      .prepare('SELECT id, title FROM sessions WHERE title IS NOT NULL')
+      .all() as Array<{ id: string; title: string }>;
+    return new Set(rows.filter((row) => searchFold(row.title).includes(needle)).map((row) => row.id));
   }
 
   async create(input: Omit<Session, 'createdAt' | 'updatedAt'>): Promise<Session> {
