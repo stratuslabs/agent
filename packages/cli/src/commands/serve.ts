@@ -52,7 +52,7 @@ import {
   type EventsConfig,
 } from '@stratusagent/state';
 import { createLogWriter, truncateRedirectLogs, type LogRecord, type LogWriter } from '../logs.ts';
-import { describePrincipals, describePosture, describeRemoteMode, describeReviewPosture, describeUnmatchableRules, describeUnreachable } from '../approvals.ts';
+import { agentsOnPluginChannels, describePrincipals, describePosture, describeRemoteMode, describeReviewPosture, describeUnmatchableRules, describeUnreachable } from '../approvals.ts';
 import { createOperatorCommands } from '../operator-commands.ts';
 import { HomeHeldError, legacyDaemonServing, describeHeldHome, exposedApiWarning } from '../daemon.ts';
 import type { CliStreams, CliEnvironment, DashboardSession } from '../environment.ts';
@@ -1110,11 +1110,13 @@ const serveHeldHome = async (
       // Only agents whose channel actually came up can be asked: tokens on
       // disk with the Slack package missing means nothing renders the
       // request, and the turn discovers that by hanging.
-      log(describeRemoteMode(approvalsConfig, slackAdapterUp ? slackAgents.map(([agentId]) => agentId) : [], served));
-    }
-    if (approvalMode === 'remote') {
-      const askable = new Set(slackAdapterUp ? slackAgents.map(([agentId]) => agentId) : []);
-      const unreachable = served.filter((id) => !askable.has(id));
+      const askable = slackAdapterUp ? slackAgents.map(([agentId]) => agentId) : [];
+      // A served agent Slack can't ask for may still be on a plugin's
+      // channel, which may ask by itself: those are named with their
+      // channel rather than warned about as agents nobody can ask for.
+      const onPluginChannels = agentsOnPluginChannels(gateway.plugins(), served, askable);
+      log(describeRemoteMode(approvalsConfig, askable, served, onPluginChannels));
+      const unreachable = served.filter((id) => !askable.includes(id) && !onPluginChannels.has(id));
       if (unreachable.length > 0) {
         warn(describeUnreachable(approvalsConfig, unreachable));
       }

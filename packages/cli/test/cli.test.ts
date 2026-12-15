@@ -80,6 +80,7 @@ import {
   npmNeedsShell,
 } from '../src/index.ts';
 import { stableNodePath } from '../src/service.ts';
+import { agentsOnPluginChannels } from '../src/approvals.ts';
 import {
   ConfigFileError,
   STATE_MIGRATIONS,
@@ -5405,6 +5406,59 @@ test('serve names the agents no channel can ask for', async () => {
   // view.
   assert.match(output.stderr, /no channel can ask for /);
   assert.match(output.stderr, /wait out the \napproval timeout|wait out the approval timeout/);
+});
+
+test('serve does not tell an agent on a plugin channel that nobody can ask for it, or that it is asked in Slack', async () => {
+  // A plugin channel can put a parked call to a person itself (plugin-photon
+  // texts approvers a code), and only that plugin knows whether it does. So
+  // an agent such a channel carries is not one "no channel can ask for",
+  // and saying so sends its operator back to headless, where nothing is
+  // asked at all.
+  const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-plugin-channel-'));
+  await mkdir(path.join(serveHome, '.stratus'), { recursive: true });
+  const plugin = await mkdtemp(path.join(os.tmpdir(), 'stratus-plugin-texts-'));
+  await writeFile(path.join(plugin, 'package.json'), JSON.stringify({
+    name: 'stratus-plugin-texts',
+    version: '1.0.0',
+    type: 'module',
+    main: 'index.js',
+    stratus: { pluginVersion: 1, contributes: { channels: [{ name: 'texts' }] } },
+  }));
+  const entry = path.join(plugin, 'index.js');
+  await writeFile(entry, [
+    'export const createPlugin = () => ({',
+    "  name: 'texts',",
+    '  setup(context) {',
+    "    context.channels.register({ adapter: { name: 'texts', async start() {}, async stop() {} }, agents: ['stratus'] });",
+    '  },',
+    '});',
+    '',
+  ].join('\n'));
+  await writeFile(
+    path.join(serveHome, '.stratus', 'config.json'),
+    JSON.stringify({ approvals: { mode: 'remote' }, plugins: { [entry]: { enabled: true } } }),
+  );
+  await addDefaultAgent(serveHome);
+  const { streams, output } = createStreams();
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 600);
+
+  const code = await runCli({
+    argv: ['serve', '--no-events', '--no-api'],
+    streams,
+    env: { homeDir: serveHome, cwd: serveHome, processEnv: {}, shutdownSignal: controller.signal },
+  });
+
+  assert.equal(code, 0, output.stderr);
+  assert.ok(!output.stderr.includes('did not load'), output.stderr);
+  assert.doesNotMatch(output.stderr, /no channel can ask for/);
+  assert.doesNotMatch(output.stdout, /no channel is running to ask through/);
+  assert.doesNotMatch(output.stdout, /asked in Slack/);
+  // What is true instead: where the agent is, and what follows if that
+  // channel turns out not to ask.
+  assert.match(output.stdout, /approvals: remote — dangerous calls are parked for texts to ask;/);
+  assert.match(output.stdout, /stratus is on texts, not Slack, and a plugin channel asks only if it handles approvals itself/);
+  await rm(plugin, { recursive: true, force: true });
 });
 
 test('serve warns at startup when a first-party package is older than the CLI', async () => {
@@ -19586,6 +19640,31 @@ test('the unreachable-agent warning and the approver clause name the calls that 
   assert.match(describeRemoteMode({ mode: 'remote' }, ['ava']), /no approvers are configured, so every dangerous call is denied on arrival/);
   assert.match(describeRemoteMode({ mode: 'remote' }, []), /so dangerous calls will wait out the approval timeout/);
   assert.match(describeRemoteMode({ mode: 'remote', posture: 'guarded' }, ['ava']), /every gated call is denied on arrival/);
+});
+
+test('an agent Slack can ask for is not counted as being on a plugin channel instead', () => {
+  const plugins = [
+    { channels: [{ kind: 'photon', agents: ['ava', 'momo', 'gone'] }] },
+    { channels: [{ kind: 'discord', agents: ['momo'] }, { kind: 'photon', agents: ['momo'] }] },
+    {},
+  ];
+  assert.deepEqual(
+    [...agentsOnPluginChannels(plugins, ['ava', 'bea', 'momo'], ['ava'])],
+    [['momo', ['photon', 'discord']]],
+  );
+});
+
+test('the remote-mode line names an agent on a plugin channel beside the Slack approvers', () => {
+  const approvals = { mode: 'remote' as const, posture: 'guarded' as const, agents: { ava: { slackApprovers: ['U1'] } } };
+  const line = describeRemoteMode(approvals, ['ava'], ['ava', 'momo'], new Map([['momo', ['photon']]]));
+  assert.match(line, /^approvals: remote — gated calls are parked for Slack or photon to ask \(approvers set for ava; momo is on photon, not Slack, /);
+  assert.match(line, /one that does not leaves those gated calls to wait out the approval timeout and then be denied\)$/);
+  // With no agent on a plugin channel the line is the Slack one, word for word.
+  assert.equal(
+    describeRemoteMode(approvals, ['ava'], ['ava'], new Map()),
+    describeRemoteMode(approvals, ['ava'], ['ava']),
+  );
+  assert.match(describeRemoteMode(approvals, ['ava'], ['ava']), /^approvals: remote — gated calls are parked and asked in Slack \(approvers set for ava\)$/);
 });
 
 test('the remote-mode startup line says what is actually parked under each posture', () => {

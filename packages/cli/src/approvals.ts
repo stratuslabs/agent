@@ -511,30 +511,82 @@ export const describeApprovers = (approvals: ApprovalsConfig, agentIds: string[]
 };
 
 /**
+ * The served agents Slack cannot ask for that a plugin's channel carries,
+ * each with the kinds of channel it is on, in roster order. A plugin
+ * channel may put a parked call to a person by itself (plugin-photon texts
+ * approvers a code), and only that plugin knows whether it does, so these
+ * agents are not ones "no channel can ask for".
+ */
+export const agentsOnPluginChannels = (
+  plugins: ReadonlyArray<{ channels?: ReadonlyArray<{ kind: string; agents: readonly string[] }> }>,
+  served: readonly string[],
+  askable: readonly string[],
+): Map<string, string[]> => {
+  const carried = new Map<string, string[]>();
+  for (const agentId of served) {
+    if (askable.includes(agentId)) {
+      continue;
+    }
+    const kinds = [...new Set(plugins.flatMap((plugin) => (plugin.channels ?? [])
+      .filter((channel) => channel.agents.includes(agentId))
+      .map((channel) => channel.kind)))];
+    if (kinds.length > 0) {
+      carried.set(agentId, kinds);
+    }
+  }
+  return carried;
+};
+
+/**
  * The remote-mode startup line, posture-aware: under the open posture only
  * dangerous calls (and, under `externalContent: "gate"`, gated calls in a
  * conversation that read external content) reach Slack, so it must not
  * promise that gated calls are parked.
+ *
+ * `onPluginChannels` is each served agent Slack cannot ask for that a
+ * plugin's channel carries, with that channel's kinds. A plugin channel may
+ * ask by itself (plugin-photon texts approvers a code), and nothing in the
+ * channel contract says whether it does, so for those agents the line says
+ * where they are and what follows if that channel does not ask, rather
+ * than "asked in Slack" or "no channel is running".
  */
-export const describeRemoteMode = (approvals: ApprovalsConfig, askable: string[], servedAgentIds?: readonly string[]): string => {
+export const describeRemoteMode = (
+  approvals: ApprovalsConfig,
+  askable: string[],
+  servedAgentIds?: readonly string[],
+  onPluginChannels: ReadonlyMap<string, readonly string[]> = new Map(),
+): string => {
   const top = resolveAgentApprovals(approvals, '').posture;
   const differing = Object.keys(approvals.agents ?? {})
     .filter((agentId) => servedAgentIds === undefined || servedAgentIds.includes(agentId))
     .filter((agentId) => resolveAgentApprovals(approvals, agentId).posture !== top);
-  const who = `(${describeApprovers(approvals, askable)})`;
+  const elsewhere = [...onPluginChannels];
+  const kinds = [...new Set(elsewhere.flatMap(([, agentKinds]) => agentKinds))];
+  const asked = elsewhere.length === 0
+    ? 'parked and asked in Slack'
+    : `parked for ${[...(askable.length > 0 ? ['Slack'] : []), ...kinds].join(' or ')} to ask`;
+  const pluginNote = elsewhere.length === 0
+    ? ''
+    : `${elsewhere.map(([agentId, agentKinds]) => `${agentId} is on ${agentKinds.join(' and ')}`).join(', ')}, not Slack, `
+      + 'and a plugin channel asks only if it handles approvals itself; one that does not leaves '
+      + `those ${askingCalls(approvals, elsewhere.map(([agentId]) => agentId)).calls} to wait out the approval timeout and then be denied`;
+  const who = `(${[
+    ...(elsewhere.length === 0 || askable.length > 0 ? [describeApprovers(approvals, askable)] : []),
+    ...(pluginNote ? [pluginNote] : []),
+  ].join('; ')})`;
   const postureOf = (agentId: string) => resolveAgentApprovals(approvals, agentId).posture;
   // Agents on the review posture park what a rule or the reviewer asks about.
   const reviewing = differing.filter((agentId) => postureOf(agentId) === 'review');
   const reviewNote = reviewing.length > 0 ? `; ${reviewing.join(', ')}'s calls the review asks about are parked too` : '';
   if (top === 'review') {
     const other = differing.filter((agentId) => postureOf(agentId) !== 'review');
-    return `approvals: remote — calls the review asks about, and dangerous ones, are parked and asked in Slack, once each`
+    return `approvals: remote — calls the review asks about, and dangerous ones, are ${asked}, once each`
       + `${other.map((agentId) => `; ${agentId} is on posture ${postureOf(agentId)}`).join('')} ${who}`;
   }
   if (top === 'open') {
     const guardedIds = differing.filter((agentId) => postureOf(agentId) === 'guarded');
     const guarded = guardedIds.length > 0 ? `, except ${guardedIds.join(', ')}'s, whose gated calls are parked too` : '';
-    return `approvals: remote — dangerous calls are parked and asked in Slack; gated ones run without asking under the open posture${externalGateNote(approvals, servedAgentIds)}${guarded}${reviewNote} ${who}`;
+    return `approvals: remote — dangerous calls are ${asked}; gated ones run without asking under the open posture${externalGateNote(approvals, servedAgentIds)}${guarded}${reviewNote} ${who}`;
   }
   // "Only dangerous ones" holds only when no open agent gates on external
   // content; otherwise the note before it already says what else is parked.
@@ -544,7 +596,7 @@ export const describeRemoteMode = (approvals: ApprovalsConfig, askable: string[]
     ? `, except ${openIds.join(', ')}'s, which run without asking${gateNote}${gateNote === '' ? ' (only dangerous ones are parked)' : ''}`
     : '';
   const reviewedInstead = reviewing.length > 0 ? `; ${reviewing.join(', ')}'s only when the review asks` : '';
-  return `approvals: remote — gated calls are parked and asked in Slack${open}${reviewedInstead} ${who}`;
+  return `approvals: remote — gated calls are ${asked}${open}${reviewedInstead} ${who}`;
 };
 
 /**
