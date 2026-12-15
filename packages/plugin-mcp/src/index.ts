@@ -53,7 +53,7 @@ import {
  * package.json, because nothing else fails when a release bumps the
  * manifest and leaves the literal behind.
  */
-export const PLUGIN_MCP_VERSION = '0.15.7';
+export const PLUGIN_MCP_VERSION = '0.15.8';
 
 export {
   BRIDGED_DESCRIPTION_MAX_LENGTH,
