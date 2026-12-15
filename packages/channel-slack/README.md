@@ -48,7 +48,10 @@ they are the whole model:
    first message named, or the one that posted it. Naming another agent
    gets that agent's answer to that message, and makes the untagged
    replies the same person sends after it that agent's too, until they
-   name someone else (`@Bea your turn`, then `and?`, is Bea's). The thread
+   name someone else (`@Bea your turn`, then `and?`, is Bea's). Naming an
+   agent served by another daemon counts the same when it is on the team
+   (`agentMentions.team`) of any agent here: the agents here stand down
+   for it. The thread
    itself stays where it was: an untagged reply from anyone who has not
    named an agent in it goes to its owner. Who each person last named is
    kept in memory, so after a restart it falls back to the owner. A

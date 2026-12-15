@@ -12480,6 +12480,103 @@ test('in a home channel, a reply whose sender last tagged another agent stays th
   );
 });
 
+test('a person tagging an agent served by another daemon hands it the thread, so a home agent stops answering their untagged replies there', async () => {
+  for (const listens of ['judge', 'mentions', undefined] as const) {
+    const socket = createFakeSocket();
+    const web = createFakeWeb('B-AVA', 'T1');
+    const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+    gateway.agents = () => [listens === undefined ? { id: 'ava', name: 'Ava' } : { id: 'ava', name: 'Ava', listens }];
+    const adapter = createSlackChannelAdapter({
+      agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', homeChannels: ['C1'], agentMentions: { team: { val: 'B-VAL' } } }],
+      editIntervalMs: 0,
+      createSocketClient: () => socket,
+      createWebClient: () => web,
+    });
+    await adapter.start(gateway);
+    // Val is on the team but served elsewhere: this daemon never sees her
+    // answer, only the tag. Naming her hands her the thread as naming an
+    // agent here would, so Ava hears the next untagged reply instead of
+    // answering it next to Val.
+    await socket.deliver('message', channelMessage({ text: 'the keys are in', ts: '765.1' }));
+    await socket.deliver('message', channelMessage({ text: '<@B-VAL> can you stage them?', ts: '765.2', thread: '765.1' }));
+    await socket.deliver('message', channelMessage({ text: 'use the two I sent', ts: '765.3', thread: '765.1' }));
+    // Named again, Ava has it back.
+    await socket.deliver('message', channelMessage({ text: '<@B-AVA> and the onboard?', ts: '765.4', thread: '765.1' }));
+    await socket.deliver('message', channelMessage({ text: 'tonight?', ts: '765.5', thread: '765.1' }));
+    await adapter.stop();
+
+    assert.deepEqual(
+      gateway.dispatches.map((dispatch) => [dispatch.userMessage, dispatch.addressed]),
+      [['Dylan: the keys are in', undefined], ['Dylan: and the onboard?', undefined], ['Dylan: tonight?', undefined]],
+      `listens: ${listens ?? 'thread'}`,
+    );
+    assert.equal(
+      gateway.observes.filter((observed) => observed.message.includes('use the two I sent')).length,
+      1,
+      `listens: ${listens ?? 'thread'}: Ava still follows along`,
+    );
+  }
+});
+
+test('a judging agent leaves a person\'s untagged replies alone once they tag an agent served by another daemon', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  gateway.agents = () => [{ id: 'ava', name: 'Ava', listens: 'judge' }];
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', agentMentions: { team: { val: 'B-VAL' } } }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', channelMessage({ text: '<@B-AVA> what changed?', ts: '766.1' }));
+  await socket.deliver('message', channelMessage({ text: '<@B-VAL> and on your side?', ts: '766.2', thread: '766.1' }));
+  await socket.deliver('message', channelMessage({ text: 'ok, go ahead', ts: '766.3', thread: '766.1' }));
+  await adapter.stop();
+
+  // Neither the tag for Val nor the reply after it is Ava's to judge.
+  assert.deepEqual(
+    gateway.dispatches.map((dispatch) => [dispatch.userMessage, dispatch.addressed]),
+    [['Dylan: what changed?', undefined]],
+  );
+});
+
+test('another daemon\'s agent is recognized from any agent here that lists it, and tagging someone off the team leaves the thread where it was', async () => {
+  const socketAva = createFakeSocket();
+  const socketBea = createFakeSocket();
+  const webAva = createFakeWeb('B-AVA', 'T1');
+  const webBea = createFakeWeb('B-BEA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'ok'));
+  gateway.agents = () => [{ id: 'ava', name: 'Ava' }, { id: 'bea', name: 'Bea' }];
+  const adapter = createSlackChannelAdapter({
+    agents: [
+      // Ava answers no agents herself, so she carries no team; Bea does.
+      { agentId: 'ava', appToken: 'xapp-a', botToken: 'xoxb-a', homeChannels: ['C1'] },
+      { agentId: 'bea', appToken: 'xapp-b', botToken: 'xoxb-b', agentMentions: { team: { val: 'B-VAL' } } },
+    ],
+    editIntervalMs: 0,
+    createSocketClient: (appToken) => (appToken === 'xapp-a' ? socketAva : socketBea),
+    createWebClient: (botToken) => (botToken === 'xoxb-a' ? webAva : webBea),
+  });
+  await adapter.start(gateway);
+  const both = async (event: ReturnType<typeof channelMessage>) => {
+    await socketAva.deliver('message', event);
+    await socketBea.deliver('message', event);
+  };
+  await both(channelMessage({ text: 'the build is red', ts: '767.1' }));
+  // A person, not on the team: still Ava's thread, and so is the reply.
+  await both(channelMessage({ text: '<@U-MIA> fyi', ts: '767.2', thread: '767.1' }));
+  await both(channelMessage({ text: 'any idea?', ts: '767.3', thread: '767.1' }));
+  await both(channelMessage({ text: '<@B-VAL> was it the deploy?', ts: '767.4', thread: '767.1' }));
+  await both(channelMessage({ text: 'and the fix?', ts: '767.5', thread: '767.1' }));
+  await adapter.stop();
+
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.agentId), ['ava', 'ava', 'ava']);
+  assert.equal(gateway.dispatches[0]?.userMessage, 'Dylan: the build is red');
+  assert.equal(gateway.dispatches[2]?.userMessage, 'Dylan: any idea?');
+});
+
 test('an untagged reply in a home-channel thread shows the status at once and says why it was taken, and a judged one elsewhere shows it while it decides', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

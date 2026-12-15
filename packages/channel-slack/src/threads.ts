@@ -635,9 +635,15 @@ export const createThreadTracking = ({
    * cannot see it, leaving the agent that was actually named refusing every
    * reply after.
    *
-   * Only agents this adapter has authenticated can be recognized at all.
-   * One served by another daemon is invisible here, and both would answer;
-   * so is one whose `auth.test` itself failed, since its bot id was never
+   * An agent served by another daemon is recognized when it is on the
+   * team (`slack.team`, which reaches the adapter as an agent's
+   * `agentMentions.team`) of any agent here in that workspace, and comes
+   * back under its foreign-speaker name, never an agent id. Every agent
+   * here reads the same lists in the same order, so the sockets still
+   * agree, and the agent here stands down for it as for a colleague:
+   * otherwise both daemons would answer the person who named it. One on
+   * nobody's team looks like any other user, and one here whose
+   * `auth.test` failed can't be recognized, since its bot id was never
    * learned.
    */
   const agentNamedIn = (
@@ -667,7 +673,30 @@ export const createThreadTracking = ({
       // just posted would be the last anyone gets.
       offline ??= agentId;
     }
-    return offline;
+    // Ahead of an agent here that is not serving, for the reason above: the
+    // other daemon's agent is the one that can answer.
+    return teammateNamedIn(text, team) ?? offline;
+  };
+
+  /**
+   * The foreign-speaker name of the first team agent served by another
+   * daemon that `text` names in workspace `team`, by the order agents here
+   * are configured and then the order their team lists them. Undefined when
+   * it names none. Its own admission policy is not known here, so it is
+   * taken to admit, as for any agent this adapter was not configured for.
+   */
+  const teammateNamedIn = (text: string, team: string): string | undefined => {
+    for (const agentId of configuredAgents) {
+      if (botIdentities.get(agentId)?.teamId !== team) {
+        continue;
+      }
+      for (const botUserId of Object.values(agentConfigFor(agentId)?.agentMentions?.team ?? {})) {
+        if (!isFleetBot(team, botUserId) && mentions(text, botUserId)) {
+          return `${FOREIGN_SPEAKER_PREFIX}${botUserId}`;
+        }
+      }
+    }
+    return undefined;
   };
 
   /**
