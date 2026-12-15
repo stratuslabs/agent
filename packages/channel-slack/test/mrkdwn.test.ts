@@ -521,6 +521,23 @@ test('link candidates with parentheses after them convert in linear time', () =>
   }
 });
 
+test('images convert in linear time, under headings and nested in links', () => {
+  // Each image leaves an edit for the text before it. A heading copying
+  // every edit in the reply to add its own made a reply of image headings
+  // quadratic: 8,000 of them took eleven seconds of the adapter's loop.
+  for (const reply of [
+    '# ![a](https://x/a)\n'.repeat(8_000),
+    `${'[!['.repeat(8_000)}a${'](https://i/x)](https://l/y)'.repeat(8_000)}`,
+    `${'!['.repeat(8_000)}a${'](https://i/x)'.repeat(8_000)}`,
+    '[![b](https://i/x)](https://l/y) '.repeat(8_000),
+  ]) {
+    const started = cpuNow();
+    toSlackMrkdwn(reply);
+    const elapsed = cpuNow() - started;
+    assert.ok(elapsed < 2_000, `${reply.slice(0, 20)}… took ${Math.round(elapsed)} ms`);
+  }
+});
+
 test('a marker still being written stays literal until its closing half arrives', () => {
   // An edit is what a reader is looking at, not a draft nobody sees, so
   // nothing may be rewritten on the guess that a partner is coming.

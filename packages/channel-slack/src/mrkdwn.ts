@@ -752,8 +752,12 @@ interface Context {
   readonly tokens: readonly Token[];
   readonly pairs: ReadonlyMap<number, readonly Pair[]>;
   readonly links: ReadonlyMap<number, Link>;
-  /** Text to use in place of a token's own — how a heading sheds its hashes. */
-  readonly edits: ReadonlyMap<number, string>;
+  /**
+   * Text to use in place of a token's own — how a heading sheds its hashes
+   * and an image its `!`. Only ever asked for one token's text, so a
+   * heading can lay its own two over the reply's without copying them.
+   */
+  readonly edits: Pick<ReadonlyMap<number, string>, 'get'>;
 }
 
 type Run = Extract<Token, { readonly kind: 'run' }>;
@@ -1050,15 +1054,18 @@ const renderLine = (context: Context, from: number, to: number): string => {
     return renderRange(context, from, to).text;
   }
 
-  const edits = new Map(context.edits);
-  edits.set(from, firstText.slice(opener[0].length));
+  // The heading's own edits, over the reply's rather than a copy of them:
+  // copied for every heading, a reply of image headings was quadratic.
+  const own = new Map<number, string>();
+  own.set(from, firstText.slice(opener[0].length));
   const last = to - 1;
   const tail = last > from ? context.tokens[last] : undefined;
   if (last === from) {
-    edits.set(from, (edits.get(from) ?? '').replace(HEADING_CLOSER, ''));
+    own.set(from, (own.get(from) ?? '').replace(HEADING_CLOSER, ''));
   } else if (tail?.kind === 'text') {
-    edits.set(last, (context.edits.get(last) ?? tail.text).replace(HEADING_CLOSER, ''));
+    own.set(last, (context.edits.get(last) ?? tail.text).replace(HEADING_CLOSER, ''));
   }
+  const edits = { get: (index: number): string | undefined => own.get(index) ?? context.edits.get(index) };
 
   const heading = renderRange({ ...context, edits }, from, to);
   if (heading.text.length === 0) {
