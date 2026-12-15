@@ -17343,8 +17343,8 @@ test('an agent tag stops counting 30 minutes after it arrived, so a slow exchang
   ]);
 });
 
-test('a skipped agent tag is said once a window in the thread, untagged, and a person speaking reopens it', async () => {
-  const { socketAva, socketBea, webAva, gateway, adapter, heard, notices, warnings, minutes } = hopAdapter();
+test('a skipped agent tag posts nothing in the thread, only a warning, and a person speaking reopens it', async () => {
+  const { socketAva, webAva, gateway, adapter, heard, notices, warnings, minutes } = hopAdapter();
   await adapter.start(gateway);
   const tag = (round: number) => socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-AVA> round ${round}`, ts: `220.${String(round).padStart(2, '0')}`, thread: '220.0' }));
   for (let round = 1; round <= 4; round += 1) {
@@ -17352,25 +17352,19 @@ test('a skipped agent tag is said once a window in the thread, untagged, and a p
   }
   minutes(1);
   await tag(5);
-  // The same tag again (a second subscription, a redelivery) says nothing more.
+  // The same tag again (a second subscription, a redelivery) logs nothing more.
   await tag(5);
   minutes(1);
   await tag(6);
-  assert.equal(notices(webAva).length, 1, webAva.posts.map((post) => post.text).join('\n'));
-  const [notice] = notices(webAva);
-  assert.equal(notice?.channel, 'C1');
-  assert.equal(notice?.thread_ts, '220.0');
-  assert.doesNotMatch(String(notice?.text), /<@/);
-  assert.match(String(notice?.text), /nova/);
-  assert.match(String(notice?.text), /in 29 minutes/);
-  assert.equal(warnings.filter((line) => line.includes('ava ignored a mention from agent nova')).length, 2, warnings.join('\n'));
+  // A line in the thread for every skip is noise to the people reading it:
+  // the log is where an operator looks for why an agent stayed quiet.
+  assert.deepEqual(notices(webAva), [], webAva.posts.map((post) => post.text).join('\n'));
+  assert.deepEqual(webAva.posts.filter((post) => /skipping|limit/.test(String(post.text))), []);
+  const skipped = warnings.filter((line) => line.includes('ava ignored a mention from agent nova'));
+  assert.equal(skipped.length, 2, warnings.join('\n'));
+  assert.match(skipped[0] ?? '', /again in 29 min/);
 
-  // Bea's socket sees Ava's line as a bot message: it names nobody, so it is no turn.
-  const before = gateway.dispatches.length;
-  await socketBea.deliver('message', { ...botMention({ user: 'B-AVA', text: String(notice?.text), ts: '220.50', thread: '220.0', type: 'message' }), body: { team_id: 'T1', event_id: 'evt-notice' } });
-  assert.equal(gateway.dispatches.length, before);
-
-  // A person speaking clears the count, and the notice with it.
+  // A person speaking clears the count.
   await socketAva.deliver('message', channelMessage({ text: 'keep going', ts: '220.60', thread: '220.0' }));
   for (let round = 61; round <= 65; round += 1) {
     await tag(round);
@@ -17386,21 +17380,7 @@ test('a skipped agent tag is said once a window in the thread, untagged, and a p
     'ava: nova: round 63',
     'ava: nova: round 64',
   ]);
-  assert.equal(notices(webAva).length, 2);
-});
-
-test('a team agent name with Slack markup is neutralized in the skipped-tag line, so it notifies nobody', async () => {
-  const { socketBea, webBea, gateway, adapter, notices } = hopAdapter({ agentMentions: { team: { '<!channel> <@U-DYLAN>': 'U-NOVA' } } });
-  await adapter.start(gateway);
-  for (let round = 1; round <= 5; round += 1) {
-    await socketBea.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-BEA> round ${round}`, ts: `225.${round}`, thread: '225.0' }));
-  }
-  await adapter.stop();
-  assert.equal(gateway.dispatches.filter((dispatch) => dispatch.agentId === 'bea').length, 4);
-  assert.equal(notices(webBea).length, 1, webBea.posts.map((post) => post.text).join('\n'));
-  const text = String(notices(webBea)[0]?.text);
-  assert.doesNotMatch(text, /<[@!]/);
-  assert.match(text, /&lt;!channel&gt; &lt;@U-DYLAN&gt;'s tag/);
+  assert.deepEqual(notices(webAva), []);
 });
 
 test('a person resets only the agent-tag counts of agents that admit them', async () => {
@@ -17425,24 +17405,6 @@ test('a person resets only the agent-tag counts of agents that admit them', asyn
   assert.deepEqual(heard().filter((line) => line.startsWith('bea')), [
     'bea: nova: bea 1', 'bea: nova: bea 2', 'bea: nova: bea 3', 'bea: nova: bea 4', 'bea: nova: bea 6',
   ]);
-});
-
-test('when the skipped-tag line cannot be posted, it is a warning and nothing else changes', async () => {
-  const { socketAva, webAva, gateway, adapter, heard, warnings } = hopAdapter();
-  const post = webAva.chat.postMessage.bind(webAva.chat);
-  webAva.chat.postMessage = async (args) => {
-    if (String(args.text).includes('agent tags')) {
-      throw new Error('ratelimited');
-    }
-    return post(args);
-  };
-  await adapter.start(gateway);
-  for (let round = 1; round <= 5; round += 1) {
-    await socketAva.deliver('app_mention', botMention({ user: 'U-NOVA', text: `<@B-AVA> round ${round}`, ts: `240.${round}`, thread: '240.0' }));
-  }
-  await adapter.stop();
-  assert.equal(heard().length, 4);
-  assert.ok(warnings.some((line) => line.includes('ava') && line.includes('ratelimited')), warnings.join('\n'));
 });
 
 test('under admit: principals, a remote team agent\'s earlier messages are kept as context for its mention', async () => {

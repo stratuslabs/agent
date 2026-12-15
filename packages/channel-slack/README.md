@@ -574,10 +574,9 @@ doesn't take the thread for the holder rule, and an untagged bot message
 stays nothing. Each agent answers at most `AGENT_MENTION_HOP_LIMIT` (4)
 agent mentions per thread in any 30 minutes, counted per agent, and a person
 that agent admits speaking in the thread clears its count. A mention past
-the limit is a warning in the log, and the agent posts one untagged line in
-the thread saying it skipped it and when it answers again, at most once
-every 30 minutes. Any other refused team mention is logged once, with the
-reason.
+the limit is a warning in the log, saying when the agent answers agents
+there again; nothing is posted in the thread. Any other refused team
+mention is logged once, with the reason.
 
 ## Reading a channel
 

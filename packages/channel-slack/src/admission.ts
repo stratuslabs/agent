@@ -17,7 +17,6 @@ import {
   RunAbortedError,
   type TaskEvent,
 } from '@stratusagent/core';
-import { neutralizeMentions } from './posts.ts';
 import type { ReplyRenderer } from './reply.ts';
 import type { AgentConnection } from './connection.ts';
 import type { SlackAgentConfig, SlackInboundEvent, SlackLogLine, SlackSocketEventArgs } from './index.ts';
@@ -347,21 +346,10 @@ export const createAdmitter = ({
    * same hop, and when it was admitted: only hops admitted in the last
    * `AGENT_MENTION_HOP_WINDOW_MS` count. A person an agent admits speaking
    * in the thread clears that agent's hops from before their message.
-   * `noticedAt` is when the agent last said in the thread that it skipped
-   * a tag, so it says so once a window. Bounded like the addressee map.
+   * Bounded like the addressee map.
    */
-  const agentHops = new Map<string, Map<string, { hops: Array<{ ts: string; at: number }>; noticedAt?: number }>>();
+  const agentHops = new Map<string, Map<string, { hops: Array<{ ts: string; at: number }> }>>();
   const hopWindowMinutes = Math.round(AGENT_MENTION_HOP_WINDOW_MS / 60_000);
-
-  /**
-   * The line an agent posts in a thread when it skips a tag at its hop
-   * limit. It names nobody, so it can't start anyone's turn: a configured
-   * team agent name is any string, so Slack markup in it is neutralized.
-   */
-  const hopLimitNotice = (from: string, reopensInMinutes: number): string => neutralizeMentions(
-    `I'm skipping ${from}'s tag: agents have tagged me ${AGENT_MENTION_HOP_LIMIT} times in this thread in the last ${hopWindowMinutes} minutes, which is my limit for agent tags. `
-    + `I'll answer agent tags here again in ${reopensInMinutes} minute${reopensInMinutes === 1 ? '' : 's'}, or as soon as a person posts in this thread.`,
-  );
 
   /**
    * Which team agent a bot user in `team` is, for the agent configured by
@@ -499,30 +487,22 @@ export const createAdmitter = ({
     const threadKey = threadKeyFor({ team, conversation: event.channel, thread });
     const agentId = connection.config.agentId;
     const at = now();
-    const byAgent = agentHops.get(threadKey) ?? new Map<string, { hops: Array<{ ts: string; at: number }>; noticedAt?: number }>();
+    const byAgent = agentHops.get(threadKey) ?? new Map<string, { hops: Array<{ ts: string; at: number }> }>();
     const counted = byAgent.get(agentId);
     const hops = (counted?.hops ?? []).filter((hop) => at - hop.at < AGENT_MENTION_HOP_WINDOW_MS);
     if (!hops.some((hop) => hop.ts === event.ts)) {
       if (hops.length >= AGENT_MENTION_HOP_LIMIT) {
-        byAgent.set(agentId, { ...counted, hops });
+        byAgent.set(agentId, { hops });
+        // Logged only. A line in the thread for each skip was more noise
+        // for the people reading it than help: the daemon log is where an
+        // operator looks for why an agent stayed quiet.
         if (!alreadySeen(eventKey)) {
           const reopensIn = Math.max(1, Math.ceil((Math.min(...hops.map((hop) => hop.at)) + AGENT_MENTION_HOP_WINDOW_MS - at) / 60_000));
           warn(`slack: ${agentId} ignored a mention from agent ${name}: it has taken ${AGENT_MENTION_HOP_LIMIT} agent mentions in this thread in the last ${hopWindowMinutes} minutes, its hop limit; it answers agents there again in ${reopensIn} min, or once a person speaks there`, { agentId });
-          // Said in the thread too, once a window, so the agent that tagged
-          // it (and anyone reading) can see why there's no answer.
-          if (counted?.noticedAt === undefined || at - counted.noticedAt >= AGENT_MENTION_HOP_WINDOW_MS) {
-            byAgent.set(agentId, { hops, noticedAt: at });
-            track(connection.web.chat.postMessage({ channel: event.channel, thread_ts: thread, text: hopLimitNotice(name, reopensIn) }).then(
-              () => undefined,
-              (error: unknown) => {
-                warn(`slack: ${agentId} could not say in ${event.channel} that it skipped a mention from agent ${name}: ${error instanceof Error ? error.message : String(error)}`, { agentId });
-              },
-            ));
-          }
         }
         return undefined;
       }
-      byAgent.set(agentId, { ...counted, hops: [...hops, { ts: event.ts, at }] });
+      byAgent.set(agentId, { hops: [...hops, { ts: event.ts, at }] });
       agentHops.delete(threadKey);
       agentHops.set(threadKey, byAgent);
       if (agentHops.size > THREAD_ADDRESSEE_CAPACITY) {
