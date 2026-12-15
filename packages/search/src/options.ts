@@ -146,6 +146,9 @@ export const hostMatchesSite = (host: string, site: string): boolean => {
  */
 const KNOWN_FIELDS = ['query', 'count', 'site', 'freshness'] as const;
 
+/** The earliest instant a four-digit ISO 8601 year writes: 0000-01-01T00:00:00.000Z. */
+const EARLIEST_SINCE_MS = Date.parse('0000-01-01T00:00:00.000Z');
+
 const requireString = (value: unknown, field: string): string => {
   if (typeof value !== 'string') {
     throw new SearchOptionError(`${field} must be a string; got ${value === null ? 'null' : typeof value}.`);
@@ -205,7 +208,20 @@ export const parseSearchCall = (input: JsonObject, now: Date): ParsedSearchCall 
     // Measured back from the instant the request is made, in UTC, and
     // resolved once so the backend's native filter and the filter applied
     // afterwards cannot disagree about when "now" was.
-    freshness = { duration: written.trim().toUpperCase(), ms, since: new Date(now.getTime() - ms).toISOString() };
+    const since = now.getTime() - ms;
+    // Nothing bounds the digits, so a long enough duration lands before
+    // any four-digit year: further still, past what a Date holds, and
+    // toISOString throws a RangeError that names no option. Short of that
+    // it writes an expanded year (-000712-...), which is not the plain UTC
+    // instant a backend is promised. No result is dated that far back
+    // anyway, so the call means "every date", which is no freshness at all.
+    if (!(since >= EARLIEST_SINCE_MS)) {
+      throw new SearchOptionError(
+        `freshness ${JSON.stringify(written)} reaches back before the year 0000, further than any date a result carries. `
+        + 'Leave freshness out to search every date.',
+      );
+    }
+    freshness = { duration: written.trim().toUpperCase(), ms, since: new Date(since).toISOString() };
   }
 
   return {
