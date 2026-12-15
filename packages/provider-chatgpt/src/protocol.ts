@@ -6,7 +6,7 @@
 // (setup and the runtime) owns both.
 import { createHash, randomBytes, randomUUID, type JsonWebKey } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { redactSecrets } from '@stratusagent/core';
+import { redactSecrets, wholeCharactersUpTo } from '@stratusagent/core';
 import { ChatGPTAuthError } from './errors.ts';
 import { idTokenKeyId, verifyIdToken, type JsonWebKeySet } from './id-token.ts';
 
@@ -126,7 +126,7 @@ export interface SignInAttempt {
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-export const clip = (text: string): string => (text.length > 300 ? `${text.slice(0, 300)}…` : text);
+export const clip = (text: string): string => (text.length > 300 ? `${wholeCharactersUpTo(text, 300)}…` : text);
 
 const randomToken = (): string => randomBytes(32).toString('base64url');
 

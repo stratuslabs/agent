@@ -2253,6 +2253,36 @@ test('a completed firing that never posted to its destination is one warning, an
   store.close();
 });
 
+test('the undelivered-run notice cuts a long send error between characters, never through an emoji', async () => {
+  const home = await newHome();
+  const store = new SqliteScheduleStore(path.join(home, 'sessions.db'));
+  const notices: string[] = [];
+  const fired = deferred<void>();
+  const runtime = runtimeWith(store, {
+    dispatch: async () => {
+      fired.resolve();
+    },
+    // The notice keeps 299 characters of the error's first line; the 299th
+    // is the first half of an emoji.
+    sendOutcome: async () => ({ kind: 'failed', error: `${'x'.repeat(298)}🙂 and the rest of a long error` }),
+    notify: async (_agentId, _destination, text) => {
+      notices.push(text);
+    },
+    warn: () => {},
+  });
+  const slot = new Date(Date.now() - 5).toISOString();
+  store.insert(record({ id: 'long', agentId: 'cy', nextFireAt: slot, destination: { channel: 'slack', to: 'C-OPS' } }));
+  await runtime.start();
+  await fired.promise;
+  runtime.stop();
+  await runtime.drain();
+  store.close();
+
+  assert.equal(notices.length, 1);
+  assert.ok(notices[0]!.isWellFormed(), 'the notice carried half an emoji');
+  assert.ok(notices[0]!.includes(`failed: ${'x'.repeat(298)}… Schedule long,`), notices[0]);
+});
+
 test('the gateway warns when a firing completes without posting to its destination, and not when it posted', async () => {
   const run = async (id: string, replies: Array<() => Response>) => {
     const home = await newHome();

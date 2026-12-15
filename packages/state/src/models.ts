@@ -1,3 +1,5 @@
+import { wholeCharactersUpTo } from '@stratusagent/core';
+
 import type { CredentialsFile } from './credentials.ts';
 import { type StateEnvironment, readProcessEnv, readNonEmptyString } from './environment.ts';
 import {
@@ -131,7 +133,7 @@ const readError = async (response: Response): Promise<{ detail: string; message?
   }
   const full = message;
   if (message && message.length > MODEL_ERROR_DETAIL_LIMIT) {
-    message = `${message.slice(0, MODEL_ERROR_DETAIL_LIMIT - 1)}…`;
+    message = `${wholeCharactersUpTo(message, MODEL_ERROR_DETAIL_LIMIT - 1)}…`;
   }
   return {
     detail: message ? `HTTP ${response.status}: ${message}` : `HTTP ${response.status}`,

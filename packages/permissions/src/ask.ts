@@ -9,6 +9,7 @@ import {
   type ApprovalOutcome,
   type JsonObject,
   type JsonValue,
+  wholeCharactersUpTo,
 } from '@stratusagent/core';
 
 import type { ApprovalRequester, PermissionPolicyOptions } from './options.ts';
@@ -74,7 +75,7 @@ const PROMPT_OVERALL_LIMIT = 400;
  */
 const capStrings = (value: JsonValue): JsonValue => {
   if (typeof value === 'string') {
-    return value.length > PROMPT_VALUE_LIMIT ? `${value.slice(0, PROMPT_VALUE_LIMIT)}…` : value;
+    return value.length > PROMPT_VALUE_LIMIT ? `${wholeCharactersUpTo(value, PROMPT_VALUE_LIMIT)}…` : value;
   }
   if (Array.isArray(value)) {
     return value.map(capStrings);
@@ -110,7 +111,7 @@ const summarizeInput = (input: JsonObject): { text: string; whole: boolean } | u
   }
   const oneLine = JSON.stringify(capStrings(input));
   if (oneLine.length > PROMPT_OVERALL_LIMIT) {
-    return { text: `${oneLine.slice(0, PROMPT_OVERALL_LIMIT)}… [arguments truncated — inspect the call before approving]`, whole: false };
+    return { text: `${wholeCharactersUpTo(oneLine, PROMPT_OVERALL_LIMIT)}… [arguments truncated — inspect the call before approving]`, whole: false };
   }
   // Whole only when no value was capped either: a capped prompt reads as
   // complete in its field, which is exactly the part `approvedBy` vouches for.

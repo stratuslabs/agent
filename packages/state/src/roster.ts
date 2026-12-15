@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { type AgentDefinition, type AvatarTheme } from '@stratusagent/core';
+import { type AgentDefinition, type AvatarTheme, wholeCharactersUpTo } from '@stratusagent/core';
 import { agentIdWithSuffix, defineAgent, type ParsedSoul, type SoulFront } from '@stratusagent/agents';
 import { assertDerivedStatePath } from '@stratusagent/permissions';
 import { createHomeMemoryStore } from './home-memory.ts';
@@ -212,7 +212,7 @@ export const personaSnippet = (instructions: string | undefined): string | undef
   if (!firstLine) {
     return undefined;
   }
-  return firstLine.length > 78 ? `${firstLine.slice(0, 77)}…` : firstLine;
+  return firstLine.length > 78 ? `${wholeCharactersUpTo(firstLine, 77)}…` : firstLine;
 };
 
 /** One agent as `stratus agents` and `GET /api/v1/agents` both describe it. */

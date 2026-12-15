@@ -3045,3 +3045,14 @@ test('a relative search-path entry is the server\'s working directory, not the d
     await plugin.dispose?.();
   }
 });
+
+test('an error or log line cut for length is cut between characters, never through an emoji', async () => {
+  const { boundedSink, describeError } = await import('../src/transport.ts');
+  // describeError keeps 200 characters and a log line 1,000; each time the
+  // last one kept is the first half of an emoji.
+  assert.equal(describeError(new Error(`${'x'.repeat(199)}🙂 and the rest`)), `${'x'.repeat(199)}…`);
+  assert.equal(describeError(new Error('x'.repeat(201))), `${'x'.repeat(200)}…`, 'plain text is cut where it always was');
+  const lines: string[] = [];
+  boundedSink((line) => lines.push(line))(`${'y'.repeat(999)}🙂 and the rest`);
+  assert.deepEqual(lines, [`${'y'.repeat(999)}…`]);
+});

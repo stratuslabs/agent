@@ -386,3 +386,34 @@ test('an aborted turn releases a remote request nobody answered', async () => {
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(ran(await policy.approve(context('shell.run', 'gated', { signal: controller.signal }))), false);
 });
+
+test('the interactive prompt cuts a long argument between characters, never through an emoji', async () => {
+  const asked: string[] = [];
+  const policy = createPermissionPolicy({
+    mode: 'interactive',
+    ask: async (question) => {
+      asked.push(question);
+      return 'n';
+    },
+  });
+  // One value whose own cap lands between the two halves of an emoji.
+  ran(await policy.approve(context('schedule.every', 'gated', {
+    call: { id: 'call-1', toolName: 'schedule.every', input: { every: '30m', prompt: `${'x'.repeat(119)}🙂 and more` } },
+  })));
+  assert.ok(asked[0]!.includes(`"prompt":"${'x'.repeat(119)}…"`), asked[0]);
+  assert.doesNotMatch(asked[0]!, /\\ud83d/, 'half an emoji would show spelled out');
+  // Many fields, so the overall cap cuts the rendering; one of the two
+  // paddings puts that cut between the halves of an emoji.
+  for (const pad of ['', 'p']) {
+    asked.length = 0;
+    const fields: Record<string, string> = { [`a${pad}`]: '' };
+    for (let index = 0; index < 20; index += 1) {
+      fields[`f${String(index).padStart(2, '0')}`] = '🙂'.repeat(50);
+    }
+    ran(await policy.approve(context('schedule.every', 'gated', {
+      call: { id: 'call-1', toolName: 'schedule.every', input: fields },
+    })));
+    assert.match(asked[0]!, /arguments truncated — inspect the call before approving/);
+    assert.ok(asked[0]!.isWellFormed(), `pad ${JSON.stringify(pad)} left half an emoji in the prompt`);
+  }
+});

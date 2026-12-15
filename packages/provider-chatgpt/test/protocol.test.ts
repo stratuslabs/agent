@@ -527,3 +527,11 @@ test('discoverEndpoints reads the OpenID configuration and refuses one naming an
     /revocation_endpoint/,
   );
 });
+
+test('an error quoted in a message is cut between characters, never through an emoji', async () => {
+  const { clip } = await import('../src/protocol.ts');
+  // 300 characters are kept; the 300th is the first half of an emoji.
+  assert.equal(clip(`${'x'.repeat(299)}🙂 and more`), `${'x'.repeat(299)}…`);
+  assert.equal(clip('x'.repeat(301)), `${'x'.repeat(300)}…`, 'plain text is cut where it always was');
+  assert.equal(clip('short'), 'short');
+});
