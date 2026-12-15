@@ -170,7 +170,7 @@ applies to `web.*` exactly as it does everywhere else.
 | `query` | `string`, required, non-empty | **Literal text.** Do whatever your provider requires — escaping, quoting, a literal-search parameter — so the upstream searches for the characters given rather than parsing operators out of them. An unbalanced quote is a search for a quote character, not a syntax error. |
 | `count` | `integer`, 1–50, default 10 | A **maximum**. Returning fewer is normal; returning more is a contract violation, and this package truncates. |
 | `site` | one normalized hostname | Matches that host and anything under it, on label boundaries: `example.com` matches `docs.example.com` and **not** `notexample.com`. Already lower-cased, trailing dot removed, IDN in A-label form. Not a query operator — never splice `site:` into the query. |
-| `freshness` | `{ duration, ms, since }` | An age, resolved to an instant once per call. `since` is the oldest a result may be. |
+| `freshness` | `{ duration, ms, since }` | An age, resolved to an instant once per call. `since` is the oldest a result may be, always a UTC instant with a four-digit year: a duration reaching back before 0000-01-01 is refused. |
 
 A call carrying any **other** field is refused naming it. The caller is a
 model writing JSON, so `freshnes: "P7D"` is a realistic mistake — and read as

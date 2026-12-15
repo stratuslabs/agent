@@ -10,6 +10,7 @@ import {
   parseSearchCall,
   plainSnippet,
   SEARCH_COUNT_MAX,
+  SearchOptionError,
 } from '../src/index.ts';
 
 const NOW = new Date('2026-09-03T12:00:00.000Z');
@@ -108,6 +109,29 @@ test('freshness is measured back from the instant the request is made, in UTC', 
   assert.equal(options.freshness?.since, '2026-08-27T12:00:00.000Z');
   assert.equal(options.freshness?.duration, 'P7D');
   assert.equal(options.freshness?.ms, 7 * 86_400_000);
+});
+
+test('a freshness reaching back before the year 0000 is refused in words, and since is always a four-digit year', () => {
+  // The earliest instant a four-digit ISO 8601 year can write. Further back
+  // than this, a duration either overflows what a Date holds (a RangeError
+  // naming no option) or gives since an expanded year like -000712, which
+  // is not the plain UTC instant the contract promises a backend.
+  const earliest = Date.parse('0000-01-01T00:00:00.000Z');
+  const hours = (NOW.getTime() - earliest) / 3_600_000;
+  assert.ok(Number.isInteger(hours));
+
+  const { options } = parseSearchCall({ query: 'k', freshness: `PT${hours}H` }, NOW);
+  assert.equal(options.freshness?.since, '0000-01-01T00:00:00.000Z');
+
+  for (const freshness of [`PT${hours + 1}H`, 'P1000000D', 'P20000000W', 'PT999999999999999999H', `P${'9'.repeat(400)}D`]) {
+    assert.throws(
+      () => parseSearchCall({ query: 'k', freshness }, NOW),
+      (error: unknown) => error instanceof SearchOptionError
+        && /reaches back before the year 0000/.test(error.message)
+        && /Leave freshness out to search every date/.test(error.message),
+      `accepted ${freshness.slice(0, 40)}`,
+    );
+  }
 });
 
 test('publishedAt becomes a UTC instant, and anything unparseable becomes nothing at all', () => {
