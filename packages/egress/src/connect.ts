@@ -5,6 +5,7 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 
 import { assertRequestAllowed, checkAddress, checkHost, EgressPolicyError, type EgressPolicy } from './addresses.ts';
+import { decodeBody } from './charset.ts';
 
 /**
  * One policy, as a key — sorted, because `{a,b}` and `{b,a}` are the same
@@ -102,29 +103,6 @@ export const createPinnedLookup = (policy: EgressPolicy): net.LookupFunction => 
   return lookup;
 };
 
-/**
- * The longest start of `text` that fits in `allowance` bytes of UTF-8, cut
- * between characters. Not `text.slice(0, allowance)`: that counts UTF-16
- * units, so a page in Japanese kept three times its cap, and a cut that
- * landed inside an emoji left half of it at the end of the body.
- */
-const wholeCharactersWithin = (text: string, allowance: number): string => {
-  let end = 0;
-  let used = 0;
-  while (end < text.length) {
-    const point = text.codePointAt(end)!;
-    // A lone surrogate weighs what `Buffer.byteLength` gives it: the three
-    // bytes of the U+FFFD it is written as.
-    const weight = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
-    if (used + weight > allowance) {
-      break;
-    }
-    used += weight;
-    end += point > 0xffff ? 2 : 1;
-  }
-  return text.slice(0, end);
-};
-
 export interface PolicyRequestOptions {
   policy?: EgressPolicy;
   headers?: Record<string, string>;
@@ -138,6 +116,7 @@ export interface PolicyRequestOptions {
 export interface PolicyResponse {
   status: number;
   headers: http.IncomingHttpHeaders;
+  /** The body as text, read in the character set the response declares. */
   body: string;
   /** True when `maxBytes` cut the body short. */
   truncated: boolean;
@@ -182,43 +161,48 @@ export const requestThroughPolicy = async (
         ...(options.signal ? { signal: options.signal } : {}),
       },
       (response) => {
-        let body = '';
+        const chunks: Buffer[] = [];
         let bytes = 0;
         let truncated = false;
-        response.setEncoding('utf8');
-        response.on('data', (chunk: string) => {
+        let text: string | undefined;
+        // Decoded once, when the body is whole or the cap has cut it, in
+        // the charset the response declares (see decodeBody).
+        const finish = (): void => {
+          text ??= decodeBody(Buffer.concat(chunks), response.headers['content-type'], !truncated);
+          succeed({ status: response.statusCode ?? 0, headers: response.headers, body: text, truncated });
+        };
+        response.on('data', (chunk: Buffer) => {
           if (truncated) {
             return;
           }
-          const size = Buffer.byteLength(chunk, 'utf8');
-          if (bytes + size > maxBytes) {
+          if (bytes + chunk.length > maxBytes) {
             truncated = true;
             // Kept to the cap, not to the end of whichever chunk crossed
             // it: a single response can arrive in one piece, and "stop
-            // after the chunk that went over" is no cap at all.
-            body += wholeCharactersWithin(chunk, maxBytes - bytes);
+            // after the chunk that went over" is no cap at all. The cap
+            // counts bytes as they arrive; decodeBody leaves off a
+            // character the cut split.
+            chunks.push(chunk.subarray(0, maxBytes - bytes));
             bytes = maxBytes;
-            // Stop the transfer rather than reading a gigabyte into a
-            // string we have already decided not to keep.
+            // Stop the transfer rather than reading a gigabyte we have
+            // already decided not to keep.
             response.destroy();
             return;
           }
-          bytes += size;
-          body += chunk;
+          bytes += chunk.length;
+          chunks.push(chunk);
         });
         response.on('error', (error) => {
           if (truncated) {
-            succeed({ status: response.statusCode ?? 0, headers: response.headers, body, truncated });
+            finish();
             return;
           }
           fail(error);
         });
-        response.on('end', () => {
-          succeed({ status: response.statusCode ?? 0, headers: response.headers, body, truncated });
-        });
+        response.on('end', finish);
         response.on('close', () => {
           if (truncated) {
-            succeed({ status: response.statusCode ?? 0, headers: response.headers, body, truncated });
+            finish();
           }
         });
       },

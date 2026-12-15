@@ -104,6 +104,71 @@ test('the byte cap counts UTF-8 bytes and cuts between characters, wherever the 
   }
 });
 
+test('a body is read in the character set the page declares, and as UTF-8 when it declares none', async (t) => {
+  const latin = (text: string): Buffer => Buffer.from(text, 'latin1');
+  const of = (...values: number[]): Buffer => Buffer.from(values);
+  // 日本語 in Shift_JIS, 한국어 in EUC-KR: what a browser shows for these bytes.
+  const shiftJis = of(0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea);
+  const eucKr = of(0xc7, 0xd1, 0xb1, 0xb9, 0xbe, 0xee);
+  const cases: Array<{ name: string; type?: string; body: Buffer; maxBytes?: number; expected: string; truncated?: boolean }> = [
+    // café ’ in windows-1252, named in the header.
+    { name: 'header windows-1252', type: 'text/html; charset=windows-1252', body: Buffer.concat([latin('caf'), of(0xe9, 0x20, 0x92)]), expected: 'café ’' },
+    // All of windows-1252's 0x80–0x9F, the range Node 22.16 and 24.0 read
+    // as C1 controls; five bytes there have no character and stay as they are.
+    {
+      name: 'windows-1252 0x80-0x9f',
+      type: 'text/plain; charset=windows-1252',
+      body: Buffer.from(Array.from({ length: 32 }, (_, index) => 0x80 + index)),
+      expected: '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ',
+    },
+    // ISO-8859-1, quoted and in capitals, reads as a browser reads it.
+    { name: 'header iso-8859-1', type: 'text/plain; charset="ISO-8859-1"', body: Buffer.concat([latin('Gr'), of(0xfc, 0xdf), latin('e')]), expected: 'Grüße' },
+    // Named only in the page, both ways a page names it.
+    {
+      name: 'meta http-equiv Shift_JIS',
+      type: 'text/html',
+      body: Buffer.concat([latin('<meta http-equiv="Content-Type" content="text/html; charset=Shift_JIS"><p>'), shiftJis]),
+      expected: '<meta http-equiv="Content-Type" content="text/html; charset=Shift_JIS"><p>日本語',
+    },
+    { name: 'meta charset euc-kr', type: 'text/html', body: Buffer.concat([latin('<meta charset=euc-kr><p>'), eucKr]), expected: '<meta charset=euc-kr><p>한국어' },
+    // The header outranks the page, as it does in a browser.
+    { name: 'header over meta', type: 'text/html; charset=utf-8', body: Buffer.concat([latin('<meta charset="shift_jis">'), Buffer.from('é')]), expected: '<meta charset="shift_jis">é' },
+    // A <meta> in plain text is just text.
+    { name: 'meta in text/plain', type: 'text/plain', body: Buffer.concat([latin('<meta charset="shift_jis">'), Buffer.from('é')]), expected: '<meta charset="shift_jis">é' },
+    // A byte order mark names the charset ahead of the header, and is not
+    // part of the text.
+    { name: 'utf-8 BOM', type: 'text/html', body: Buffer.concat([of(0xef, 0xbb, 0xbf), Buffer.from('naïve')]), expected: 'naïve' },
+    { name: 'utf-8 BOM over header', type: 'text/html; charset=windows-1252', body: Buffer.concat([of(0xef, 0xbb, 0xbf), Buffer.from('naïve')]), expected: 'naïve' },
+    { name: 'utf-16le BOM', type: 'text/plain', body: Buffer.concat([of(0xff, 0xfe), Buffer.from('naïve', 'utf16le')]), expected: 'naïve' },
+    // A page that names UTF-16 in ASCII isn't UTF-16.
+    { name: 'meta utf-16', type: 'text/html', body: Buffer.concat([latin('<meta charset="utf-16">'), Buffer.from('é')]), expected: '<meta charset="utf-16">é' },
+    { name: 'meta utf-16 alias', type: 'text/html', body: Buffer.concat([latin('<meta charset="unicode">'), Buffer.from('é')]), expected: '<meta charset="unicode">é' },
+    // No declaration, or one nobody knows: UTF-8, as before.
+    { name: 'undeclared', body: Buffer.from('naïve 東京 \u{1f426}'), expected: 'naïve 東京 \u{1f426}' },
+    { name: 'unknown label', type: 'text/plain; charset=x-made-up', body: Buffer.from('naïve'), expected: 'naïve' },
+    // The cap counts the bytes as they arrive, and still keeps whole
+    // characters: three bytes of Shift_JIS hold 日 and half of 本.
+    { name: 'cap inside a Shift_JIS character', type: 'text/plain; charset=shift_jis', body: shiftJis, maxBytes: 3, expected: '日', truncated: true },
+  ];
+  const server = http.createServer((request, response) => {
+    const found = cases[Number(request.url?.slice(1))]!;
+    response.writeHead(200, found.type === undefined ? {} : { 'content-type': found.type });
+    response.end(found.body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as AddressInfo).port;
+
+  for (const [index, { name, maxBytes, expected, truncated }] of cases.entries()) {
+    const response = await requestThroughPolicy(`http://localhost:${port}/${index}`, {
+      policy: { allowedHosts: ['localhost'] },
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    });
+    assert.equal(response.body, expected, name);
+    assert.equal(response.truncated, truncated ?? false, name);
+  }
+});
+
 test('the browser proxy refuses a request the policy refuses, and forwards one it does not', async (t) => {
   const service = await startInternalService();
   t.after(() => service.close());
