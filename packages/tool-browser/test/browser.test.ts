@@ -154,6 +154,28 @@ test('a page whose script never yields is given up on within the timeout, and th
   assert.equal(recorder.contexts, 2, 'the second call ran in a fresh context');
 });
 
+test('a timeout longer than Node can arm a timer for waits for a slow page instead of giving up at once', async (t) => {
+  // Over 2^31-1 ms (about 24.8 days), Node fires a timer after 1 ms, which
+  // read a page that answers in 100 ms as one that never would.
+  const recorder = emptyRecorder();
+  const tools = new ToolRegistry();
+  const plugin = createBrowserPlugin(
+    { allowedHosts: ['example.com'], navigationTimeoutMs: 3_000_000_000 },
+    {
+      driver: fakeDriver(recorder, {
+        evaluate: () => new Promise((resolve) => setTimeout(() => resolve('answered'), 100)),
+      }),
+    },
+  );
+  await plugin.setup({ bus: { emit: async () => undefined, subscribe: () => () => undefined } as never, tools });
+  t.after(() => plugin.dispose?.());
+  const read = tools.get('browser.read') as Tool;
+
+  const result = await read.execute({ url: 'https://example.com/' }, sessionFor('patient')) as JsonObject;
+  assert.equal(result.text, 'answered');
+  assert.equal(recorder.closedContexts, 0, 'the page was not given up on');
+});
+
 test('a browser that never opens a page fails the call within the timeout, and the next call launches a fresh one', async (t) => {
   // The first browser launches and then never produces a page, the way a
   // Chromium that died during page creation left `newPage` pending.

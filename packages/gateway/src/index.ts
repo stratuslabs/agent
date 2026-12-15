@@ -36,6 +36,7 @@ import {
   STRATUS_SKILL_ID,
   redactSecrets,
   matchesToolAllowlist,
+  MAX_TIMER_DELAY_MS,
   toolListAllows,
   type AgentDefinition,
   type AgentRuntimeContext,
@@ -321,13 +322,6 @@ const turnTimeLimitError = (limitMs: number): string =>
  * the Slack thread it is answering) open indefinitely.
  */
 const DEFAULT_APPROVAL_TIMEOUT_MS = 900_000;
-/**
- * Node's largest `setTimeout` delay. Anything above it does not become a
- * long wait — it silently becomes a 1ms one, so a config asking for a
- * 30-day approval window would expire every request almost immediately.
- */
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
 /**
  * A soul's provider/model pins, and the daemon-wide defaults they demote.
  *

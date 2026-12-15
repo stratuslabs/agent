@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import {
   originOf,
   IMAGE_ATTACHMENT_MAX_BYTES,
+  MAX_TIMER_DELAY_MS,
   type AgentWorkspaces,
   type JsonObject,
   type JsonValue,
@@ -77,7 +78,8 @@ const settingsFor = (config: JsonObject, session: Session, workspaces: AgentWork
   return {
     policy,
     maxTextBytes: asNumber(resolved.maxTextBytes, DEFAULT_MAX_TEXT_BYTES),
-    navigationTimeoutMs: asNumber(resolved.navigationTimeoutMs, DEFAULT_NAVIGATION_TIMEOUT_MS),
+    // Held to Node's longest timer: past it, a timeout fires at once instead of later.
+    navigationTimeoutMs: Math.min(asNumber(resolved.navigationTimeoutMs, DEFAULT_NAVIGATION_TIMEOUT_MS), MAX_TIMER_DELAY_MS),
     // The resolver, not its answer, and every tool here takes these
     // settings: asking creates the workspace and settles its permissions,
     // so resolving eagerly would let a workspace that cannot be made stop

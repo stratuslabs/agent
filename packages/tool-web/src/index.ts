@@ -1,4 +1,4 @@
-import { originOf, type JsonObject, type Plugin, type Session, type Tool } from '@stratusagent/core';
+import { MAX_TIMER_DELAY_MS, originOf, type JsonObject, type Plugin, type Session, type Tool } from '@stratusagent/core';
 import {
   assertRequestAllowed,
   egressPolicyFrom,
@@ -85,7 +85,8 @@ const settingsFor = (config: JsonObject, session: Session) => {
     policy,
     maxBytes: asNumber(resolved.maxBytes, DEFAULT_MAX_BYTES),
     maxChars: asNumber(resolved.maxChars, DEFAULT_MAX_CHARS),
-    timeoutMs: asNumber(resolved.timeoutMs, DEFAULT_TIMEOUT_MS),
+    // Held to Node's longest timer: past it, a timeout fires at once instead of later.
+    timeoutMs: Math.min(asNumber(resolved.timeoutMs, DEFAULT_TIMEOUT_MS), MAX_TIMER_DELAY_MS),
     maxRedirects: asRedirectLimit(resolved.maxRedirects, DEFAULT_MAX_REDIRECTS),
     userAgent: typeof resolved.userAgent === 'string' ? resolved.userAgent : DEFAULT_USER_AGENT,
   };
