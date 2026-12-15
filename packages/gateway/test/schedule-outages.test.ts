@@ -468,6 +468,69 @@ test('a run that gets through while the failing notice is still being posted wai
   store.close();
 });
 
+test('an outage is only ever recorded where one of the agent\'s schedules still reports', async () => {
+  const store = new SqliteScheduleStore(await newDb());
+  const since = new Date().toISOString();
+  assert.equal(store.beginOutage('ava', 'slack:C-ENG', since), false, 'nothing of ava\'s reports there');
+  store.insert(record({ id: 'loop' }));
+  assert.equal(store.beginOutage('bea', 'slack:C-ENG', since), false, 'only ava\'s schedule reports there');
+  assert.equal(store.beginOutage('ava', 'slack:C-ENG thread 1.2', since), false, 'not in that thread');
+  assert.equal(store.beginOutage('ava', 'slack:C-ENG', since), true);
+  assert.equal(store.beginOutage('ava', 'slack:C-ENG', since), false, 'already recorded');
+  assert.equal(store.delete('loop'), true);
+  assert.equal(store.endOutage('ava', 'slack:C-ENG'), false, 'the delete forgot it');
+  store.close();
+});
+
+test('a schedule cancelled while its running-again line is being posted leaves no outage behind, even when the post fails', async () => {
+  const store = new SqliteScheduleStore(await newDb());
+  const notices: Notice[] = [];
+  const posting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  const runtime = runtimeWith(store, notices, {
+    dispatch: async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw LIMIT;
+      }
+    },
+    notify: async (agentId, destination, text) => {
+      if (text === RUNNING) {
+        posting.resolve();
+        await release.promise;
+        throw new Error('slack: the API is having trouble; try again later.');
+      }
+      notices.push({ agentId, to: destination.to, text });
+    },
+  });
+  store.insert(record({ id: 'loop' }));
+  await runtime.start();
+  try {
+    await posting.promise;
+    assert.equal(runtime.cancel('loop'), true);
+    release.resolve();
+  } finally {
+    release.resolve();
+    runtime.stop();
+    await runtime.drain();
+  }
+  assert.deepEqual(notices.map((notice) => notice.text), [FAILING]);
+
+  // A schedule set there later is announced afresh.
+  store.insert(record({ id: 'later' }));
+  const next = runtimeWith(store, notices);
+  await next.start();
+  try {
+    await until('the new schedule\'s notice', () => notices.length === 2);
+  } finally {
+    next.stop();
+    await next.drain();
+    store.close();
+  }
+  assert.deepEqual(notices.map((notice) => notice.text), [FAILING, FAILING]);
+});
+
 // ---- through the gateway ------------------------------------------------------
 
 const SOUL = ['---', 'name: Ava', 'provider: openai', 'model: model-a', 'tools:', '  - message.send', '---', '', 'You are Ava.', ''].join('\n');

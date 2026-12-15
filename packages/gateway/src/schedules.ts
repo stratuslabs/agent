@@ -193,30 +193,31 @@ export class SqliteScheduleStore {
    * afresh rather than stay quiet behind it.
    */
   delete(id: string): boolean {
-    const row = this.get(id);
-    const deleted = this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes > 0;
-    if (deleted && row?.destination !== undefined) {
-      const where = reportLocation(row.destination);
-      const stillReported = this.list(row.agentId)
-        .some((other) => other.destination !== undefined && reportLocation(other.destination) === where);
-      if (!stillReported) {
-        this.endOutage(row.agentId, where);
+    return this.writing(() => {
+      const row = this.get(id);
+      const deleted = this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes > 0;
+      if (deleted && row?.destination !== undefined && !this.reportsAt(row.agentId, reportLocation(row.destination))) {
+        this.endOutage(row.agentId, reportLocation(row.destination));
       }
-    }
-    return deleted;
+      return deleted;
+    });
   }
 
   /**
    * Record that `agentId`'s scheduled runs reporting at `where`
    * (`reportLocation`) are failing. True only for the call that recorded
    * it, so of several firings failing at once, or one on each side of a
-   * restart, exactly one posts the notice.
+   * restart, exactly one posts the notice. Never recorded where none of the
+   * agent's schedules reports any more: with `delete`, that keeps every
+   * outage tied to a schedule that can still end it, whatever order a
+   * cancel and a notice land in, from this process or another.
    */
   beginOutage(agentId: string, where: string, since: string): boolean {
-    return this.db
-      .prepare('INSERT OR IGNORE INTO schedule_outages (agent_id, report_to, since) VALUES (?, ?, ?)')
-      .run(agentId, where, since)
-      .changes > 0;
+    return this.writing(() => this.reportsAt(agentId, where)
+      && this.db
+        .prepare('INSERT OR IGNORE INTO schedule_outages (agent_id, report_to, since) VALUES (?, ?, ?)')
+        .run(agentId, where, since)
+        .changes > 0);
   }
 
   /** Clear that record. True only for the call that cleared it: the one that says runs are back. */
@@ -225,6 +226,27 @@ export class SqliteScheduleStore {
       .prepare('DELETE FROM schedule_outages WHERE agent_id = ? AND report_to = ?')
       .run(agentId, where)
       .changes > 0;
+  }
+
+  /** Whether any of the agent's schedules reports at `where`. */
+  private reportsAt(agentId: string, where: string): boolean {
+    return this.list(agentId).some((row) => row.destination !== undefined && reportLocation(row.destination) === where);
+  }
+
+  /**
+   * A read and the write it decides, as one: `stratus schedules cancel`
+   * deletes from another process, which must not land between them.
+   */
+  private writing<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   close(): void {
@@ -518,7 +540,8 @@ export interface ScheduleStoreLike {
   claimSlot(record: ScheduleRecord, expectedNextFireAt: string): boolean;
   delete(id: string): boolean;
   /**
-   * The failing-runs record (`SqliteScheduleStore.beginOutage`). Optional
+   * The failing-runs record (`SqliteScheduleStore.beginOutage`), which is
+   * never recorded where none of the agent's schedules reports. Optional
    * for a store written before it: without both, a failed firing is a line
    * in the log, as it was.
    */
@@ -927,6 +950,7 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
       } catch (error) {
         if (ended) {
           try {
+            // Not where nothing reports any more: a cancel meanwhile ended it for good.
             beginOutage.call(store, record.agentId, where, clock().toISOString());
           } catch {
             // Then the readers aren't told: the log line below is the trace.
