@@ -121,3 +121,26 @@ test('a title search matches case-insensitively, for one agent or all, newest fi
     store.close();
   }
 });
+
+test('a title search ignores case in every script, not just ASCII', async () => {
+  const stateDir = await newStateDir();
+  const store = new ShardedSessionStore({ stateDir });
+  try {
+    await store.create(conversation('web:ava:de', 'ava', [message('user', 'Über den Bericht von gestern')]));
+    await store.create(conversation('web:ava:ru', 'ava', [message('user', 'Привет, как дела?')]));
+    await store.create(conversation('web:ava:el', 'ava', [message('user', 'ΤΑΞΊΔΙ ΜΕ ΦΊΛΟΥΣ')]));
+    await store.create(conversation('web:ava:ss', 'ava', [message('user', 'Die Straße nach Hause')]));
+    await store.create(conversation('web:ava:en', 'ava', [message('user', 'Plain English title')]));
+
+    assert.deepEqual(store.listTitled('ava', undefined, 'über').map((row) => row.id), ['web:ava:de']);
+    assert.deepEqual(store.listTitled('ava', undefined, 'ПРИВЕТ').map((row) => row.id), ['web:ava:ru']);
+    // A word-final ς is the same letter as Σ.
+    assert.deepEqual(store.listTitled('ava', undefined, 'με φίλους').map((row) => row.id), ['web:ava:el']);
+    assert.deepEqual(store.listTitled('ava', undefined, 'STRASSE').map((row) => row.id), ['web:ava:ss']);
+    // What matched before still matches, and nothing else is pulled in.
+    assert.deepEqual(store.listTitled('ava', undefined, 'ENGLISH').map((row) => row.id), ['web:ava:en']);
+    assert.deepEqual(store.listTitled('ava', undefined, 'uber'), [], 'case is folded, accents are not dropped');
+  } finally {
+    store.close();
+  }
+});
