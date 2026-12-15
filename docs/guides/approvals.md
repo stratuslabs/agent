@@ -411,8 +411,10 @@ warning naming the file.
   `headless`. If no channel can ask for an agent at all (no Slack tokens
   for it, or `@stratusagent/channel-slack` not installed) there is nothing
   to render the request, so its gated calls wait out the timeout instead.
-  The daemon names those agents at startup, rather than leaving you to find
-  out at 3am:
+  An agent on a plugin's channel, such as Photon, isn't one of those: only
+  that plugin knows whether it asks (Photon texts approvers a code), so the
+  startup line names the channel it's on. The daemon names the rest at
+  startup, rather than leaving you to find out at 3am:
 
   ```text
   approvals: remote — gated calls are parked and asked in Slack (approvers set for blair)
