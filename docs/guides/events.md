@@ -190,9 +190,10 @@ github
   where they stand. A firing still waiting (`pending`, `held`,
   `rate_limited`) counts however old it is.
 - A **failed** firing is handled like a failed timed firing: the daemon log
-  says why (`event trigger <id> firing failed: ...`), and a turn that failed
-  partway leaves its session marked failed. Nothing is posted to the
-  trigger's destination.
+  says why (`event trigger <id> firing failed: ...`), a turn that failed
+  partway leaves its session marked failed, and the trigger's destination
+  hears it once per outage, as the
+  [schedules guide](schedules.md#the-rest-of-the-shape-briefly) describes.
 - `stratus schedules` shows each trigger's last firing, and `--format json`
   gives the whole summary.
 

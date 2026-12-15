@@ -565,6 +565,9 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       const connection = await outboundFor(agentId, destination, destination.thread);
       await connection.post(text);
     },
+    // A stop someone asked for is no outage to announce. Late-bound:
+    // `askedStops` is declared with `abortTurns`, further down.
+    isStop: (error) => typeof error === 'object' && error !== null && askedStops.has(error),
     hasAgent: (agentId) => registry.get(agentId) !== undefined,
     ...(options.schedules ? { limits: options.schedules } : {}),
     // The same stamp check every turn runs, before a slot is claimed — see
@@ -2240,12 +2243,20 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
       turnControllers.set(sessionId, new Set([controller]));
     }
   };
+  /**
+   * The aborts `abortTurns` made: stops someone asked for. A turn fails
+   * with its aborter's own error (core keeps its identity), so a scheduled
+   * run's failure can be told from a provider's (`isStop`).
+   */
+  const askedStops = new WeakSet<object>();
   /** The gateway's `abortTurns`, also a background task cancel's backstop. */
   const abortTurns = (sessionId: string, reason: string): number => {
     const running = turnControllers.get(sessionId) ?? new Set<AbortController>();
     for (const controller of running) {
       if (!controller.signal.aborted) {
-        controller.abort(new RunAbortedError(reason));
+        const stop = new RunAbortedError(reason);
+        askedStops.add(stop);
+        controller.abort(stop);
       }
     }
     return running.size;
