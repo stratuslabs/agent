@@ -9932,6 +9932,52 @@ test('setup sets the approval mode and the approvers for a connected agent', asy
   assert.match(output.stdout, /approvers for ava/);
 });
 
+test('setup refuses an approver that is not a Slack member ID, as every other place that takes one does', async () => {
+  // The adapter matches the clicker's member ID exactly, so `@dylan`, an
+  // email, a copied `<@U…>` mention or a lowercased ID never matches anyone:
+  // the person named is told they are not an approver and every gated call
+  // waits out its timeout and is denied. The Slack people step and
+  // `stratus people add` already refuse these; the approvers prompt saved them.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
+  await writeFile(
+    path.join(home, '.stratus', 'credentials.json'),
+    JSON.stringify({ channels: { slack: { ava: { appToken: 'xapp-t', botToken: 'xoxb-t' } } } }),
+  );
+  const { streams, output } = createStreams();
+
+  const exitCode = await runCli({
+    argv: ['setup'],
+    streams,
+    env: {
+      cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-setup-')),
+      homeDir: home,
+      processEnv: {},
+      serviceRunner: stubServiceRunner, serviceSleep: noServiceWait,
+      // Approvals (6) → Ask in Slack (2) → approvers for ava (3) → names that
+      // are not member IDs (refused, back to the menu) → approvers for ava (3)
+      // → <@U…> alone (refused) → approvers for ava (3) → a member ID →
+      // fallback channel → Back (4) → Save (9)
+      setupInput: Readable.from([
+        '6\n', '2\n', '3\n', '@dylan, U01ABCDEF, u02ghijkl\n',
+        '3\n', '<@U01ABCDEF>\n',
+        '3\n', 'U01ABCDEF\n', 'C0123456\n', '4\n', '9\n',
+      ]),
+    },
+  });
+
+  assert.equal(exitCode, 0);
+  assert.match(output.stdout, /✗ @dylan, u02ghijkl are not member IDs \(they look like U0123ABCD\)\. Nothing was saved\./);
+  assert.match(output.stdout, /✗ <@U01ABCDEF> is not a member ID \(they look like U0123ABCD\)\. Nothing was saved\./);
+  const config = JSON.parse(await readFile(path.join(home, '.stratus', 'config.json'), 'utf8'));
+  assert.deepEqual(config.approvals, {
+    mode: 'remote',
+    agents: { ava: { slackApprovers: ['U01ABCDEF'], slackChannel: 'C0123456' } },
+  });
+});
+
 test('setup does not revoke inherited approvers when the answer is left blank', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const agentsDir = path.join(home, '.stratus', 'agents');

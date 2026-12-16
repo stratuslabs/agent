@@ -195,6 +195,11 @@ with piped input. To change it later, edit `approvals.posture`; see
     control API, or a schedule with no Slack destination reaches the adapter
     with nowhere to ask and is denied undeliverable. Setup asks for the channel to use for those,
     and says plainly what you lose if you skip it.
+  - **Approvers are member IDs.** Slack matches whoever presses a button by
+    member ID (`U0123ABCD`), so a name, `@handle`, email, copied `<@U…>`
+    mention or lowercased ID would name nobody. Setup refuses the answer,
+    saves nothing, and says where to copy one, as the Slack people step
+    does.
   - **Inherited values stay inherited.** An agent with no list of its own
     uses the top-level `approvals.slackApprovers`, and the same goes for
     `slackChannel`; the row marks those as *(inherited)*, and keeping a
