@@ -16,7 +16,7 @@ import {
   type Session,
   type TrustLevel,
 } from '@stratusagent/core';
-import { createLocalCommandExecutor } from '@stratusagent/executor-local';
+import { createLocalCommandExecutor, type LocalCommandExecution } from '@stratusagent/executor-local';
 import { createPermissionPolicy, type PermissionDecision } from '@stratusagent/permissions';
 
 import { createFileLedger, LEDGER_FILENAME } from '@stratusagent/plugins';
@@ -169,11 +169,41 @@ test('the cap is handed to the executor, so a flood is dropped as it is read', a
   assert.equal(invocation.maxOutputBytes, 200);
 });
 
-test('output is capped with a marker rather than returned whole', async () => {
+/** The note the executor leaves where it cut a stream's middle. */
+const CUT_NOTE = /\n\[Stratus: ([\d,]+) bytes of this output were cut here\. Its start and its end are kept\.\]\n/;
+
+test('output past the cap keeps its start and its end, with one note where it was cut', async () => {
   const tools = await registryFor({ maxOutputBytes: 200 });
   const result = await runCommand(tools, 'printf "x%.0s" $(seq 1 5000)');
   assert.equal(result.truncated, true);
-  assert.match(String(result.stdout), /output truncated at 200 bytes/);
+  const [start, cut, end] = String(result.stdout).split(CUT_NOTE);
+  assert.equal(cut, '4,800');
+  assert.equal(start, 'x'.repeat(100));
+  assert.equal(end, 'x'.repeat(100));
+  // The executor noted the cut, so the tool adds no marker of its own.
+  assert.doesNotMatch(String(result.stdout), /output truncated at/);
+});
+
+test('a long output’s last line reaches the agent, from a command that failed too', async () => {
+  // A build's error and a test run's summary come last. Run unsandboxed:
+  // what is kept of a stream does not depend on how the command ran.
+  const tools = await registryFor({ maxOutputBytes: 2000, sandbox: 'off' });
+  const ok = await runCommand(tools, 'seq 1 40000; echo "Tests: 3 failed, 997 passed"');
+  assert.match(String(ok.stdout), /^1\n2\n3\n/);
+  assert.match(String(ok.stdout), /\n40000\nTests: 3 failed, 997 passed\n$/);
+  assert.match(String(ok.stdout), CUT_NOTE);
+
+  const failed = await createLocalCommandExecutor().execute(
+    { id: 'call-2', toolName: 'shell.run', input: { command: 'seq 1 40000; echo "error: cannot find module ./config" >&2; exit 1' } },
+    tools.get('shell.run')!,
+    session(),
+  );
+  assert.equal(failed.ok, false);
+  const output = failed.output as JsonObject;
+  assert.match(String(output.stdout), /\n40000\n$/);
+  assert.match(String(output.stdout), CUT_NOTE);
+  assert.equal(typeof output.stdoutCutBytes, 'number');
+  assert.equal(output.stderr, 'error: cannot find module ./config\n');
 });
 
 test('an executor that ignores the cap still gets UTF-8 bytes back, cut between characters', () => {
@@ -198,6 +228,22 @@ test('an executor that ignores the cap still gets UTF-8 bytes back, cut between 
   // Within the cap, nothing is cut or marked.
   assert.equal(parse('日本語', 9).result.stdout, '日本語');
   assert.equal(parse('日本語', 9).result.truncated, false);
+});
+
+test('a stream the executor cut and noted passes through as it is; one cut without a count still gets the marker', () => {
+  const parse = (fields: Partial<LocalCommandExecution>) => createShellTool({ maxOutputBytes: 100 }).parseResult!({
+    command: 'x', args: [], stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+    exitCode: 0, timedOut: false, aborted: false, durationMs: 1, ...fields,
+  }, { session: session() } as never) as JsonObject;
+  const noted = `${'a'.repeat(50)}\n[Stratus: 900 bytes of this output were cut here. Its start and its end are kept.]\n${'z'.repeat(50)}`;
+  const passed = parse({ stdout: noted, stdoutTruncated: true, stdoutCutBytes: 900 });
+  assert.equal(passed.stdout, noted);
+  assert.equal(passed.truncated, true);
+  // An executor that kept only the start, as executors did before, and said
+  // so without a count: the end marker still says the output was cut.
+  const headOnly = parse({ stdout: 'a'.repeat(100), stdoutTruncated: true });
+  assert.equal(headOnly.stdout, `${'a'.repeat(100)}\n… output truncated at 100 bytes`);
+  assert.equal(headOnly.truncated, true);
 });
 
 test('headless: a safe scope and a safe pipeline run through a real pack, a control-operator chain does not', async () => {

@@ -66,10 +66,12 @@ export interface LocalCommandInvocation {
   shell?: boolean;
   timeoutMs?: number;
   /**
-   * How much of each stream is kept, in bytes. Output past it is read and
-   * dropped — read, so the child never blocks on a full pipe — and the
-   * execution says so in `stdoutTruncated` / `stderrTruncated`. Omitted,
-   * the executor's own cap applies.
+   * How much of each stream is kept, in bytes. Past it, the stream's first
+   * half and last half of that are kept and the middle is read and dropped
+   * — read, so the child never blocks on a full pipe — with a note where it
+   * was cut, and the execution says so in `stdoutTruncated` /
+   * `stderrTruncated` and `stdoutCutBytes` / `stderrCutBytes`. Omitted, the
+   * executor's own cap applies.
    */
   maxOutputBytes?: number;
   /**
@@ -90,10 +92,18 @@ export interface LocalCommandExecution {
   cwd?: string;
   stdout: string;
   stderr: string;
-  /** True when stdout hit `maxOutputBytes` and the rest was dropped. */
+  /**
+   * True when stdout ran past `maxOutputBytes`. Its middle was then left
+   * out: `stdout` is its start and its end, with a note between them naming
+   * how many bytes went, the count `stdoutCutBytes` carries.
+   */
   stdoutTruncated: boolean;
-  /** True when stderr hit `maxOutputBytes` and the rest was dropped. */
+  /** True when stderr ran past `maxOutputBytes`, cut as stdout is. */
   stderrTruncated: boolean;
+  /** How many bytes of stdout the cut left out. Set only when it was cut. */
+  stdoutCutBytes?: number;
+  /** How many bytes of stderr the cut left out. Set only when it was cut. */
+  stderrCutBytes?: number;
   /** The process's exit code, or -1 when it ended by a signal instead (see `signal`). */
   exitCode: number;
   /**
@@ -512,74 +522,161 @@ const resolveTimeoutMs = (
 const resolveMaxOutputBytes = (requested: number | undefined, fallback: number): number =>
   requested !== undefined && Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : fallback;
 
+/** One stream as it was collected: whole, or its start and its end. */
+interface CollectedOutput {
+  /** The whole stream, or its start when `cutBytes` is above zero. */
+  head: string;
+  /** The stream's end when it was cut; empty when it wasn't. */
+  tail: string;
+  /** Bytes of the stream that neither part holds; 0 when nothing was cut. */
+  cutBytes: number;
+}
+
+/** The most bytes a UTF-8 character continues past its first. */
+const UTF8_MAX_CONTINUATION_BYTES = 3;
+
+/** How many bytes at the end of `bytes` start a UTF-8 character they don't finish. */
+const unfinishedCharacterBytes = (bytes: Buffer): number => {
+  for (let back = 1; back <= Math.min(UTF8_MAX_CONTINUATION_BYTES, bytes.length); back += 1) {
+    const byte = bytes[bytes.length - back]!;
+    if ((byte & 0xc0) === 0x80) {
+      continue;
+    }
+    const length = byte >= 0xf8 ? 1 : byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return length > back ? back : 0;
+  }
+  return 0;
+};
+
 /**
- * Collects one stream up to `maxBytes`, decoding as it goes so a multibyte
- * character split across chunks still comes out whole. Past the cap, chunks
- * are consumed and dropped rather than left in the pipe: an unread pipe
- * fills and blocks the writer, and a command stalled on its own output is
- * indistinguishable from a hang until the timeout kills it.
+ * Collects one stream into at most `maxBytes`: the first half of the cap,
+ * then a rolling last half. A long output's end is where a build says why
+ * it failed and a test run what passed, and a command that already changed
+ * something can't be run again just to see how it ended, so a cap that kept
+ * only the start dropped what mattered most. Decoded at the end, each part
+ * cut between characters. Past the cap, chunks are still read — an unread
+ * pipe fills and blocks the writer, and a command stalled on its own output
+ * is indistinguishable from a hang until the timeout kills it — but only
+ * the last half-cap of them is held, so a flood never sits whole in memory.
  */
-const createOutputSink = (maxBytes: number): { write: (chunk: Buffer) => void; end: () => string; truncated: () => boolean } => {
-  const decoder = new StringDecoder('utf8');
-  let text = '';
-  let bytes = 0;
-  let truncated = false;
+const createOutputSink = (maxBytes: number): { write: (chunk: Buffer) => void; end: () => CollectedOutput; truncated: () => boolean } => {
+  const headCap = Math.ceil(maxBytes / 2);
+  const tailCap = maxBytes - headCap;
+  const head: Buffer[] = [];
+  let headBytes = 0;
+  let tail: Buffer[] = [];
+  let tailBytes = 0;
+  let total = 0;
   return {
     write: (chunk) => {
-      const room = maxBytes - bytes;
-      if (room <= 0) {
-        truncated = true;
+      total += chunk.length;
+      let rest = chunk;
+      if (headBytes < headCap) {
+        const taken = rest.subarray(0, headCap - headBytes);
+        head.push(taken);
+        headBytes += taken.length;
+        rest = rest.subarray(taken.length);
+      }
+      if (rest.length === 0 || tailCap === 0) {
         return;
       }
-      if (chunk.length > room) {
-        text += decoder.write(chunk.subarray(0, room));
-        bytes = maxBytes;
-        truncated = true;
+      if (rest.length >= tailCap) {
+        // Copied, so the dropped part of a big chunk isn't kept alive by a view.
+        tail = [Buffer.from(rest.subarray(rest.length - tailCap))];
+        tailBytes = tailCap;
         return;
       }
-      text += decoder.write(chunk);
-      bytes += chunk.length;
+      tail.push(rest);
+      tailBytes += rest.length;
+      while (tailBytes - tail[0]!.length >= tailCap) {
+        tailBytes -= tail.shift()!.length;
+      }
     },
-    // A cut can land inside a multibyte character; the decoder is holding
-    // its first bytes, and flushing them would end the text with U+FFFD.
-    // Dropped output ends on a character boundary instead.
-    end: () => text + (truncated ? '' : decoder.end()),
-    truncated: () => truncated,
+    end: () => {
+      if (total <= maxBytes) {
+        // It all fit, so the head and the tail are the stream unbroken.
+        const decoder = new StringDecoder('utf8');
+        return { head: decoder.write(Buffer.concat([...head, ...tail])) + decoder.end(), tail: '', cutBytes: 0 };
+      }
+      // The start, less a character the cut lands inside.
+      const first = Buffer.concat(head);
+      const firstKept = first.length - unfinishedCharacterBytes(first);
+      // The end, from the first byte that starts a character. Bounded, so
+      // output that isn't text can't have its whole tail skipped.
+      const kept = Buffer.concat(tail);
+      const last = kept.subarray(Math.max(0, kept.length - tailCap));
+      let from = 0;
+      while (from < Math.min(last.length, UTF8_MAX_CONTINUATION_BYTES) && (last[from]! & 0xc0) === 0x80) {
+        from += 1;
+      }
+      return {
+        head: first.subarray(0, firstKept).toString('utf8'),
+        tail: last.subarray(from).toString('utf8'),
+        // Counted in the stream's own bytes, never the decoded text's: a byte
+        // that isn't UTF-8 decodes to U+FFFD, three bytes for one, and a
+        // count taken from the text could reach 0 and read as nothing cut.
+        cutBytes: total - firstKept - (last.length - from),
+      };
+    },
+    truncated: () => total > maxBytes,
   };
 };
+
+/** What stands where a stream's middle was cut. */
+const cutNote = (bytes: number): string =>
+  `\n[Stratus: ${bytes.toLocaleString('en-US')} bytes of this output were cut here. Its start and its end are kept.]\n`;
 
 /** The fewest characters of a value, left at a cut, that are masked too. */
 const CUT_VALUE_MIN_CHARS = 4;
 
 /**
  * One stream's text with every value in `redact` masked, as core's
- * `redactSecrets` does it. A stream cut at its cap can end inside a printed
- * value, and most of a key is as good as all of it, so when `truncated`
- * the start of a value at the very end is masked as well. Three characters
- * or fewer stay: that much says no more than a key's kind (`sk-`).
+ * `redactSecrets` does it. A cut can land inside a printed value, and most
+ * of a key is as good as all of it, so at an edge the cap cut — the end of
+ * a stream's start, the beginning of its end — the part of a value left
+ * there is masked as well. Three characters or fewer stay: that much says
+ * no more than a key's kind (`sk-`), or its last three.
  */
-const redactOutput = (text: string, redact: readonly string[] | undefined, truncated: boolean): string => {
+const redactOutput = (text: string, redact: readonly string[] | undefined, cut: { atStart?: boolean; atEnd?: boolean } = {}): string => {
   // A tool is plain JavaScript to the executor; a value that isn't a string
   // must not throw away the output of a command that has already run.
   const values = (redact ?? []).filter((value): value is string => typeof value === 'string' && value !== '');
   if (values.length === 0) {
     return text;
   }
-  const masked = redactSecrets(text, values);
-  if (!truncated) {
-    return masked;
+  let masked = redactSecrets(text, values);
+  if (cut.atEnd) {
+    masked = maskCutValue(masked, values, 'end');
   }
+  if (cut.atStart) {
+    masked = maskCutValue(masked, values, 'start');
+  }
+  return masked;
+};
+
+/** `text` with the longest part of a value the cut left at one edge masked. */
+const maskCutValue = (text: string, values: readonly string[], edge: 'start' | 'end'): string => {
   let cut = 0;
   for (const value of values) {
-    for (let length = Math.min(value.length - 1, masked.length); length >= CUT_VALUE_MIN_CHARS && length > cut; length -= 1) {
-      if (masked.endsWith(value.slice(0, length))) {
+    for (let length = Math.min(value.length - 1, text.length); length >= CUT_VALUE_MIN_CHARS && length > cut; length -= 1) {
+      const found = edge === 'end' ? text.endsWith(value.slice(0, length)) : text.startsWith(value.slice(value.length - length));
+      if (found) {
         cut = length;
         break;
       }
     }
   }
-  return cut === 0 ? masked : `${masked.slice(0, -cut)}[redacted]`;
+  if (cut === 0) {
+    return text;
+  }
+  return edge === 'end' ? `${text.slice(0, -cut)}[redacted]` : `[redacted]${text.slice(cut)}`;
 };
+
+/** A collected stream as a result shows it: masked, and noted where it was cut. */
+const shownOutput = (collected: CollectedOutput, redact: readonly string[] | undefined): string =>
+  collected.cutBytes === 0
+    ? redactOutput(collected.head, redact)
+    : `${redactOutput(collected.head, redact, { atEnd: true })}${cutNote(collected.cutBytes)}${redactOutput(collected.tail, redact, { atStart: true })}`;
 
 /**
  * Who usually sent the one signal a command can't explain itself. SIGKILL
@@ -718,15 +815,19 @@ const runLocalCommand = async (
 
   try {
     const exitCode = await settled;
+    const out = stdout.end();
+    const err = stderr.end();
 
     return {
       command: invocation.command,
       args: [...args],
       ...(invocation.cwd ? { cwd: invocation.cwd } : {}),
-      stdout: redactOutput(stdout.end(), invocation.redact, stdout.truncated()),
-      stderr: redactOutput(stderr.end(), invocation.redact, stderr.truncated()),
+      stdout: shownOutput(out, invocation.redact),
+      stderr: shownOutput(err, invocation.redact),
       stdoutTruncated: stdout.truncated(),
       stderrTruncated: stderr.truncated(),
+      ...(out.cutBytes > 0 ? { stdoutCutBytes: out.cutBytes } : {}),
+      ...(err.cutBytes > 0 ? { stderrCutBytes: err.cutBytes } : {}),
       exitCode,
       ...(endedBy !== undefined ? { signal: endedBy } : {}),
       timedOut,
@@ -756,6 +857,8 @@ const serializeExecution = (execution: LocalCommandExecution, shownAs?: string):
   stderr: execution.stderr,
   stdoutTruncated: execution.stdoutTruncated,
   stderrTruncated: execution.stderrTruncated,
+  ...(execution.stdoutCutBytes !== undefined ? { stdoutCutBytes: execution.stdoutCutBytes } : {}),
+  ...(execution.stderrCutBytes !== undefined ? { stderrCutBytes: execution.stderrCutBytes } : {}),
   exitCode: execution.exitCode,
   ...(execution.signal !== undefined ? { signal: execution.signal } : {}),
   timedOut: execution.timedOut,
