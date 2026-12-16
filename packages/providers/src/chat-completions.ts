@@ -28,6 +28,7 @@ import {
 } from '@stratusagent/core';
 import { createProviderResponseBuilder, defineProvider } from './provider.ts';
 import { describeImageAttachments, latestUserMessageOf, userMessageText } from './harness.ts';
+import { sendRidingOutBlips } from './retry.ts';
 
 export interface OpenAICompatibleProviderConfig {
   model: string;
@@ -366,21 +367,26 @@ export const createOpenAICompatibleProvider = ({
       for (;;) {
         const { messages, sent } = createOpenAICompatibleMessages(request, systemPrompt, toolNames, vision && !imagesRetried, imageReplayBudget, normalizedBaseUrl);
         try {
-          response = await fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
+          // A transient failure (a 429, a proxy's 503, a dropped
+          // connection) is sent again before it counts, as the Anthropic
+          // adapter's SDK does: a failed call is a fallback's cue to take
+          // the conversation over for good.
+          const body = JSON.stringify({
+            model,
+            messages,
+            ...(tools.length > 0 ? { tools } : {}),
+            ...(tools.length > 0 && request.toolChoice === 'none' ? { tool_choice: 'none' } : {}),
+          });
+          response = await sendRidingOutBlips(() => fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
               authorization: `Bearer ${apiKey}`,
               ...configuredHeaders,
             },
-            body: JSON.stringify({
-              model,
-              messages,
-              ...(tools.length > 0 ? { tools } : {}),
-              ...(tools.length > 0 && request.toolChoice === 'none' ? { tool_choice: 'none' } : {}),
-            }),
+            body,
             ...(signal ? { signal } : {}),
-          });
+          }), { signal, onWait: () => request.onDelta?.({ type: 'progress' }) });
           payload = await parseOpenAICompatibleResponse(response);
         } catch (error) {
           // A timed-out request is a provider failure (fallback-eligible),

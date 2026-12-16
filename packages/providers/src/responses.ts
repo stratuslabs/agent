@@ -215,6 +215,9 @@ export const createOpenAIResponsesProvider = ({
           const { input, sent } = createInput(request, toolNames, !imagesRetried, imageReplayBudget, toolNamespace?.name);
           const token = typeof apiKey === 'string' ? apiKey : await apiKey(signal);
           tokens.push(...asSent(token));
+          // Sent once, even on a 429 or a 503, unlike on the chat-completions
+          // adapter: the ChatGPT plan asks that its errors stop the request
+          // (retry.ts says more).
           const response = await fetchImpl(url, {
             method: 'POST',
             headers: {
