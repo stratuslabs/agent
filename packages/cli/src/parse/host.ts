@@ -2,7 +2,7 @@
  * `stratus doctor`, `stratus update`, `stratus service` and `stratus logs`:
  * this machine's install, its service and its logs.
  */
-import { type ParsedHelpCommand, readFormatValue, readNumberOption, readOptionValue, unexpectedToken } from './shared.ts';
+import { type ParsedHelpCommand, readAgentOption, readFormatValue, readNumberOption, readOptionValue, unexpectedToken } from './shared.ts';
 
 export interface ParsedDoctorCommand {
   command: 'doctor';
@@ -161,7 +161,7 @@ export const parseLogsCommand = (rest: string[]): ParsedLogsCommand | ParsedHelp
       continue;
     }
     if (token === '--agent') {
-      agentId = readOptionValue(rest, index, '--agent');
+      agentId = readAgentOption(rest, index);
       index += 1;
       continue;
     }

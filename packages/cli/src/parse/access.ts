@@ -7,7 +7,7 @@ import { credentialVariableProblem, isValidAgentId } from '@stratusagent/agents'
 import { CHANNEL_KIND_PATTERN, CREDENTIAL_NAME_PATTERN } from '@stratusagent/state';
 
 import { isSlackMemberId } from '../slack.ts';
-import { type ParsedHelpCommand, pluralListRest, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, pluralListRest, readAgentOption, readFormatValue, readOptionValue } from './shared.ts';
 
 export interface ParsedCredentialCommand {
   command: 'credential';
@@ -107,7 +107,7 @@ export const parseCredentialCommand = (command: 'credentials' | 'credential', re
     }
     // The list shows every agent's names, so --agent would filter nothing.
     if (token === '--agent' && subcommand !== 'list') {
-      agentId = readOptionValue(credentialRest, index, '--agent');
+      agentId = readAgentOption(credentialRest, index);
       index += 1;
       continue;
     }
@@ -225,7 +225,7 @@ export const parseSignInCommand = (command: 'signin' | 'signins', rest: string[]
       return { command: 'help' };
     }
     if (token === '--agent') {
-      agentId = readOptionValue(signInRest, index, '--agent');
+      agentId = readAgentOption(signInRest, index);
       index += 1;
       continue;
     }
@@ -285,7 +285,7 @@ export const parseChannelCommand = (command: 'channel' | 'channels', rest: strin
       return { command: 'help' };
     }
     if (token === '--agent') {
-      agentId = readOptionValue(channelRest, index, '--agent');
+      agentId = readAgentOption(channelRest, index);
       index += 1;
       continue;
     }
@@ -458,7 +458,7 @@ export const parsePeopleCommand = (rest: string[]): ParsedPeopleCommand | Parsed
       continue;
     }
     if (action !== 'list' && token === '--agent') {
-      parsed.agentId = readOptionValue(tokens, index, '--agent');
+      parsed.agentId = readAgentOption(tokens, index);
       index += 1;
       continue;
     }
