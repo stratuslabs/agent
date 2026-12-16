@@ -309,6 +309,11 @@ does: the call settles at the timeout, and whatever the survivor writes
 afterwards is dropped. A command that means to leave something running
 should still redirect that thing's output (`… > /dev/null 2>&1 &`), because
 until the timeout an open pipe looks exactly like a command still working.
+When the command itself had already exited by the time the timeout ran out,
+the error says so instead of only that it timed out: `Command exited with
+code 0 after 23ms, but something it started in the background kept its
+output open, so the call waited out the 60000ms timeout and then killed what
+was still running: …`, followed by how to leave a job running.
 
 A command that was killed rather than exiting comes back with `signal`
 naming what ended it (`SIGKILL`, `SIGSEGV`) beside `exitCode: -1`, and the

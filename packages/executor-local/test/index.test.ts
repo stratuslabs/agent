@@ -247,6 +247,61 @@ test('local command executor times out long-running processes', async () => {
   assert.equal(typeof output.durationMs, 'number');
 });
 
+test('a command that exited, leaving a background job on its output, is told so rather than only timed out', async () => {
+  // The shell exits at once; the `sleep` it put in the background inherited
+  // its stdout, so the pipe stays open and the call waits out the timeout.
+  // "Timed out" alone reads as the command having been slow, and the
+  // obvious next try, a longer timeout, waits longer for the same result.
+  const tool = defineLocalCommandTool({
+    name: 'shell.background',
+    createCommand() {
+      return { command: '/bin/sh', args: ['-c', 'echo started; sleep 5 &'], timeoutMs: 300 };
+    },
+  });
+
+  const result = await createLocalCommandExecutor().execute({ id: 'call-background', toolName: 'shell.background', input: {} }, tool, session);
+
+  assert.equal(result.ok, false);
+  assert.match(
+    result.error ?? '',
+    /^Command exited with code 0 after \d+ms, but something it started in the background kept its output open, so the call waited out the 300ms timeout and then killed what was still running: \/bin\/sh\. /,
+  );
+  assert.match(result.error ?? '', /redirected to a file \(`job > job\.log 2>&1 &`\)/);
+  const output = result.output as Record<string, unknown>;
+  assert.equal(output.timedOut, true);
+  assert.equal(output.exitCode, 0);
+  assert.equal(output.stdout, 'started\n');
+});
+
+test('the background-job message carries the code the command itself exited with', async () => {
+  const tool = defineLocalCommandTool({
+    name: 'shell.background',
+    createCommand() {
+      return { command: '/bin/sh', args: ['-c', 'sleep 5 & exit 3'], timeoutMs: 300 };
+    },
+  });
+
+  const result = await createLocalCommandExecutor().execute({ id: 'call-background-code', toolName: 'shell.background', input: {} }, tool, session);
+
+  assert.match(result.error ?? '', /^Command exited with code 3 after \d+ms, but something it started in the background kept its output open/);
+});
+
+test('a command cut to the ceiling that exited, leaving a background job, gets the background-job message', async () => {
+  // A longer timeout would not have helped it, so the ceiling is not the
+  // cause to name.
+  const tool = defineLocalCommandTool({
+    name: 'shell.background',
+    createCommand() {
+      return { command: '/bin/sh', args: ['-c', 'sleep 5 &'], timeoutMs: 3_600_000 };
+    },
+  });
+
+  const result = await createLocalCommandExecutor({ maxTimeoutMs: 300 }).execute({ id: 'call-background-cap', toolName: 'shell.background', input: {} }, tool, session);
+
+  assert.match(result.error ?? '', /^Command exited with code 0 after \d+ms, but something it started in the background kept its output open, so the call waited out the 300ms timeout/);
+  assert.doesNotMatch(result.error ?? '', /the most a command may run here/);
+});
+
 test('local command executor preserves utf-8 characters split across stdout chunks', async () => {
   const tool = defineLocalCommandTool({
     name: 'utf8.echo',

@@ -359,6 +359,25 @@ export class LocalCommandExecutor implements Executor {
         );
       }
 
+      if (execution.timedOut && execution.exitedBeforeTimeoutMs !== undefined) {
+        // The command was done; a job it left in the background still had
+        // its stdout, and the call waits for every pipe to close. "Timed
+        // out" alone reads as a slow command, and the obvious next try, a
+        // longer timeout, waits longer for the same result. The ceiling is
+        // not the cause either, so this comes first.
+        const ended = execution.signal !== undefined
+          ? `was ended by ${execution.signal}`
+          : `exited with code ${execution.exitCode}`;
+        return failureResult(
+          call,
+          `Command ${ended} after ${execution.exitedBeforeTimeoutMs}ms, but something it started in the background kept its output open, `
+            + `so the call waited out the ${timeoutMs}ms timeout and then killed what was still running: ${named}. `
+            + 'To leave a job running, start it with its output redirected to a file (`job > job.log 2>&1 &`) and check the file in a later call.',
+          record(),
+          trust(),
+        );
+      }
+
       if (execution.timedOut) {
         // Cut to the ceiling rather than the timeout it asked for: say so,
         // and what to do instead, or the next attempt asks for the same
@@ -688,10 +707,23 @@ const shownOutput = (collected: CollectedOutput, redact: readonly string[] | und
 const killedBecause = (signal: NodeJS.Signals): string =>
   signal === 'SIGKILL' ? ', which is usually the system running out of memory or another process stopping it' : '';
 
+/**
+ * An execution as `runLocalCommand` reports it: what the hooks see, plus
+ * what only the executor's own failure message reads.
+ */
+interface LocalCommandRun extends LocalCommandExecution {
+  /**
+   * How long the process ran, when it had already exited by the time the
+   * timeout fired: the call was held open by its output pipe, which
+   * something it started in the background still had, not by the command.
+   */
+  readonly exitedBeforeTimeoutMs?: number;
+}
+
 const runLocalCommand = async (
   invocation: LocalCommandInvocation,
   options: { spawn: LocalSpawn; timeoutMs: number; maxOutputBytes: number; signal?: AbortSignal },
-): Promise<LocalCommandExecution> => {
+): Promise<LocalCommandRun> => {
   const startedAt = Date.now();
   const args = invocation.args ?? [];
   let timedOut = false;
@@ -765,6 +797,7 @@ const runLocalCommand = async (
     fail = reject;
   });
   let exitCode: number | undefined;
+  let exitedAt: number | undefined;
   // Node reports a death by signal as `code: null` beside the signal's
   // name; without keeping the name, all that survives is the -1 below.
   let endedBy: NodeJS.Signals | undefined;
@@ -779,6 +812,7 @@ const runLocalCommand = async (
   child.once('error', fail);
   child.once('exit', (code, signal) => {
     exitCode = code ?? -1;
+    exitedAt = Date.now();
     // 'exit' always comes before 'close', on either way of settling.
     endedBy = signal ?? undefined;
     settleOnExit();
@@ -793,8 +827,12 @@ const runLocalCommand = async (
     child.stdin.end();
   }
 
+  let exitedBeforeTimeoutMs: number | undefined;
   const timer = setTimeout(() => {
     timedOut = true;
+    if (exitedAt !== undefined) {
+      exitedBeforeTimeoutMs = exitedAt - startedAt;
+    }
     killTree();
     releaseStdio();
   }, options.timeoutMs);
@@ -833,6 +871,7 @@ const runLocalCommand = async (
       timedOut,
       aborted,
       durationMs: Date.now() - startedAt,
+      ...(exitedBeforeTimeoutMs !== undefined ? { exitedBeforeTimeoutMs } : {}),
     };
   } finally {
     clearTimeout(timer);
