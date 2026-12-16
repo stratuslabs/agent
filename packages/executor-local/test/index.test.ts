@@ -112,6 +112,71 @@ test('local command executor captures non-zero exits as failures', async () => {
   assert.equal(typeof output.durationMs, 'number');
 });
 
+// A process ended by a signal has no exit code: Node reports `code: null`
+// and the signal beside it. `-1` stands in for the code so readers of
+// `exitCode` keep a number, and the signal is what says what happened.
+const killedBy = (signal: string) => defineLocalCommandTool({
+  name: 'killed',
+  createCommand() {
+    return { command: process.execPath, args: ['-e', `process.kill(process.pid, ${JSON.stringify(signal)})`] };
+  },
+});
+
+test('a command killed by SIGKILL names the signal, and what usually sends it', async () => {
+  const result = await createLocalCommandExecutor().execute({ id: 'call-kill', toolName: 'killed', input: {} }, killedBy('SIGKILL'), session);
+
+  assert.equal(result.ok, false);
+  assert.equal(
+    result.error,
+    `Command was killed by SIGKILL, which is usually the system running out of memory or another process stopping it: ${process.execPath}`,
+  );
+  const output = result.output as Record<string, unknown>;
+  assert.equal(output.signal, 'SIGKILL');
+  assert.equal(output.exitCode, -1);
+  assert.equal(output.timedOut, false);
+  assert.equal(output.aborted, false);
+});
+
+test('a command killed by another signal names that signal alone', async () => {
+  const result = await createLocalCommandExecutor().execute({ id: 'call-term', toolName: 'killed', input: {} }, killedBy('SIGTERM'), session);
+
+  assert.equal(result.ok, false);
+  assert.equal(result.error, `Command was killed by SIGTERM: ${process.execPath}`);
+  assert.equal((result.output as Record<string, unknown>).signal, 'SIGTERM');
+});
+
+test('a shell running one command reports the signal that ended it', async () => {
+  // A shell that execs its command (bash and dash do for a lone one, which
+  // is the shape most shell.run calls have) ends by that command's signal.
+  // `exec` spelled out, so the test does not depend on one shell's habit.
+  const tool = defineLocalCommandTool({
+    name: 'shell-killed',
+    createCommand() {
+      return { command: '/bin/sh', args: ['-c', `exec "${process.execPath}" -e "process.kill(process.pid, 'SIGKILL')"`] };
+    },
+  });
+  const result = await createLocalCommandExecutor().execute({ id: 'call-sh-kill', toolName: 'shell-killed', input: {} }, tool, session);
+
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? '', /^Command was killed by SIGKILL, /);
+  assert.equal((result.output as Record<string, unknown>).signal, 'SIGKILL');
+});
+
+test('an exit, even one a shell reports for a signal, carries no signal of its own', async () => {
+  // 137 is what a shell says for a child it saw killed; the shell itself
+  // exited, and only what the executor observed is claimed.
+  const tool = defineLocalCommandTool({
+    name: 'exits',
+    createCommand() {
+      return { command: '/bin/sh', args: ['-c', 'exit 137'] };
+    },
+  });
+  const result = await createLocalCommandExecutor().execute({ id: 'call-137', toolName: 'exits', input: {} }, tool, session);
+
+  assert.equal(result.error, 'Command exited with code 137: /bin/sh');
+  assert.equal('signal' in (result.output as Record<string, unknown>), false);
+});
+
 test('a timeout cut to the ceiling says so, and what to do instead', async () => {
   const tool = defineLocalCommandTool({
     name: 'slow',

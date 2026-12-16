@@ -83,7 +83,14 @@ export interface LocalCommandExecution {
   stdoutTruncated: boolean;
   /** True when stderr hit `maxOutputBytes` and the rest was dropped. */
   stderrTruncated: boolean;
+  /** The process's exit code, or -1 when it ended by a signal instead (see `signal`). */
   exitCode: number;
+  /**
+   * The signal that ended the process, when one did rather than an exit —
+   * `SIGKILL` from the system out of memory, `SIGSEGV` from a crash, or the
+   * executor's own kill on a timeout or abort. Absent when it exited.
+   */
+  signal?: NodeJS.Signals;
   timedOut: boolean;
   /** True when the turn's abort signal killed the child before completion. */
   aborted: boolean;
@@ -349,7 +356,9 @@ export class LocalCommandExecutor implements Executor {
       if (execution.exitCode !== 0) {
         return failureResult(
           call,
-          `Command exited with code ${execution.exitCode}: ${execution.command}`,
+          execution.signal !== undefined
+            ? `Command was killed by ${execution.signal}${killedBecause(execution.signal)}: ${execution.command}`
+            : `Command exited with code ${execution.exitCode}: ${execution.command}`,
           await annotatedFailure(execution, tool, { call, session, tool, ...(signal ? { signal } : {}) }),
           trust(),
         );
@@ -555,6 +564,16 @@ const redactOutput = (text: string, redact: readonly string[] | undefined, trunc
   return cut === 0 ? masked : `${masked.slice(0, -cut)}[redacted]`;
 };
 
+/**
+ * Who usually sent the one signal a command can't explain itself. SIGKILL
+ * can't be caught, so nothing on stderr says why, and the likeliest sender
+ * is the system reclaiming memory, which running the same command again
+ * does not fix. A crash's SIGSEGV or SIGABRT usually leaves its own trace
+ * on stderr, and a SIGTERM or SIGINT came from whoever stopped it.
+ */
+const killedBecause = (signal: NodeJS.Signals): string =>
+  signal === 'SIGKILL' ? ', which is usually the system running out of memory or another process stopping it' : '';
+
 const runLocalCommand = async (
   invocation: LocalCommandInvocation,
   options: { spawn: LocalSpawn; timeoutMs: number; maxOutputBytes: number; signal?: AbortSignal },
@@ -632,6 +651,9 @@ const runLocalCommand = async (
     fail = reject;
   });
   let exitCode: number | undefined;
+  // Node reports a death by signal as `code: null` beside the signal's
+  // name; without keeping the name, all that survives is the -1 below.
+  let endedBy: NodeJS.Signals | undefined;
   // The exit may already have happened when the timeout fires — a command
   // that finished, leaving a survivor on its pipe, looks exactly like one
   // still running until then.
@@ -641,8 +663,10 @@ const runLocalCommand = async (
     }
   };
   child.once('error', fail);
-  child.once('exit', (code) => {
+  child.once('exit', (code, signal) => {
     exitCode = code ?? -1;
+    // 'exit' always comes before 'close', on either way of settling.
+    endedBy = signal ?? undefined;
     settleOnExit();
   });
   child.once('close', (code) => {
@@ -687,6 +711,7 @@ const runLocalCommand = async (
       stdoutTruncated: stdout.truncated(),
       stderrTruncated: stderr.truncated(),
       exitCode,
+      ...(endedBy !== undefined ? { signal: endedBy } : {}),
       timedOut,
       aborted,
       durationMs: Date.now() - startedAt,
@@ -715,6 +740,7 @@ const serializeExecution = (execution: LocalCommandExecution): JsonObject => ({
   stdoutTruncated: execution.stdoutTruncated,
   stderrTruncated: execution.stderrTruncated,
   exitCode: execution.exitCode,
+  ...(execution.signal !== undefined ? { signal: execution.signal } : {}),
   timedOut: execution.timedOut,
   aborted: execution.aborted,
   durationMs: execution.durationMs,
