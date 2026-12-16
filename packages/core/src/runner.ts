@@ -17,8 +17,7 @@ import {
   definedTokenCounts,
 } from './providers.ts';
 import {
-  redactedError,
-  redactSecrets,
+  presentedFailure,
   startsTurn,
 } from './turns.ts';
 import {
@@ -2098,32 +2097,24 @@ export class AgentRunner {
   }
 
   /**
-   * A failed turn's error and text with every value `failureSecrets`
-   * names masked (see that option). The error is masked in place where it
-   * can be (`redactedError`), so its class and identity survive: a
-   * refusal still reads as refused, an abort as the caller's abort.
+   * A failed turn's error and the text a person is shown for it: every
+   * value `failureSecrets` names masked (see that option), and the text
+   * made presentable, an HTML page named by its title and an over-long
+   * text cut (`presentedFailure`). The error is changed in place where it
+   * can be, so its class and identity survive: a refusal still reads as
+   * refused, an abort as the caller's abort.
    */
   private async maskedFailure(session: Session, error: unknown): Promise<{ error: unknown; text: string }> {
-    const plain = (value: unknown): string => (value instanceof Error ? value.message : String(value));
-    if (!this.options.failureSecrets) {
-      return { error, text: plain(error) };
+    let secrets: string[] = [];
+    if (this.options.failureSecrets) {
+      try {
+        secrets = [...await this.options.failureSecrets(session)];
+      } catch {
+        // Unreadable secrets leave the failure unmasked, never unrecorded:
+        // the store being unreadable is most often the failure itself.
+      }
     }
-    let secrets: string[];
-    try {
-      secrets = [...await this.options.failureSecrets(session)];
-    } catch {
-      return { error, text: plain(error) };
-    }
-    if (error instanceof Error) {
-      const masked = redactedError(error, secrets);
-      return { error: masked, text: plain(masked) };
-    }
-    // Anything else is shown by its text (a channel stringifies what a
-    // dispatch rejected with), so a value whose text held a secret is
-    // replaced by the masked text; one with nothing to mask stays itself.
-    const text = plain(error);
-    const masked = redactSecrets(text, secrets);
-    return { error: masked === text ? error : masked, text: masked };
+    return presentedFailure(error, secrets);
   }
 
   /**
