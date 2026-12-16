@@ -275,8 +275,12 @@ Shutdown is the kernel's `dispose` hook, which the gateway calls after
 in-flight turns drain and `stratus run`/`chat` call when they finish. Every
 context, every browser, and every proxy goes with it.
 
-Ctrl+C belongs to the host, so the browser is started without Playwright's
-own SIGINT handler, which closes its browsers and then exits the process
-with 130: in a daemon, that cut the drain off a few seconds in, on Ctrl+C
-and on the SIGINT Fly sends for a machine restart. Playwright's SIGTERM and
-SIGHUP handlers stay, since they only close the browser.
+The stop signals belong to the host, so the browser is started without
+Playwright's own handlers for SIGINT, SIGTERM and SIGHUP. On SIGINT they
+close its browsers and then exit the process with 130: in a daemon, that
+cut the drain off a few seconds in, on Ctrl+C and on the SIGINT Fly sends
+for a machine restart. On SIGTERM and SIGHUP they close the browsers the
+moment the signal lands, so a turn finishing during a service stop's drain
+found its page gone. A host that embeds this plugin handles those signals
+and calls `dispose` on its way out; Playwright still kills the browser
+whenever the process exits.

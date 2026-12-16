@@ -4,7 +4,7 @@ import { RunAbortedError, type Session } from '@stratusagent/core';
 import { defaultPosture, unflaggedApprovals } from '../trusted-config.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { formatEvent } from '../events.ts';
-import { interruptedExitCode, stopTurnOnInterrupt } from '../interrupt.ts';
+import { interruptedExitCode, STOP_SIGNALS, stopTurnOnInterrupt } from '../interrupt.ts';
 import { writeError, writeLine } from '../io.ts';
 import { defaultApprovalMode, type ParsedChatCommand } from '../parse.ts';
 import { stratusHeaderLines } from '../prompter.ts';
@@ -187,89 +187,118 @@ export const runChat = async (
     rl.close();
   });
 
-  // One session for the whole sitting: the first message starts it, every
-  // later message resumes it — the same plumbing a channel will use to
-  // keep a thread alive.
-  let sessionId: string | undefined;
-
-  if (interactive) {
-    rl.prompt();
-  }
-  for (;;) {
-    const rawLine = await nextLine();
-    if (rawLine === undefined) {
-      break;
-    }
-    const line = rawLine.trim();
-    if (line.length === 0) {
-      if (interactive) {
-        rl.prompt();
-      }
-      continue;
-    }
-    if (line === '/exit' || line === '/quit' || line === 'exit' || line === 'quit') {
-      break;
-    }
-    if (line === '/help') {
-      writeLine(streams.stdout, CHAT_HELP);
-      if (interactive) {
-        rl.prompt();
-      }
-      continue;
-    }
-
-    if (!interactive) {
-      writeLine(streams.stdout, `you › ${line}`);
-    }
-    const stop = new AbortController();
-    const watch = stopTurnOnInterrupt(stop, (signal) => {
-      stoppedBy = signal;
-      writeLine(streams.stdout);
-      writeLine(streams.stdout, dim('Interrupted. Stopping the turn… (Ctrl+C again quits now)'));
-      // A question waiting on a line would hold the stop: no answer is a no.
-      if (pendingApproval) {
-        const resolve = pendingApproval;
-        pendingApproval = undefined;
-        resolve('');
-      }
-    });
-    interruptTurn = watch.interrupt;
-    try {
-      let session: Session;
-      if (sessionId === undefined) {
-        const id = randomUUID();
-        sessionId = id;
-        session = await runner.run({ sessionId: id, agent, userMessage: line, metadata, runtime: runtimeContext, signal: stop.signal });
-      } else {
-        session = await runner.resume({ sessionId, userMessage: line, runtime: runtimeContext, signal: stop.signal });
-      }
-      writeLine(streams.stdout, `${bold(`${agent.name} ›`)} ${lastAssistantReply(session)}`);
-    } catch (error) {
-      if (!(stoppedBy !== undefined && error instanceof RunAbortedError)) {
-        writeError(streams.stderr, error instanceof Error ? error.message : String(error));
-        writeLine(streams.stdout, dim('(that turn failed — the conversation is still here, try again)'));
-      }
-    } finally {
-      interruptTurn = undefined;
-      watch.release();
+  // A stop signal between turns (a service manager's SIGTERM, a closed
+  // terminal's hangup, a Ctrl+C that comes as a signal, not a key) ends the
+  // chat the way /exit does, so its plugins are put down and a browser the
+  // agent opened closes with it. Left to the default action, the chat would
+  // die on the spot and leave the browser running. A second one quits at
+  // once. Mid-turn the turn's own watcher takes it.
+  const stopBetweenTurns = (signal: NodeJS.Signals): void => {
+    if (interruptTurn !== undefined) {
+      return;
     }
     if (stoppedBy !== undefined) {
-      break;
+      process.exit(interruptedExitCode(signal));
     }
-    writeLine(streams.stdout);
+    stoppedBy = signal;
+    rl.close();
+  };
+  for (const signal of STOP_SIGNALS) {
+    process.on(signal, stopBetweenTurns);
+  }
+  try {
+    // One session for the whole sitting: the first message starts it, every
+    // later message resumes it — the same plumbing a channel will use to
+    // keep a thread alive.
+    let sessionId: string | undefined;
+
     if (interactive) {
       rl.prompt();
     }
-  }
-  rl.close();
-  // A chat that held a browser open for an hour still has to put it down.
-  await disposePlugins();
+    for (;;) {
+      const rawLine = await nextLine();
+      // A stop between turns closed the input; lines already queued from
+      // piped input stay unsent.
+      if (rawLine === undefined || stoppedBy !== undefined) {
+        break;
+      }
+      const line = rawLine.trim();
+      if (line.length === 0) {
+        if (interactive) {
+          rl.prompt();
+        }
+        continue;
+      }
+      if (line === '/exit' || line === '/quit' || line === 'exit' || line === 'quit') {
+        break;
+      }
+      if (line === '/help') {
+        writeLine(streams.stdout, CHAT_HELP);
+        if (interactive) {
+          rl.prompt();
+        }
+        continue;
+      }
 
-  if (stoppedBy !== undefined) {
-    return interruptedExitCode(stoppedBy);
+      if (!interactive) {
+        writeLine(streams.stdout, `you › ${line}`);
+      }
+      const stop = new AbortController();
+      const watch = stopTurnOnInterrupt(stop, (signal) => {
+        stoppedBy = signal;
+        writeLine(streams.stdout);
+        writeLine(streams.stdout, dim('Interrupted. Stopping the turn… (Ctrl+C again quits now)'));
+        // A question waiting on a line would hold the stop: no answer is a no.
+        if (pendingApproval) {
+          const resolve = pendingApproval;
+          pendingApproval = undefined;
+          resolve('');
+        }
+      });
+      interruptTurn = watch.interrupt;
+      try {
+        let session: Session;
+        if (sessionId === undefined) {
+          const id = randomUUID();
+          sessionId = id;
+          session = await runner.run({ sessionId: id, agent, userMessage: line, metadata, runtime: runtimeContext, signal: stop.signal });
+        } else {
+          session = await runner.resume({ sessionId, userMessage: line, runtime: runtimeContext, signal: stop.signal });
+        }
+        writeLine(streams.stdout, `${bold(`${agent.name} ›`)} ${lastAssistantReply(session)}`);
+      } catch (error) {
+        if (!(stoppedBy !== undefined && error instanceof RunAbortedError)) {
+          writeError(streams.stderr, error instanceof Error ? error.message : String(error));
+          writeLine(streams.stdout, dim('(that turn failed — the conversation is still here, try again)'));
+        }
+      } finally {
+        interruptTurn = undefined;
+        watch.release();
+      }
+      if (stoppedBy !== undefined) {
+        break;
+      }
+      writeLine(streams.stdout);
+      if (interactive) {
+        rl.prompt();
+      }
+    }
+    rl.close();
+    // A chat that held a browser open for an hour still has to put it down.
+    await disposePlugins();
+
+    if (stoppedBy !== undefined) {
+      return interruptedExitCode(stoppedBy);
+    }
+    if (interactive) {
+      writeLine(streams.stdout, dim(`Bye — ${agent.name} keeps what they remembered.`));
+    }
+    return 0;
+  } finally {
+    // Only once the plugins are put down: a signal in between would end
+    // the process by the default action with them still up.
+    for (const signal of STOP_SIGNALS) {
+      process.off(signal, stopBetweenTurns);
+    }
   }
-  if (interactive) {
-    writeLine(streams.stdout, dim(`Bye — ${agent.name} keeps what they remembered.`));
-  }
-  return 0;
 };
