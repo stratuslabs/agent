@@ -7,7 +7,9 @@
 #   deploy/docker/smoke.sh            # from the repository root
 #
 # Needs Docker and curl. Leaves nothing running and no tag behind; the
-# build's layers stay in Docker's cache.
+# build's layers stay in Docker's cache. NODE_IMAGE, when set, is the base
+# image for the build in place of the Dockerfile's default (CI sets it to a
+# mirror of the same image).
 set -euo pipefail
 
 # Unique to this run, the image as much as the container: two checkouts
@@ -74,7 +76,8 @@ wait_healthy() {
 
 echo "--- build"
 BUILT=1
-docker build -f deploy/docker/Dockerfile --target slim -t "$IMAGE" .
+docker build -f deploy/docker/Dockerfile --target slim \
+  ${NODE_IMAGE:+--build-arg "NODE_IMAGE=$NODE_IMAGE"} -t "$IMAGE" .
 
 printf '%s\n' "$TOKEN" > "$WORK/gateway-token"
 chmod 0644 "$WORK/gateway-token" # readable by the image's uid 1000

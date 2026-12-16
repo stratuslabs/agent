@@ -19,6 +19,14 @@ jobs:
     name: Docker smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Docker Hub refuses GitHub-hosted runners' anonymous pulls often enough
+    # (401s and 429s from its rate limits) to fail this job at the base image,
+    # so CI pulls the same Node image, same tag, from Google's mirror of Docker
+    # Hub. Both smoke scripts hand NODE_IMAGE to the build; keep its tag the
+    # Dockerfile's default. To go back to Docker Hub, for example once CI can
+    # log in to an account there, delete this env block.
+    env:
+      NODE_IMAGE: mirror.gcr.io/library/node:22-bookworm-slim
     steps:
       - uses: actions/checkout@v7
 
