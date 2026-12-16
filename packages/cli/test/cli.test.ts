@@ -16590,6 +16590,87 @@ test('stratus channel set and remove reload a running daemon, and say whether th
   assert.match(fifth.output.stderr, /Warning: .*gateway\.json names a daemon at http:\/\/127\.0\.0\.1:4123, but it did not reload: Two souls use the id ava\. If it is running, apply this with: stratus restart/);
 });
 
+test('a command that changes something on a daemon that never answers gives up, and says it may or may not have happened', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-api-silent-write-'));
+  const cases: Array<{ argv: string[]; asked: string }> = [
+    { argv: ['tasks', 'cancel', 'task-1'], asked: '/api/v1/tasks/task-1/cancel' },
+    { argv: ['session', 'rollover', 's1'], asked: '/api/v1/sessions/s1/rollover' },
+    { argv: ['skill', 'reload'], asked: '/api/v1/skills/reload' },
+    { argv: ['grants', 'revoke', 'ada', '--tool', 'web.fetch'], asked: '/api/v1/agents/ada/grants/revoke' },
+  ];
+  for (const { argv, asked } of cases) {
+    const { streams, output } = createStreams();
+    const requests: Array<{ url: string; method: string | undefined }> = [];
+    const code = await runCli({
+      argv: [...argv, '--gateway', 'http://127.0.0.1:7600', '--token', 't'],
+      streams,
+      env: {
+        homeDir: home,
+        cwd: home,
+        processEnv: {},
+        fetch: async (input, init) => {
+          requests.push({ url: String(input), method: init?.method });
+          // What the time limit ends with, without the wait. With none, a
+          // daemon that took the connection and never answered would hold
+          // the command until fetch's own five-minute limit, which then
+          // reads as a daemon that could not be reached.
+          if (!(init?.signal instanceof AbortSignal)) {
+            throw new Error('asked with no time limit');
+          }
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        },
+      },
+    });
+    assert.equal(code, 1, argv.join(' '));
+    assert.deepEqual(requests, [{ url: `http://127.0.0.1:7600${asked}`, method: 'POST' }], argv.join(' '));
+    // The request may have landed and only the answer been lost, so the
+    // change is neither done nor not done as far as this command knows.
+    const said = 'The gateway at http://127.0.0.1:7600 did not answer within 30s, so this may or may not have taken effect. '
+      + 'If stratusd is running there, it may be stuck or busy: `stratus logs` shows what it is doing.';
+    assert.ok(output.stderr.includes(said), `${argv.join(' ')}:\n${output.stderr}`);
+    assert.doesNotMatch(output.stderr, /Could not reach|Is stratusd running, and does it have/, argv.join(' '));
+  }
+});
+
+test('a reload after skill add or a channel secret that a daemon never answers says it may or may not have happened', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-api-silent-reload-'));
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  await writeFile(path.join(home, '.stratus', 'agents', 'ava.md'), '---\nname: Ava\nid: ava\nprovider: demo\n---\n\nYou are Ava.\n');
+  const source = await mkdtemp(path.join(os.tmpdir(), 'stratus-api-silent-reload-src-'));
+  await mkdir(path.join(source, 'hn-search'), { recursive: true });
+  await writeFile(path.join(source, 'hn-search', 'SKILL.md'), '---\nname: hn-search\ndescription: Use when searching Hacker News.\n---\n\n# HN search\n');
+  await publishGateway(home, 'http://127.0.0.1:4123/');
+  const silent: typeof fetch = async (_input, init) => {
+    if (!(init?.signal instanceof AbortSignal)) {
+      throw new Error('asked with no time limit');
+    }
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  };
+  const env = { homeDir: home, cwd: home, processEnv: {}, fetch: silent };
+
+  // The install stands and the exit is success, as for any reload that
+  // didn't go through; what changes is that it isn't called a failure.
+  const skill = createStreams();
+  assert.equal(await runCli({ argv: ['skill', 'add', source, '--skill', 'hn-search'], streams: skill.streams, env }), 0);
+  assert.match(skill.output.stdout, /installed hn-search/);
+  assert.match(
+    skill.output.stderr,
+    /Warning: .*gateway\.json names a daemon at http:\/\/127\.0\.0\.1:4123, but its skill reload timed out after 30s, so its skills may or may not have been reloaded\. If it is running, reload it with: stratus skill reload/,
+  );
+  assert.doesNotMatch(skill.output.stderr, /were not reloaded/);
+
+  // A channel reload waits longer: the daemon reloads its channels one at
+  // a time and gives each up to 30 seconds.
+  const channel = createStreams();
+  assert.equal(await runCli({ argv: ['channel', 'set', 'slack', '--agent', 'ava'], streams: channel.streams, env: { ...env, stdin: 'xapp-1\nxoxb-1\n' } }), 0);
+  assert.deepEqual(await loadChannelCredentials(env), { slack: { ava: { appToken: 'xapp-1', botToken: 'xoxb-1' } } });
+  assert.match(
+    channel.output.stderr,
+    /Warning: .*gateway\.json names a daemon at http:\/\/127\.0\.0\.1:4123, but its reload timed out after 120s, so it may or may not have picked this up\. If it is running, apply this with: stratus restart/,
+  );
+  assert.doesNotMatch(channel.output.stderr, /did not reload/);
+});
+
 test('the skill and channel reload warnings say why a daemon did not answer once, and end that reason with a full stop', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-reload-reason-'));
   await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
