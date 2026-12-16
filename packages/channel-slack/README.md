@@ -178,7 +178,9 @@ files 200 KB together, since read text joins the conversation and is sent
 again every turn. A larger one, up to 10 MB, is saved under the agent's
 workspace (`attachments/slack/<stamp>-<file id>-<name>`, `0600`) when the
 host passes `attachmentStore`, and the message says `[Attached: spec.md,
-251 KB, too large to include here. It is saved in full at <path>. …]`. The
+251 KB, too large to include here. It is saved in full at <path>. …]`.
+`<name>` keeps the file's letters and digits in any script and its
+extension; separators, spaces and other symbols become `_`. The
 path is recorded in the tainted-write ledger at the sender's label before
 the bytes are written, so `fs.read` of it carries that label. One agent's
 saved attachments are bounded together (`attachmentStore.maxBytes`, 256 MB

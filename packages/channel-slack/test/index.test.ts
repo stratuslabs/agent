@@ -9214,6 +9214,62 @@ test('a large text file of a kind Slack does not name is saved to the workspace 
   assert.deepEqual(records, [{ agentId: 'ava', path: saved, trust: 'unknown', existed: false }]);
 });
 
+test('a saved attachment keeps its name and extension in any script, and a long name keeps its extension', async () => {
+  // Every character outside ASCII letters and digits used to become "_",
+  // and leading underscores were then stripped, so a name written wholly in
+  // another script was saved as its bare extension, with no dot: a Russian
+  // "отчёт.pdf" as "pdf". A name past the bound lost its extension too.
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'reading them'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'slack-saved-names-'));
+  const { store, records } = attachmentStoreAt(root);
+  const big = `# Notes\n${'x'.repeat(250 * 1024)}\n`;
+  const names: Record<string, string> = {
+    F1: 'отчёт.md',
+    F2: '売上 12月.csv',
+    F3: 'מסמך.txt',
+    // Decomposed, as a Mac may send it: saved composed.
+    F4: 'café.md',
+    F5: `../${'長'.repeat(100)}.md`,
+    F6: `${'x'.repeat(200)}.csv`,
+  };
+
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    attachmentStore: store,
+    fetchFile: async () => ({ status: 200, contentType: 'text/plain', body: Buffer.from(big) }),
+  });
+  await adapter.start(gateway);
+  await socket.deliver('message', dmWithFiles('evt-names', '977.0', '', Object.entries(names).map(([id, name]) => ({
+    id, name, mimetype: 'text/plain', size: Buffer.byteLength(big), url_private_download: `https://files.slack.com/${id}/download`,
+  }))));
+  await adapter.stop();
+
+  const dir = path.join(await realpath(root), 'ava', 'attachments', 'slack');
+  const saved = Object.fromEntries((await readdir(dir)).map((name) => {
+    const match = /^[0-9a-z]+-(F\d)-(.+)$/u.exec(name);
+    assert.ok(match, name);
+    return [match[1]!, match[2]!];
+  }));
+  assert.deepEqual(saved, {
+    F1: 'отчёт.md',
+    F2: '売上_12月.csv',
+    F3: 'מסמך.txt',
+    F4: 'café.md',
+    // Cut between characters to 120 UTF-8 bytes, the extension kept.
+    F5: `${'長'.repeat(39)}.md`,
+    F6: `${'x'.repeat(116)}.csv`,
+  });
+  for (const name of await readdir(dir)) {
+    assert.equal(await readFile(path.join(dir, name), 'utf8'), big);
+  }
+  assert.equal(records.length, 6);
+});
+
 test('a saved attachment never writes through a link at its name, and a failed record saves nothing', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
