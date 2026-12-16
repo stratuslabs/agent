@@ -251,6 +251,43 @@ test('a limit is a whole count, so a fraction under one counts as not set rather
   assert.equal(two.truncated, true);
 });
 
+test('a directory past the entry cap pages on from nextOffset, each entry once', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-list-pages-'));
+  await mkdir(path.join(root, 'big'));
+  // Named the way saved attachments are, stamp first: the newest sort last,
+  // so they are the ones a capped listing used to leave out for good.
+  const names = Array.from({ length: 7 }, (_, index) => `2026-12-1${index}-file.txt`);
+  for (const name of names) await writeFile(path.join(root, 'big', name), 'x');
+  const tools = await registryFor({ roots: [root], maxEntries: 3 });
+  const session = sessionFor('ava');
+
+  const seen: string[] = [];
+  const starts: number[] = [];
+  let offset: number | undefined = 0;
+  while (offset !== undefined) {
+    starts.push(offset);
+    const page = await run(tools, 'fs.list', { path: 'big', ...(offset > 0 ? { offset } : {}) }, session) as JsonObject;
+    seen.push(...(page.entries as Array<{ name: string }>).map((entry) => entry.name));
+    assert.equal(page.offset, offset > 0 ? offset : undefined, 'a page past the start says where it started');
+    assert.equal(page.truncated, page.nextOffset !== undefined, 'truncated means more follow');
+    offset = page.nextOffset as number | undefined;
+    assert.ok(starts.length <= 3, 'three pages of three reach all seven');
+  }
+  assert.deepEqual(starts, [0, 3, 6]);
+  assert.deepEqual(seen.sort(), [...names].sort(), 'every entry once, the newest included');
+
+  const past = await run(tools, 'fs.list', { path: 'big', offset: 50 }, session) as JsonObject;
+  assert.deepEqual(past.entries, [], 'an offset past the end lists nothing');
+  assert.equal(past.truncated, false);
+  assert.equal(past.nextOffset, undefined);
+
+  const fractional = await run(tools, 'fs.list', { path: 'big', offset: 3.9 }, session) as JsonObject;
+  assert.equal(fractional.offset, 3, 'a fraction is rounded down');
+  const negative = await run(tools, 'fs.list', { path: 'big', offset: -2 }, session) as JsonObject;
+  assert.equal(negative.offset, undefined, 'a negative offset reads from the start');
+  assert.equal(negative.nextOffset, 3);
+});
+
 test('an agent allowed only reads cannot write, whatever the tool would have done', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-allow-'));
   await writeFile(path.join(root, 'notes.md'), 'read me');

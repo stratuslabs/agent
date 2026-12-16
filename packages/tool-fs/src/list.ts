@@ -1,6 +1,6 @@
 /*
  * `fs.list`: the entries of one directory inside the agent's roots, each
- * with its kind, up to the entry cap.
+ * with its kind, a page of up to the entry cap at a time.
  */
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -26,13 +26,14 @@ export const createListTool = (
 ): Tool => ({
   name: 'fs.list',
   activity: 'looking through files',
-  description: 'List a directory inside one of this agent’s roots.',
+  description: 'List a directory inside one of this agent’s roots. A clipped listing returns nextOffset; pass it as offset to list on.',
   risk: 'safe',
   readOnly: true,
   parameters: {
     type: 'object',
     properties: {
       path: { type: 'string', description: 'Defaults to the agent’s first root.' },
+      offset: { type: 'number', description: 'Skip this many entries. A clipped listing returns nextOffset; pass it here to list on.' },
     },
   },
   async execute(input, session, context) {
@@ -45,8 +46,17 @@ export const createListTool = (
     }
 
     const ledgerBefore = await ledger.snapshot(session.agent.id);
+    // A directory past the cap pages on, as `fs.read` does: with only the
+    // first page, the entries after it (the newest, where names start with
+    // a stamp, as saved attachments do) were out of reach of this tool.
+    // readdir returns names sorted (libuv's scandir sorts them byte-wise),
+    // so the pages of one listing line up.
+    const offset = typeof input.offset === 'number' && Number.isFinite(input.offset) && input.offset > 0
+      ? Math.floor(input.offset)
+      : 0;
     const entries = await readdir(resolved.path, { withFileTypes: true });
-    const listed = entries.slice(0, settings.maxEntries);
+    const listed = entries.slice(offset, offset + settings.maxEntries);
+    const end = Math.min(offset, entries.length) + listed.length;
     const detailed = await Promise.all(listed.map(async (entry) => {
       const full = path.join(resolved.path, entry.name);
       let size: number | undefined;
@@ -84,8 +94,10 @@ export const createListTool = (
 
     return {
       path: relativeTo(resolved.root, resolved.path),
+      ...(offset > 0 ? { offset } : {}),
       entries: detailed,
-      truncated: entries.length > listed.length,
+      truncated: end < entries.length,
+      ...(end < entries.length ? { nextOffset: end } : {}),
     };
   },
 });
