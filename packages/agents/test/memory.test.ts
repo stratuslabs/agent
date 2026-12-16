@@ -99,9 +99,10 @@ test('memory.remember says when what it saved is not true now, instead of answer
   assert.equal(expired.validity, 'expired');
   assert.match(String(expired.note), /2026-01-05T00:00:00\.000Z has already passed/);
   assert.match(String(expired.note), /not in your prompt/);
-  assert.match(String(expired.note), new RegExp(`${old.id} stays in force`));
+  assert.match(String(expired.note), new RegExp(`does not retire ${old.id}`));
   assert.match(String(expired.note), new RegExp(`memory\\.forget ${String(expired.id)}`));
-  // What the note claims: the fact it named is still the current one.
+  // What the note claims: the save retired nothing, so the fact it named is
+  // still the current one here.
   assert.deepEqual((await store.list('ava')).entries.map((entry) => entry.id), [old.id]);
 
   const early = await remember.execute({
@@ -111,6 +112,16 @@ test('memory.remember says when what it saved is not true now, instead of answer
   assert.equal(early.validity, 'not-yet-valid');
   assert.match(String(early.note), /2027-12-01T00:00:00\.000Z/);
   assert.match(String(early.note), /not in your prompt until then/);
+
+  // Naming a fact this one supersedes adds only what the save does not do,
+  // never a claim about that fact's own window.
+  const later = await remember.execute({
+    fact: 'The office reopens on Jan 5.',
+    validFrom: '2027-12-01',
+    supersedes: old.id,
+  }, sessionFor('ava')) as Record<string, unknown>;
+  assert.match(String(later.note), new RegExp(`not in your prompt and does not retire ${old.id} until then\\.`));
+  assert.doesNotMatch(String(later.note), /in force/);
 
   // A fact true now answers exactly as it always has.
   const current = await remember.execute({

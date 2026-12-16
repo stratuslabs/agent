@@ -194,17 +194,19 @@ const notCurrentNote = (
   validity: 'expired' | 'not-yet-valid',
   supersedes: string | readonly string[] | undefined,
 ): string => {
+  // What this write does not do, and no more: whether the fact it names is
+  // itself current is that fact's own window, which it may not be.
   const named = supersedes === undefined ? [] : [supersedes].flat();
-  const standing = named.length === 0 ? '' : `${named.join(', ')} ${named.length === 1 ? 'stays' : 'stay'} in force`;
+  const retires = named.length === 0 ? '' : `does not retire ${named.join(', ')}`;
   const redo = `save it again with that date and memory.forget ${entry.id}.`;
   if (validity === 'expired') {
     const ended = entry.validUntil !== undefined ? `validUntil ${entry.validUntil} has already passed` : 'its window has already closed';
     return `Saved, but ${ended}, so the fact is stored as expired: it is not in your prompt, memory.recall shows it marked expired`
-      + `${standing === '' ? '' : `, and ${standing}`}. If you meant a later date, ${redo}`;
+      + `${retires === '' ? '' : `, and it ${retires}`}. If you meant a later date, ${redo}`;
   }
   const starts = entry.validFrom !== undefined ? `validFrom ${entry.validFrom}` : 'a later date';
-  return `Saved, but it takes effect at ${starts}, so it is not in your prompt until then`
-    + `${standing === '' ? '' : ` and ${standing} until then`}. If you meant an earlier date, ${redo}`;
+  return `Saved, but it takes effect at ${starts}, so it is not in your prompt${retires === '' ? '' : ` and ${retires}`} until then.`
+    + ` If you meant an earlier date, ${redo}`;
 };
 
 /** The kernel owns the name — the prompt's topic index points the agent at it. */
