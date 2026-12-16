@@ -10,7 +10,7 @@ This package stays outside `@stratusagent/core` and focuses on small helpers for
 - a lightweight provider registry
 - deterministic static providers for local development
 - deterministic scripted providers for tests and scenario playback
-- an OpenAI-compatible chat-completions adapter for real provider wiring
+- an OpenAI-compatible chat-completions adapter for real provider wiring. Like the official SDKs, it sends a request again, at most twice, after a 408, 409, 429 or 5xx or a dropped connection, waiting out a `retry-after` of up to 60 seconds (a longer one fails the call at once)
 - an OpenAI Responses adapter (`createOpenAIResponsesProvider`): streamed, stateless (`store: false`, the whole transcript each request), with tool calls, images and usage. No provider name selects it yet
 
 ## Example

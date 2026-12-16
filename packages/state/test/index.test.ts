@@ -188,6 +188,41 @@ test('fallback stickiness is per session, never per pooled provider', async () =
   assert.equal((flakyAgain.parts[0] as { text: string }).text, 'fallback');
 });
 
+test('one 503 from an OpenAI-compatible primary is ridden out, not spent on the fallback switch', async () => {
+  // The switch is for good, so a blip the endpoint recovers from in a
+  // moment must not make it: the adapter sends the request again first,
+  // as the Anthropic adapter's SDK does.
+  const { createFallbackWrappedProvider } = await import('../src/index.ts');
+  const { createOpenAICompatibleProvider } = await import('@stratusagent/providers');
+  let calls = 0;
+  const primary = createOpenAICompatibleProvider({
+    model: 'gpt-test',
+    apiKey: 'sk-test',
+    fetch: (async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response(JSON.stringify({ error: { message: 'upstream unavailable' } }), { status: 503, headers: { 'retry-after-ms': '1' } })
+        : new Response(JSON.stringify({ choices: [{ message: { content: 'primary' } }] }), { status: 200 });
+    }) as typeof fetch,
+  });
+  const fallback = {
+    name: 'fallback',
+    async generate() {
+      return { parts: [{ type: 'text' as const, text: 'fallback' }] };
+    },
+  };
+  const heard: unknown[] = [];
+  const wrapped = createFallbackWrappedProvider(primary, fallback as never, (error) => {
+    heard.push(error);
+  });
+  const session: Session = { id: 'blip', agent: { id: 'a', name: 'A' }, status: 'running', messages: [], createdAt: '', updatedAt: '' };
+  const answer = await wrapped.generate({ session } as never);
+  assert.equal((answer.parts[0] as { text: string }).text, 'primary');
+  assert.equal(calls, 2);
+  assert.deepEqual(heard, []);
+  assert.equal(session.metadata?.fallbackActive, undefined);
+});
+
 test('the fallback notice hears the switching session and is awaited before the fallback answers', async () => {
   // The daemon masks the primary's error against the session's stored
   // secrets before it logs it, which is an async read: the wrapper has to
