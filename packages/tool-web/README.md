@@ -58,6 +58,14 @@ which some hosts send even when nobody asked) is uncompressed first, and
 page in any other encoding is refused with an error that names it, rather
 than returned as bytes.
 
+A response that isn't text is named rather than returned: a PDF, an image,
+a sound, a video or a font, or a body with a NUL in it that the server
+doesn't call text (an `application/octet-stream` download, a body with no
+type). The result says `binary: true` and what the server called it, and
+carries none of the body, with `raw: true` too. A type the server declares
+as text (`text/...`, or anything `+xml` or `+json`, such as an SVG) is
+read as text.
+
 ## What the text leaves out
 
 Scripts, styles, `svg` and `canvas`, frames, navigation, headers, footers,
