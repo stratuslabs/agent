@@ -20,6 +20,7 @@ import {
   generateAgentName,
   generateAvatarTheme,
   parseSoul,
+  parseSkillDocument,
   agentIdWithSuffix,
   AGENT_ID_PATTERN,
   isValidAgentId,
@@ -405,6 +406,33 @@ test('an inline list splits on the commas outside quotes, so a quoted id keeps i
     () => parseSoul("---\nname: Kai\ndelegates: ['bea, cy]\n---\n\nHi.\n"),
     /Soul frontmatter list "delegates" has an unterminated quote: "\['bea, cy\]"/,
   );
+});
+
+test('an inline list may be followed by a # comment, which is read the way YAML reads it', () => {
+  const soulWith = (line: string) => parseSoul(`---\nname: Kai\n${line}\n---\n\nHi.\n`);
+  // The form a YAML reader sees as a list and a comment. It was refused, so
+  // copying a soul written this way left the agent unloaded.
+  assert.deepEqual(soulWith('tools: [fs.read, fs.search]     # or fs.* for the whole toolset').agent.tools, ['fs.read', 'fs.search']);
+  assert.deepEqual(soulWith('tools: [fs.read]\t# tab before the comment').agent.tools, ['fs.read']);
+  assert.deepEqual(soulWith('tools: []  # nothing yet').agent.tools, []);
+  // A comment holding a bracket ends nothing: the list ends at its own
+  // first ], so the entries are the list's, not 'fs.read]  # not [shell.run'.
+  assert.deepEqual(soulWith('tools: [fs.read]  # not [shell.run]').agent.tools, ['fs.read']);
+  assert.deepEqual(soulWith('delegates: [bea, cy]  # [everyone] later').agent.delegates, ['bea', 'cy']);
+  // A ] inside a quoted entry is the entry's, as before.
+  assert.deepEqual(soulWith(`delegates: ['a]b', cy]  # quoted`).agent.delegates, ['a]b', 'cy']);
+  // And an apostrophe inside an unquoted id opens no quote, as in the list.
+  assert.deepEqual(soulWith(`delegates: [o'brien, cy]  # o'brien's team`).agent.delegates, ["o'brien", 'cy']);
+  // YAML needs a space before a comment; anything else after the list is
+  // still refused, and an unquoted ] mid-list still reads as it did.
+  assert.throws(() => soulWith('tools: [fs.read]#x'), /Soul frontmatter list "tools" must be a block list or \[a, b\]: "\[fs\.read\]#x"/);
+  assert.throws(() => soulWith('tools: [fs.read] fs.write'), /must be a block list or \[a, b\]/);
+  assert.deepEqual(soulWith('delegates: [a]b, cy]').agent.delegates, ['a]b', 'cy']);
+  assert.throws(() => soulWith("delegates: ['bea, cy]  # open quote"), /must be a block list or \[a, b\]|unterminated quote/);
+  assert.throws(() => soulWith("delegates: ['bea, cy]"), /Soul frontmatter list "delegates" has an unterminated quote/);
+  // Skills read the same dialect.
+  const skill = parseSkillDocument('---\nname: review\ndescription: Reviews diffs.\nrequires: [shell.run]  # git diff\n---\nBody.\n');
+  assert.deepEqual(skill.requires, ['shell.run']);
 });
 
 test('the soul writer round-trips a value the parser would otherwise unquote', () => {

@@ -35,6 +35,37 @@ const splitInlineList = (inline: string): string[] | undefined => {
   return entries;
 };
 
+/**
+ * The text between an inline list's brackets when only a YAML comment
+ * (whitespace, then `#`) follows its closing bracket: `[a, b]  # note`.
+ * The list ends at its first `]` outside quotes, read with
+ * {@link splitInlineList}'s quote rule, so a comment that holds a bracket
+ * (`[a]  # not [b]`) cannot pull its text into the entries. Undefined for
+ * anything else, which the caller reads exactly as it always has.
+ */
+const inlineListBeforeComment = (inline: string): string | undefined => {
+  if (!inline.startsWith('[')) {
+    return undefined;
+  }
+  let current = '';
+  let quote: '"' | "'" | undefined;
+  for (let index = 1; index < inline.length; index += 1) {
+    const character = inline[index]!;
+    if (quote === undefined && (character === '"' || character === "'") && current.trim().length === 0) {
+      quote = character;
+    } else if (character === quote) {
+      quote = undefined;
+    } else if (character === ',' && quote === undefined) {
+      current = '';
+      continue;
+    } else if (character === ']' && quote === undefined) {
+      return /^[ \t]+#/.test(inline.slice(index + 1)) ? inline.slice(1, index) : undefined;
+    }
+    current += character;
+  }
+  return undefined;
+};
+
 export const unquote = (value: string): string => {
   const trimmed = value.trim();
   if (
@@ -292,12 +323,12 @@ export const parseFrontmatterLines = (lines: string[], shape: FrontmatterShape):
       lists[key] = list;
       const inline = value.trim();
       if (inline.length > 0) {
-        // Inline form: tools: [a, b]
-        const match = /^\[(.*)\]$/.exec(inline);
-        if (!match) {
+        // Inline form: tools: [a, b], which may end in a YAML comment.
+        const body = inlineListBeforeComment(inline) ?? /^\[(.*)\]$/.exec(inline)?.[1];
+        if (body === undefined) {
           throw new Error(`${capitalize(shape.kind)} frontmatter list "${key}" must be a block list or [a, b]: "${inline}"`);
         }
-        const items = splitInlineList(match[1] ?? '');
+        const items = splitInlineList(body);
         if (items === undefined) {
           throw new Error(`${capitalize(shape.kind)} frontmatter list "${key}" has an unterminated quote: "${inline}"`);
         }
