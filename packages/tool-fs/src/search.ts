@@ -269,6 +269,18 @@ const linesOf = async function* (
   }
 };
 
+/**
+ * The turn's stop, honored. `fs.search` is `safe`, so it runs with nobody
+ * watching, and a search for text that isn't there reads every file under
+ * its root: a minute or more on a broad one. The runner stops waiting for a
+ * call shortly after a stop, but only the search can stop reading, so it
+ * looks at the signal before each file of a walk and each line of a file
+ * named outright, and fails saying how far it got. Nothing it found is
+ * returned: the turn that asked for it has ended.
+ */
+const stoppedSearch = (where: string): Error =>
+  new Error(`The turn was stopped, so fs.search stopped ${where}. Nothing it found is reported; search again if it's still wanted.`);
+
 /** How many skipped files a result names outright; the rest are a count. */
 const MAX_SKIPPED_REPORTED = 50;
 
@@ -325,6 +337,10 @@ export const createSearchTool = (
     required: ['query'],
   },
   async execute(input, session, context) {
+    const stopped = (): boolean => context?.signal?.aborted === true;
+    if (stopped()) {
+      throw new Error('The turn was stopped before fs.search began, so nothing was searched.');
+    }
     const settings = settingsFor(config, session);
     const query = requireString(input, 'query');
     const requested = typeof input.path === 'string' && input.path.length > 0 ? input.path : '.';
@@ -429,6 +445,9 @@ export const createSearchTool = (
       // file that is not text standing as results.
       let capped = false;
       for await (const line of lines) {
+        if (stopped()) {
+          throw stoppedSearch(`partway through ${requested}`);
+        }
         if (line === undefined) {
           // Binary after all: what matched in the text before the first
           // NUL is not a search result of a text file, because this is
@@ -471,11 +490,17 @@ export const createSearchTool = (
       return report();
     }
 
+    let looked = 0;
     for await (const file of walkFiles(resolved.path)) {
+      if (stopped()) {
+        const under = requested === '.' ? 'its root' : requested;
+        throw stoppedSearch(`after looking through ${looked} ${looked === 1 ? 'file' : 'files'} under ${under}`);
+      }
       if (matches.length >= limit) {
         truncated = true;
         break;
       }
+      looked += 1;
       // Size, identity, and bytes from one descriptor, so the inode the
       // ledger guard judges is the inode whose lines the result shows.
       let contents: Buffer;
