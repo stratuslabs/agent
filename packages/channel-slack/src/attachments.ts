@@ -492,13 +492,44 @@ const SAVED_ATTACHMENTS_DIR = path.join('attachments', 'slack');
 type AttachmentSaver = (file: SlackInboundFile, body: Buffer) => Promise<string>;
 
 /**
+ * The most UTF-8 bytes the readable part of a saved name takes. With the
+ * stamp and id in front, the whole name stays well under the 255 bytes a
+ * file name may take on Linux, whatever script it is written in.
+ */
+const SAVED_NAME_MAX_BYTES = 120;
+
+/** `text` cut to at most `maxBytes` of UTF-8, between characters. */
+const withinUtf8Bytes = (text: string, maxBytes: number): string => {
+  let kept = '';
+  let bytes = 0;
+  for (const character of text) {
+    bytes += Buffer.byteLength(character);
+    if (bytes > maxBytes) {
+      break;
+    }
+    kept += character;
+  }
+  return kept;
+};
+
+/**
  * A file name safe to join under a directory: Slack's name is whatever the
- * uploader's client sent, so separators, `..`, and control characters are
- * replaced rather than trusted. Stamped, so the same file shared twice is
- * two saves rather than a name already taken.
+ * uploader's client sent, so separators, `..`, spaces, control characters
+ * and every other symbol are replaced rather than trusted. Letters, marks
+ * and digits are kept in any script, composed (NFC), so "отчёт.pdf" is saved
+ * under that name and not as a bare "pdf"; a name past the bound is cut
+ * before its extension, which is kept. Stamped, so the same file shared
+ * twice is two saves rather than a name already taken.
  */
 const savedAttachmentName = (file: SlackInboundFile, now: number): string => {
-  const base = ((file.name ?? file.title ?? '').split(/[\\/]/).pop() ?? '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 120);
+  const readable = ((file.name ?? file.title ?? '').split(/[\\/]/).pop() ?? '')
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '_')
+    .replace(/^[._]+/, '');
+  const extension = /\.[\p{L}\p{M}\p{N}]{1,16}$/u.exec(readable)?.[0] ?? '';
+  const base = Buffer.byteLength(readable) <= SAVED_NAME_MAX_BYTES
+    ? readable
+    : withinUtf8Bytes(readable.slice(0, readable.length - extension.length), SAVED_NAME_MAX_BYTES - Buffer.byteLength(extension)) + extension;
   const id = (file.id ?? '').replace(/[^A-Za-z0-9]+/g, '').slice(0, 32);
   return [now.toString(36), ...(id.length > 0 ? [id] : []), base.length > 0 ? base : 'attachment'].join('-');
 };
