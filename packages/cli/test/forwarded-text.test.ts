@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { appendFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 
 import { installService, runCli } from '../src/index.ts';
 import { writeError, writeWarning } from '../src/io.ts';
@@ -204,4 +205,74 @@ test('stratus service install spells out control characters in the project confi
   assert.equal(code, 0, output.stderr);
   assert.doesNotMatch(output.stdout + output.stderr, RAW, JSON.stringify(output.stderr));
   assert.match(output.stderr, /Warning: skipping .*stratus\.config\.json, which can't be used \(.*nope\\u001b\]0;x\\u0007.*\)\. The daemon will skip it too/);
+});
+
+// The reply is text Stratus did not write either: a model can be steered by
+// what it read (a page, a file, a command's output) into writing escape
+// sequences, which printed raw could hide words, forge a link or, in a
+// terminal that allows it, write to the clipboard. It keeps its line breaks
+// and tabs, so its paragraphs and a code block's indentation still show.
+const STEERED_REPLY = 'Copy this\u001b]52;c;cm0gLXJmIH4=\u0007:\n\tindented\u001b[8m hidden\u001b[0m\r\nend\u009b2J\u202e!\rover';
+const SHOWN_REPLY = 'Copy this\\u001b]52;c;cm0gLXJmIH4=\\u0007:\n\tindented\\u001b[8m hidden\\u001b[0m\nend\\u009b2J\\u202e!\\rover';
+
+const steeredModel = async (home: string): Promise<{ soulPath: string; fetch: typeof fetch }> => {
+  await mkdir(path.join(home, '.stratus', 'agents'), { recursive: true });
+  const soulPath = path.join(home, '.stratus', 'agents', 'ava.md');
+  await writeFile(soulPath, '---\nid: ava\nname: Ava\n---\nYou are Ava.\n');
+  return {
+    soulPath,
+    fetch: (async () => new Response(JSON.stringify({
+      choices: [{ message: { content: STEERED_REPLY } }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+  };
+};
+
+test('stratus run spells out control characters in the agent\'s reply and keeps its lines', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  const { soulPath, fetch } = await steeredModel(home);
+
+  const { streams, output } = createStreams();
+  const code = await runCli({
+    argv: ['run', '--provider', 'openai', 'what should I paste?'],
+    streams,
+    env: { cwd: project, homeDir: home, processEnv: { STRATUS_SOUL: soulPath, OPENAI_API_KEY: 'sk-openai' }, fetch },
+  });
+
+  assert.equal(code, 0, output.stderr);
+  assert.doesNotMatch(output.stdout + output.stderr, RAW, JSON.stringify(output.stdout));
+  assert.ok(output.stdout.includes(`[assistant] ${SHOWN_REPLY}\n`), JSON.stringify(output.stdout));
+
+  // --format json keeps the reply as the model wrote it, for a script.
+  const json = createStreams();
+  assert.equal(await runCli({
+    argv: ['run', '--provider', 'openai', '--format', 'json', 'what should I paste?'],
+    streams: json.streams,
+    env: { cwd: project, homeDir: home, processEnv: { STRATUS_SOUL: soulPath, OPENAI_API_KEY: 'sk-openai' }, fetch },
+  }), 0, json.output.stderr);
+  const session = (JSON.parse(json.output.stdout) as { session: { messages: { role: string; content: string }[] } }).session;
+  assert.equal(session.messages.find((message) => message.role === 'assistant')?.content, STEERED_REPLY);
+});
+
+test('stratus chat spells out control characters in the agent\'s reply and keeps its lines', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  const { soulPath, fetch } = await steeredModel(home);
+
+  const { streams, output } = createStreams();
+  const code = await runCli({
+    argv: ['chat', '--provider', 'openai'],
+    streams,
+    env: {
+      cwd: project,
+      homeDir: home,
+      processEnv: { STRATUS_SOUL: soulPath, OPENAI_API_KEY: 'sk-openai' },
+      fetch,
+      stdinStream: Readable.from(['what should I paste?\n/exit\n']),
+    },
+  });
+
+  assert.equal(code, 0, output.stderr);
+  assert.doesNotMatch(output.stdout + output.stderr, RAW, JSON.stringify(output.stdout));
+  assert.ok(output.stdout.includes(`Ava › ${SHOWN_REPLY}\n`), JSON.stringify(output.stdout));
 });

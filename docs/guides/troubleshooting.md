@@ -124,6 +124,13 @@ errors quote the file), a skill's `requires:` entry, a provider's or the
 daemon's error. So are the error-log lines `stratus service start` and
 `install` show when the daemon didn't stay up.
 
+The agent's reply in `stratus chat` and `stratus run`, and the tool results
+`run` lists after it, are spelled out the same way except for their line
+breaks and tabs, which stay as they are. A model can be steered by a page,
+a file or a command's output it read into writing an escape sequence, and
+in some terminals one can write to your clipboard. `run --format json`
+keeps the reply as the model wrote it.
+
 ## The usual suspects
 
 - **"Why is this using the demo provider?"** — run `stratus doctor`; some

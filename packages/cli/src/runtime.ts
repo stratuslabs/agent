@@ -67,7 +67,7 @@ import {
 import { createApprovalPolicy } from './approvals.ts';
 import type { CliStreams, CliEnvironment } from './environment.ts';
 import { formatEvent } from './events.ts';
-import { writeLine, writeWarning, stringifyValue } from './io.ts';
+import { escapeControlCharactersKeepingLines, writeLine, writeWarning, stringifyValue } from './io.ts';
 import { quoteShellArg } from './prompter.ts';
 import type { CliApprovalMode, ParsedRunCommand } from './parse.ts';
 import { externalContentGated, loadServePlugins, loadServeRuntimeSelection, reviewSettingsIn } from './trusted-config.ts';
@@ -659,7 +659,7 @@ export const printSessionSummary = (session: Session, streams: CliStreams): void
         .map((call) => `${call.toolName}(${JSON.stringify(call.input)})`)
         .join(', ');
       const prefix = message.content ? `${message.content} ` : '';
-      writeLine(streams.stdout, `[assistant] ${prefix}→ tool call ${calls}`);
+      writeLine(streams.stdout, escapeControlCharactersKeepingLines(`[assistant] ${prefix}→ tool call ${calls}`));
       continue;
     }
 
@@ -669,7 +669,7 @@ export const printSessionSummary = (session: Session, streams: CliStreams): void
     }
     const nameSuffix = message.name ? `:${message.name}` : '';
     const content = message.role === 'tool' ? stringifyValue(JSON.parse(message.content) as JsonValue) : message.content;
-    writeLine(streams.stdout, `[${message.role}${nameSuffix}] ${content}`);
+    writeLine(streams.stdout, escapeControlCharactersKeepingLines(`[${message.role}${nameSuffix}] ${content}`));
   }
 };
 
