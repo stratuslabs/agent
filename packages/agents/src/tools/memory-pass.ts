@@ -11,6 +11,7 @@ import {
   memoryEntryTokens,
   memoryEntryTrust,
   memorySupersedesField,
+  memoryValidityAt,
   sessionTaintedBy,
   sessionWriteTrust,
   supersededMemoryIdsAt,
@@ -262,6 +263,18 @@ export const createMemoryPassTools = (
         throw new Error(
           'This agent\'s memory store replaces one fact at a time, so a memory pass cannot merge several into one. '
           + 'Name one id in supersedes. Nothing was stored.',
+        );
+      }
+      // A successor past its own validUntil retires nothing
+      // (`supersededMemoryIdsAt` waits for it to be true now), and a pass has
+      // no forget to clear a wrong date away, so the save would be a
+      // retirement on the record that never happens. A fact with nothing to
+      // supersede may still be history, and saves.
+      if (replaces !== undefined && replaces.length > 0 && memoryValidityAt(fields, now()) === 'expired') {
+        throw new Error(
+          `validUntil ${fields.validUntil} has already passed, so this fact would be stored as expired and would not retire ${replaces.join(', ')}. `
+          + 'Nothing was stored. If you meant a later date, save it again with that date. To replace the old fact, save what is true now; '
+          + 'a fact about the past can be saved without supersedes.',
         );
       }
       /** The tainted labels the facts it replaces have now: the new fact is never more trusted than one of them. */
