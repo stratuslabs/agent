@@ -124,6 +124,18 @@ const missingDayOf = (text: string): string | undefined => {
 };
 
 /**
+ * The host's IANA zone, as the parenthetical after "this host's local
+ * time". A model is told the time in UTC, and nothing else it sees names
+ * the host's zone, so without this "2pm" is a different instant on a Mac
+ * in New York and on a host running UTC. Empty when the runtime reports no
+ * zone, leaving the wording as it was.
+ */
+const hostZoneNote = (): string => {
+  const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return typeof zone === 'string' && zone.length > 0 ? ` (${zone})` : '';
+};
+
+/**
  * The six `schedule.*` tools over one handle.
  *
  * Risk is split per tool, not per toolset: creating a schedule spends
@@ -140,6 +152,8 @@ const missingDayOf = (text: string): string | undefined => {
  * destination grant as they were.
  */
 export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
+  // Read once, so every description and message from one set agrees.
+  const zone = hostZoneNote();
   const create = async (
     session: Session,
     cadence: ScheduleCadence,
@@ -189,7 +203,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
         type: 'object',
         properties: {
           every: { type: 'string', description: 'Interval like "90s", "30m", "2h", "1d". Exactly one of "every" or "cron".' },
-          cron: { type: 'string', description: 'Five-field cron expression (minute hour day-of-month month day-of-week), local time. Exactly one of "every" or "cron".' },
+          cron: { type: 'string', description: `Five-field cron expression (minute hour day-of-month month day-of-week), this host's local time${zone}. Exactly one of "every" or "cron".` },
           prompt: { type: 'string', description: 'The instruction each firing runs, phrased to stand alone.' },
           destination: SCHEDULE_DESTINATION_PARAMETER,
           topLevel: TOP_LEVEL_PARAMETER,
@@ -208,7 +222,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
       parameters: {
         type: 'object',
         properties: {
-          at: { type: 'string', description: 'When to fire, ISO-8601 with a time (e.g. 2026-09-01T07:00:00, this host\'s local time unless it ends in Z or an offset). Must be in the future.' },
+          at: { type: 'string', description: `When to fire, ISO-8601 with a time (e.g. 2026-09-01T07:00:00, this host's local time${zone} unless it ends in Z or an offset). Must be in the future.` },
           prompt: { type: 'string', description: 'The instruction the firing runs, phrased to stand alone.' },
           destination: SCHEDULE_DESTINATION_PARAMETER,
           topLevel: TOP_LEVEL_PARAMETER,
@@ -220,7 +234,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
         const parsed = new Date(at);
         if (!AT_TIMESTAMP.test(at) || Number.isNaN(parsed.getTime())) {
           if (AT_DATE_ONLY.test(at) && !Number.isNaN(parsed.getTime())) {
-            throw new Error(`${at} names a day but no time. Add one, like 2026-09-01T09:00:00 for 9 AM on this host's clock, `
+            throw new Error(`${at} names a day but no time. Add one, like 2026-09-01T09:00:00 for 9 AM on this host's clock${zone}, `
               + 'or end it with Z or an offset for another zone.');
           }
           throw new Error(`Not a timestamp: "${at}". Use ISO-8601, e.g. 2026-09-01T07:00:00.`);

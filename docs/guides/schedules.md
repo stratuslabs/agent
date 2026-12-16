@@ -11,7 +11,10 @@ always-on daemon into agents that act on their own:
   day its month doesn't have, like `2031-02-30`, rather than rolled into
   the next month), with
   the prompt each firing runs and, optionally, the
-  destination its reports are pre-authorized to post to.
+  destination its reports are pre-authorized to post to. Where they say
+  local time, both tools name the host's time zone (for example
+  `America/New_York`, or `UTC` on most servers), since nothing else the
+  agent sees tells it which zone a "2 PM" would land in.
 - **`schedule.on`** — an event trigger: when a signed delivery from an
   operator-configured source passes the agent's filter, the prompt runs with
   the event appended. See [Events](./events.md#triggers).
