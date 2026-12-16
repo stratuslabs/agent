@@ -7,8 +7,10 @@ for `provider: chatgpt`, on the sign-in saved in
 `~/.stratus/chatgpt-sign-in.json` under a lock every process shares
 (`@stratusagent/state`'s `createChatGPTSignInFile`). `stratus setup` signs in
 and out under Providers > ChatGPT, through state's `runChatGPTSignIn` and
-`runChatGPTSignOut` (the CLI never imports a provider package). The model
-picker and the account in `stratus doctor` come next.
+`runChatGPTSignOut` (the CLI never imports a provider package). Setup's model
+picker lists the signed-in account's own models, and `stratus doctor` shows
+whose sign-in it is, whether it may use the plan and when its access token
+runs out.
 
 It follows OpenAI's documentation for open-source hosts
 ([ChatGPT plan usage](https://developers.openai.com/siwc/token-sharing-open-source)),
