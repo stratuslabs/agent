@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { runCli } from '../src/index.ts';
+import { STOP_SIGNALS } from '../src/interrupt.ts';
 import { SUPERVISED_ENV } from '../src/supervisor.ts';
 
 // What the service manager sees once a daemon has restarted: the process it
@@ -143,6 +145,39 @@ test('a stop the supervisor passes on after its replacement has drained still en
     assert.equal(daemon.output().split('stratusd stopped').length - 1, 2, daemon.output());
   } finally {
     daemon.end();
+  }
+});
+
+test('serve says "Press Ctrl+C to stop." only once its stop handler is in', async () => {
+  // A script or a test that sends the stop the instant it reads this line
+  // must find the handler there; one that lands first ends the process by
+  // the default action, undrained (seen on a Linux runner, a hangup sent on
+  // the line killing the daemon outright).
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-ready-line-'));
+  const controller = new AbortController();
+  const handlersWhenSaid: Record<string, number>[] = [];
+  let stdout = '';
+  const code = await runCli({
+    argv: ['serve', '--no-events', '--api-port', '0', '--no-log-file'],
+    streams: {
+      stdout: {
+        write(chunk: string) {
+          stdout += chunk;
+          if (chunk.includes('Press Ctrl+C to stop.')) {
+            handlersWhenSaid.push(Object.fromEntries(STOP_SIGNALS.map((signal) => [signal, process.listenerCount(signal)])));
+            setImmediate(() => controller.abort());
+          }
+          return true;
+        },
+      },
+      stderr: { write() { return true; } },
+    },
+    env: { homeDir: home, cwd: home, processEnv: {}, shutdownSignal: controller.signal },
+  });
+  assert.equal(code, 0, stdout);
+  assert.equal(handlersWhenSaid.length, 1, stdout);
+  for (const signal of STOP_SIGNALS) {
+    assert.ok((handlersWhenSaid[0]?.[signal] ?? 0) > 0, `no ${signal} handler yet when the line was said: ${JSON.stringify(handlersWhenSaid[0])}`);
   }
 });
 
