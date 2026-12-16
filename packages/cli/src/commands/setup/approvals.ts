@@ -11,6 +11,7 @@ import { unattendedReachParts } from '../../approvals.ts';
 import { writeLine } from '../../io.ts';
 import { packageInstalled } from '../../loaders.ts';
 import { menuPrefixWidth } from '../../prompter.ts';
+import { isSlackMemberId } from '../../slack.ts';
 import type { SetupBase } from './context.ts';
 import type { SharedSetup } from './shared.ts';
 
@@ -183,6 +184,22 @@ export const createApprovalSetup = ({
         ...(current.length > 0 ? [{ prefill: current.join(', ') }] : []),
       )).trim();
       const approvers = answer.split(',').map((value) => value.trim()).filter((value) => value.length > 0);
+      // Refused here as the Slack people step and `stratus people add` refuse
+      // it: the adapter matches whoever clicks by exact member ID, so
+      // `@dylan`, an email, a copied `<@U…>` mention or a lowercased ID names
+      // nobody, and every gated call for this agent would wait out its
+      // timeout and be denied. Back to the menu with nothing changed rather
+      // than asked again, because Enter returns the prefill, and a prefilled
+      // list from a hand-edited file would be refused on every round.
+      const notMemberIds = approvers.filter((id) => !isSlackMemberId(id));
+      if (notMemberIds.length > 0) {
+        writeLine(
+          streams.stdout,
+          `✗ ${notMemberIds.join(', ')} ${notMemberIds.length === 1 ? 'is not a member ID' : 'are not member IDs'} (they look like U0123ABCD). Nothing was saved. `
+            + 'Find one in Slack: their profile → ⋯ → Copy member ID.',
+        );
+        continue;
+      }
       const agents = { ...(state.approvals?.agents ?? {}) };
       const entry = { ...(agents[agentId] ?? {}) };
       const inheriting = state.approvals?.agents?.[agentId]?.slackApprovers === undefined;
