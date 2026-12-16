@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 
 import {
   AgentRunner,
   EventBus,
   HostRefusalError,
   InMemorySessionStore,
+  messageWithCause,
   presentableFailureText,
   type ModelProvider,
   type StratusEvent,
@@ -162,4 +164,98 @@ test('presentableFailureText cuts on whole characters', () => {
   const cut = presentableFailureText(text);
   assert.ok(cut.length <= 2_000);
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut), 'no half of an emoji');
+});
+
+/** A real `fetch` failure: a port that was listening a moment ago and no longer is. */
+const refusedFetch = async (): Promise<{ error: unknown; port: number }> => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  try {
+    await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST' });
+  } catch (error) {
+    return { error, port };
+  }
+  throw new Error('the closed port answered');
+};
+
+/** A Node system error the way the network layer makes one: a message and a `code`. */
+const systemError = (message: string, code: string): Error => Object.assign(new Error(message), { code });
+
+test('a turn whose model endpoint refused the connection says so, not only "fetch failed"', async () => {
+  const { error: thrown, port } = await refusedFetch();
+  // What fetch throws hides the reason in `cause`.
+  assert.equal((thrown as Error).message, 'fetch failed');
+  const store = new InMemorySessionStore();
+  const bus = new EventBus();
+  const failures = failureSink(bus);
+  const runner = new AgentRunner({ provider: failingWith(thrown), store, bus });
+
+  const shown = `fetch failed (connect ECONNREFUSED 127.0.0.1:${port})`;
+  await assert.rejects(
+    () => runner.run({ sessionId: 'refused-1', agent: AGENT, userMessage: 'hello' }),
+    (error: unknown) => {
+      assert.equal(error, thrown);
+      assert.equal((error as Error).message, shown);
+      return true;
+    },
+  );
+  assert.equal((await store.get('refused-1'))?.lastError, shown);
+  assert.deepEqual(failures.map((event) => event.error), [shown]);
+});
+
+test('messageWithCause names each address a refused localhost tried, once', () => {
+  // localhost is ::1 and 127.0.0.1: fetch's cause is then an AggregateError
+  // with the code and no message of its own, one error per address.
+  const tried = Object.assign(new AggregateError([
+    systemError('connect ECONNREFUSED ::1:11434', 'ECONNREFUSED'),
+    systemError('connect ECONNREFUSED 127.0.0.1:11434', 'ECONNREFUSED'),
+    systemError('connect ECONNREFUSED 127.0.0.1:11434', 'ECONNREFUSED'),
+  ], ''), { code: 'ECONNREFUSED' });
+  assert.equal(
+    messageWithCause(new TypeError('fetch failed', { cause: tried })),
+    'fetch failed (connect ECONNREFUSED ::1:11434; connect ECONNREFUSED 127.0.0.1:11434)',
+  );
+});
+
+test('messageWithCause finds the reason under an SDK\'s own wrapper of fetch', () => {
+  const fetchFailure = new TypeError('fetch failed', { cause: systemError('getaddrinfo ENOTFOUND llm.example.invalid', 'ENOTFOUND') });
+  assert.equal(
+    messageWithCause(new Error('Connection error.', { cause: fetchFailure })),
+    'Connection error. (getaddrinfo ENOTFOUND llm.example.invalid)',
+  );
+  const certificate = new TypeError('fetch failed', { cause: systemError('certificate has expired', 'CERT_HAS_EXPIRED') });
+  assert.equal(messageWithCause(certificate), 'fetch failed (certificate has expired)');
+});
+
+test('messageWithCause leaves alone a message that already says its cause, or has none worth naming', () => {
+  const refused = systemError('connect ECONNREFUSED 127.0.0.1:4123', 'ECONNREFUSED');
+  assert.equal(messageWithCause(new Error(`Could not connect: ${refused.message}`, { cause: refused })), `Could not connect: ${refused.message}`);
+  // The Anthropic SDK names the code itself, with the host.
+  const sdk = new Error('Connection to 127.0.0.1:4123 failed: ECONNREFUSED', { cause: new TypeError('fetch failed', { cause: refused }) });
+  assert.equal(messageWithCause(sdk), 'Connection to 127.0.0.1:4123 failed: ECONNREFUSED');
+  // A cause without a code is a program's own wrapping, not the network's reason.
+  assert.equal(messageWithCause(new Error('Provider failed', { cause: new Error('a whole response body') })), 'Provider failed');
+  assert.equal(messageWithCause(new Error('plain')), 'plain');
+  assert.equal(messageWithCause('a string'), 'a string');
+  const loop = new Error('loops') as Error & { cause?: unknown };
+  loop.cause = loop;
+  assert.equal(messageWithCause(loop), 'loops');
+});
+
+test('a secret in the cause is masked like one in the message', async () => {
+  const secret = 'sk-live-cafe0123456789abcdef0123456789';
+  const thrown = new TypeError('fetch failed', { cause: systemError(`getaddrinfo ENOTFOUND ${secret}.example.invalid`, 'ENOTFOUND') });
+  const store = new InMemorySessionStore();
+  const runner = new AgentRunner({ provider: failingWith(thrown), store, failureSecrets: async () => [secret] });
+  await assert.rejects(
+    () => runner.run({ sessionId: 'mask-cause-1', agent: AGENT, userMessage: 'hello' }),
+    (error: Error) => {
+      assert.match(error.message, /^fetch failed \(getaddrinfo ENOTFOUND /);
+      assert.ok(!error.message.includes(secret), error.message);
+      return true;
+    },
+  );
+  assert.ok(!((await store.get('mask-cause-1'))?.lastError ?? '').includes(secret));
 });

@@ -307,6 +307,65 @@ const withText = (error: Error, message: string, stack: string | undefined): Err
   }
 };
 
+/** How far down an error's `cause` chain the reason is looked for: an SDK's wrapper of fetch puts it two levels down. */
+const CAUSE_DEPTH = 4;
+
+/** The most of an AggregateError's errors named, one per address a connection tried. */
+const MAX_CAUSES_NAMED = 4;
+
+const codeOf = (error: Error): string | undefined => {
+  const { code } = error as { code?: unknown };
+  return typeof code === 'string' && code !== '' ? code : undefined;
+};
+
+/**
+ * An error's message, with the reason the network layer gave for it when
+ * the message leaves that out. Node's `fetch` throws `fetch failed` and
+ * keeps why on `cause`: connection refused, a host name that doesn't
+ * resolve, an expired or self-signed certificate, a connect timeout. An
+ * SDK wrapping fetch ("Connection error.") keeps it one level further
+ * down. Without it, a person whose local model server isn't running is told
+ * only that something failed.
+ *
+ * The reason is the first cause down the chain with a string `code`, which
+ * is how Node's system errors and undici's own errors mark themselves; a
+ * cause without one is a program's own wrapping, and its text is left out.
+ * A connection to `localhost` tries each of its addresses, so its cause is
+ * an AggregateError with the code and no message of its own: each address's
+ * error is named instead, once each. A reason the message already says is
+ * not said again, nor one whose code it already names (the Anthropic SDK's
+ * own "Connection to api.anthropic.com failed: ENOTFOUND"). Anything not an
+ * Error is its `String()`.
+ */
+export const messageWithCause = (error: unknown): string => {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  const seen = new Set<unknown>([error]);
+  let cause: unknown = error.cause;
+  for (let depth = 0; depth < CAUSE_DEPTH && cause instanceof Error && !seen.has(cause); depth += 1) {
+    seen.add(cause);
+    const code = codeOf(cause);
+    if (code !== undefined) {
+      if (error.message.includes(code)) {
+        return error.message;
+      }
+      const parts = cause instanceof AggregateError
+        ? cause.errors.map((inner: unknown) => (inner instanceof Error ? inner.message.trim() : ''))
+        : [];
+      const named: string[] = [];
+      for (const text of parts.some((part) => part !== '') ? parts : [cause.message.trim()]) {
+        if (text !== '' && !named.includes(text) && !error.message.includes(text)) {
+          named.push(text);
+        }
+      }
+      return named.length === 0 ? error.message : `${error.message} (${named.slice(0, MAX_CAUSES_NAMED).join('; ')})`;
+    }
+    cause = cause.cause;
+  }
+  return error.message;
+};
+
 /**
  * The most of a turn's failure text a person is shown. The text is posted
  * to the conversation as the failure, stored on the turn and logged, and
@@ -390,8 +449,9 @@ export const presentableFailureText = (text: string): string => {
 };
 
 /**
- * A failed turn's error and the text a person is shown for it: every one
- * of `secrets` masked (`redactSecrets`), then made presentable
+ * A failed turn's error and the text a person is shown for it: its message
+ * with the network's reason when it leaves that out (`messageWithCause`),
+ * every one of `secrets` masked (`redactSecrets`), then made presentable
  * (`presentableFailureText`), masked first so a cut can never leave part
  * of a secret showing. An Error is changed in place where it can be
  * (`withText`), so its class and identity survive: a refusal still reads
@@ -407,7 +467,7 @@ export const presentedFailure = (
   const values = [...secrets];
   const shown = (text: string): string => presentableFailureText(redactSecrets(text, values));
   if (error instanceof Error) {
-    const presented = withText(error, shown(error.message), redactedStack(error, values));
+    const presented = withText(error, shown(messageWithCause(error)), redactedStack(error, values));
     return { error: presented, text: presented.message };
   }
   const text = String(error);

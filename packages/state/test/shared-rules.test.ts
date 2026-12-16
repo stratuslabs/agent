@@ -232,6 +232,21 @@ test('probeProviderModel sends an OpenAI-compatible run its own shape and judges
   assert.deepEqual(offline, { status: 'no answer', detail: 'fetch failed' });
 });
 
+test('the key and model checks say why fetch failed, not only that it did', async () => {
+  // How fetch fails: the reason is on `cause`, a Node error with a code.
+  const failing = (message: string, code: string) => async (): Promise<Response> => {
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error(message), { code }) });
+  };
+  assert.deepEqual(
+    await probeProviderModel('openai', 'sk', 'llama', 'http://127.0.0.1:11434/v1', failing('connect ECONNREFUSED 127.0.0.1:11434', 'ECONNREFUSED')),
+    { status: 'no answer', detail: 'fetch failed (connect ECONNREFUSED 127.0.0.1:11434)' },
+  );
+  assert.deepEqual(
+    await verifyProviderKey('anthropic', 'sk-ant', 'https://llm.example.invalid', failing('getaddrinfo ENOTFOUND llm.example.invalid', 'ENOTFOUND')),
+    { status: 'unreachable', detail: 'fetch failed (getaddrinfo ENOTFOUND llm.example.invalid)' },
+  );
+});
+
 test('probeProviderModel judges a 429 that says the account has no credit, not a plain rate limit', async () => {
   const answer = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status });
 
