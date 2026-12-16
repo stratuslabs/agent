@@ -79,6 +79,22 @@ export const watchOutputReader = (stream: OutputErrorSource): AbortSignal => {
   return readerGone.signal;
 };
 
+/**
+ * Text Stratus did not write, shown over several lines: an agent's reply, or
+ * what a tool handed back. Line breaks and tabs stay, since they give a
+ * reply its paragraphs and a code block its indentation. Every other
+ * control character is spelled out as {@link escapeControlCharacters} does,
+ * so an escape sequence a model was steered into writing can't hide words,
+ * forge a link or reach the clipboard. A CRLF reads as one break. A CR on
+ * its own is spelled out: it sends the cursor back to the start of the line,
+ * and what follows overwrites what the line said.
+ */
+export const escapeControlCharactersKeepingLines = (text: string): string =>
+  text
+    .split(/\r?\n/)
+    .map((line) => line.split('\t').map(escapeControlCharacters).join('\t'))
+    .join('\n');
+
 export const stringifyValue = (value: JsonValue): string => {
   if (typeof value === 'string') {
     return value;

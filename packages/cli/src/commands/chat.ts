@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { RunAbortedError, type Session } from '@stratusagent/core';
+import { escapeControlCharacters, RunAbortedError, type Session } from '@stratusagent/core';
 import { defaultPosture, unflaggedApprovals } from '../trusted-config.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { formatEvent } from '../events.ts';
 import { interruptedExitCode, STOP_SIGNALS, stopTurnOnInterrupt } from '../interrupt.ts';
-import { writeError, writeLine } from '../io.ts';
+import { escapeControlCharactersKeepingLines, writeError, writeLine } from '../io.ts';
 import { defaultApprovalMode, type ParsedChatCommand } from '../parse.ts';
 import { stratusHeaderLines } from '../prompter.ts';
 import { noAgentToRun, resolveRuntimeConfig, warnOnCredentialOverride, warnOnSkippedConfig, warnOnUntrustedConfig, createAgentRuntime } from '../runtime.ts';
@@ -265,7 +265,7 @@ export const runChat = async (
         } else {
           session = await runner.resume({ sessionId, userMessage: line, runtime: runtimeContext, signal: stop.signal });
         }
-        writeLine(streams.stdout, `${bold(`${agent.name} ›`)} ${lastAssistantReply(session)}`);
+        writeLine(streams.stdout, `${bold(`${escapeControlCharacters(agent.name)} ›`)} ${escapeControlCharactersKeepingLines(lastAssistantReply(session))}`);
       } catch (error) {
         if (!(stoppedBy !== undefined && error instanceof RunAbortedError)) {
           writeError(streams.stderr, error instanceof Error ? error.message : String(error));
