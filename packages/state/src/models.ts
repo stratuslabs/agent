@@ -15,11 +15,16 @@ import {
 /**
  * Shown when live model listing is unavailable: a Claude subscription token
  * cannot call the models endpoint, and neither can an offline machine.
+ * The current models on Claude's models overview come first (the default
+ * leads), then the earlier ones still served. Limited-access models are
+ * left out: most accounts can't run them. Any other id can still be typed.
  */
 export const KNOWN_CLAUDE_MODELS = [
   'claude-opus-5-5',
-  'claude-fable-5-1',
+  'claude-fable-5-2',
   'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+  'claude-fable-5-1',
   'claude-opus-5',
   'claude-sonnet-5',
   'claude-haiku-4-5',
@@ -32,16 +37,23 @@ export const KNOWN_CLAUDE_MODELS = [
  * can call lists it — a ChatGPT sign-in lives inside codex's own auth
  * store, and even an API key's /models listing answers for the platform,
  * not the harness. So codex model discovery is this list, the same way a
- * Claude subscription falls back to the known Claude lineup.
+ * Claude subscription falls back to the known Claude lineup. It is the
+ * bundled codex CLI's own catalog: the entries it lists (not the hidden
+ * ones), in its priority order. Recheck it when the codex SDK is bumped.
  */
 export const KNOWN_CODEX_MODELS = [
-  'gpt-5.5',
+  'gpt-6.3-astra',
+  'gpt-6.2-sol',
+  'gpt-6.2-astra',
+  'gpt-6.1-terra',
+  'gpt-6.1-sol',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6-luna',
   'gpt-5.6-sol',
-  'gpt-5.6-luna',
   'gpt-5.6-terra',
-  'gpt-5.4',
-  'gpt-5.4-mini',
-  'gpt-5.2',
+  'gpt-5.6-luna',
+  'gpt-5.5',
 ];
 
 // Model ids that cannot serve /chat/completions and must not become the
