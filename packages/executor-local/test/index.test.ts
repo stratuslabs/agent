@@ -270,15 +270,21 @@ test('local command executor preserves utf-8 characters split across stdout chun
   assert.equal(output.stdout, '😀');
 });
 
-test('output past maxOutputBytes is dropped as it arrives, on a character boundary', async () => {
-  // 'é' is two bytes, so a 1001-byte cap lands inside one: the kept text is
-  // exactly 500 of them, no U+FFFD, and the flag says the rest was dropped.
+/** The note a cut stream carries where its middle was left out. */
+const cutNote = (bytes: number): string =>
+  `\n[Stratus: ${bytes.toLocaleString('en-US')} bytes of this output were cut here. Its start and its end are kept.]\n`;
+
+test('output past maxOutputBytes keeps its start and its end, each cut between characters', async () => {
+  // 'é' is two bytes. A 1001-byte cap keeps 501 bytes of the start, which
+  // ends inside an 'é', and 500 of the end, which starts inside one (the
+  // 'z' makes the total odd): both cuts drop the half character, and the
+  // note says how many bytes went.
   const tool = defineLocalCommandTool({
     name: 'flood',
     createCommand() {
       return {
         command: process.execPath,
-        args: ['-e', 'process.stdout.write("é".repeat(3000)); process.stderr.write("short")'],
+        args: ['-e', 'process.stdout.write("é".repeat(3000) + "z"); process.stderr.write("short")'],
         maxOutputBytes: 1001,
       };
     },
@@ -289,10 +295,12 @@ test('output past maxOutputBytes is dropped as it arrives, on a character bounda
 
   assert.equal(result.ok, true);
   const output = result.output as Record<string, unknown>;
-  assert.equal(output.stdout, 'é'.repeat(500));
+  assert.equal(output.stdout, `${'é'.repeat(250)}${cutNote(5002)}${'é'.repeat(249)}z`);
   assert.equal(output.stdoutTruncated, true);
+  assert.equal(output.stdoutCutBytes, 5002);
   assert.equal(output.stderr, 'short');
   assert.equal(output.stderrTruncated, false);
+  assert.equal('stderrCutBytes' in output, false);
 });
 
 test('the executor’s own cap applies when the invocation sets none', async () => {
@@ -311,8 +319,39 @@ test('the executor’s own cap applies when the invocation sets none', async () 
 
   assert.equal(result.ok, true);
   const output = result.output as Record<string, unknown>;
-  assert.equal(output.stdout, 'x'.repeat(1000));
+  assert.equal(output.stdout, `${'x'.repeat(500)}${cutNote(4000)}${'x'.repeat(500)}`);
   assert.equal(output.stdoutTruncated, true);
+  assert.equal(output.stdoutCutBytes, 4000);
+});
+
+test('a long output keeps its last lines, where a build says how it ended, failed or not', async () => {
+  const script = (exit: number) => [
+    'for (let i = 1; i <= 40000; i += 1) process.stdout.write(i + "\\n");',
+    'process.stdout.write("Tests: 3 failed, 997 passed\\n");',
+    'for (let i = 1; i <= 40000; i += 1) process.stderr.write("warning " + i + "\\n");',
+    'process.stderr.write("error: cannot find module ./config\\n");',
+    `process.exitCode = ${exit};`,
+  ].join(' ');
+  for (const exit of [0, 1]) {
+    const tool = defineLocalCommandTool({
+      name: 'build',
+      createCommand: () => ({ command: process.execPath, args: ['-e', script(exit)], maxOutputBytes: 2000 }),
+    });
+    const result = await createLocalCommandExecutor().execute({ id: 'call-build', toolName: 'build', input: {} }, tool, session);
+    assert.equal(result.ok, exit === 0, JSON.stringify(result).slice(0, 300));
+    const output = result.output as Record<string, unknown>;
+    const stdout = String(output.stdout);
+    const stderr = String(output.stderr);
+    assert.ok(stdout.startsWith('1\n2\n3\n'), stdout.slice(0, 40));
+    assert.ok(stdout.endsWith('40000\nTests: 3 failed, 997 passed\n'), stdout.slice(-60));
+    assert.ok(stderr.endsWith('error: cannot find module ./config\n'), stderr.slice(-60));
+    // Everything left out is counted, and the note is the only addition.
+    const shown = stdout.split(/\n\[Stratus: [\d,]+ bytes of this output were cut here\. Its start and its end are kept\.\]\n/);
+    assert.equal(shown.length, 2, 'one note');
+    const total = Array.from({ length: 40000 }, (_, i) => `${i + 1}\n`).join('').length + 'Tests: 3 failed, 997 passed\n'.length;
+    assert.equal(output.stdoutCutBytes, total - Buffer.byteLength(shown.join(''), 'utf8'));
+    assert.ok(Buffer.byteLength(shown.join(''), 'utf8') <= 2000);
+  }
 });
 
 test('local command executor kills the child when the turn aborts', async () => {
@@ -623,7 +662,7 @@ test('a settleTrust that never settles labels external and still returns the res
   assert.ok(Date.now() - started < 10_000);
 });
 
-test('values named in redact never reach a result, whether the command succeeds, fails or times out, or is cut short', async () => {
+test('values named in redact never reach a result, whether the command succeeds, fails or times out', async () => {
   const secret = 'tok-0123456789abcdef';
   const run = async (script: string, extra: { maxOutputBytes?: number; timeoutMs?: number } = {}) => {
     const tool = defineLocalCommandTool({
@@ -656,15 +695,41 @@ test('values named in redact never reach a result, whether the command succeeds,
   assert.equal(out(timedOut).timedOut, true);
   assert.equal(out(timedOut).stdout, '[redacted]\n');
 
-  // A cap that lands inside the printed key: what was kept of it goes too.
-  const cut = await run('process.stdout.write("0123456789" + process.env.SECRET)', { maxOutputBytes: 25 });
-  assert.equal(out(cut).stdoutTruncated, true);
-  assert.equal(out(cut).stdout, '0123456789[redacted]');
-  // Three characters or fewer of it stay: no more than a key's kind tells.
-  const stub = await run('process.stdout.write("0123456789" + process.env.SECRET)', { maxOutputBytes: 13 });
-  assert.equal(out(stub).stdout, '0123456789tok');
-
   // Output without the value is untouched.
   const clean = await run('console.log("nothing here")');
   assert.equal(out(clean).stdout, 'nothing here\n');
+});
+
+test('a key the output cap cuts is masked on either side of the cut', async () => {
+  const secret = 'tok-0123456789abcdef';
+  const run = async (script: string, maxOutputBytes: number) => {
+    const tool = defineLocalCommandTool({
+      name: 'leaky.cut',
+      createCommand: () => ({
+        command: process.execPath,
+        args: ['-e', script],
+        env: { SECRET: secret },
+        redact: [secret],
+        maxOutputBytes,
+      }),
+    });
+    return createLocalCommandExecutor().execute({ id: 'call-leak-cut', toolName: 'leaky.cut', input: {} }, tool, session);
+  };
+  const out = (result: { output: unknown }) => result.output as Record<string, unknown>;
+
+  // A cap that lands inside the printed key: what was kept of it goes too,
+  // on either side of the cut. 40 bytes under a 30-byte cap keep 15 of the
+  // start, ending in 'tok-0', and 15 of the end, starting with 'bcdef'.
+  const cut = await run('process.stdout.write("0123456789" + process.env.SECRET + "0123456789")', 30);
+  assert.equal(out(cut).stdoutTruncated, true);
+  assert.equal(out(cut).stdout, `0123456789[redacted]${cutNote(10)}[redacted]0123456789`);
+  // The key whole on one side of the cut goes as anywhere else.
+  const before = await run('process.stdout.write(process.env.SECRET + "x".repeat(60))', 40);
+  assert.equal(out(before).stdout, `[redacted]${cutNote(40)}${'x'.repeat(20)}`);
+  const after = await run('process.stdout.write("x".repeat(60) + process.env.SECRET)', 40);
+  assert.equal(out(after).stdout, `${'x'.repeat(20)}${cutNote(40)}[redacted]`);
+  // Three characters or fewer of it stay, at either edge: no more than a
+  // key's kind, or its last three, tells.
+  const stub = await run('process.stdout.write("0123456789" + process.env.SECRET + "0123456789")', 26);
+  assert.equal(out(stub).stdout, `0123456789tok${cutNote(14)}def0123456789`);
 });

@@ -124,13 +124,24 @@ const asNumber = (value: JsonValue | undefined, fallback: number): number =>
 const asStrings = (value: JsonValue | undefined, fallback: string[]): string[] =>
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : fallback;
 
-// The executor already stopped keeping the stream at `maxBytes` (see
-// `maxOutputBytes` on the invocation below), so the text arriving here is
-// within the cap and `dropped` is how we know the command wrote more. The
-// byte check stays for an executor that does not honor the cap. It cuts
-// bytes, as the cap counts them, and the decoder holds back a character
-// the cut lands inside rather than leaving half of it in the result.
-const truncate = (value: string, maxBytes: number, dropped: boolean): { text: string; truncated: boolean } => {
+// The executor cuts each stream at `maxBytes` itself (see `maxOutputBytes`
+// on the invocation below). The built-in one keeps a cut stream's start and
+// end with a note between them and says how much it left out (`cutBytes`),
+// so that text is already what the model should see. An executor that
+// kept only the start says so with `dropped` alone, and gets the marker
+// here. The byte check stays for an executor that does not honor the cap.
+// It cuts bytes, as the cap counts them, and the decoder holds back a
+// character the cut lands inside rather than leaving half of it in the
+// result.
+const truncate = (
+  value: string,
+  maxBytes: number,
+  dropped: boolean,
+  cutBytes: number | undefined,
+): { text: string; truncated: boolean } => {
+  if (typeof cutBytes === 'number') {
+    return { text: value, truncated: true };
+  }
   if (!dropped && Buffer.byteLength(value, 'utf8') <= maxBytes) {
     return { text: value, truncated: false };
   }
@@ -918,8 +929,8 @@ export const createShellTool = (config: JsonObject = {}, options: ShellToolOptio
       : {}),
     parseResult(result: LocalCommandExecution, context): JsonValue {
       const maxOutputBytes = maxOutputBytesFor(config, context.session);
-      const stdout = truncate(result.stdout, maxOutputBytes, result.stdoutTruncated);
-      const stderr = truncate(result.stderr, maxOutputBytes, result.stderrTruncated);
+      const stdout = truncate(result.stdout, maxOutputBytes, result.stdoutTruncated, result.stdoutCutBytes);
+      const stderr = truncate(result.stderr, maxOutputBytes, result.stderrTruncated, result.stderrCutBytes);
       return {
         stdout: stdout.text,
         stderr: stderr.text,
