@@ -5768,6 +5768,56 @@ test('an inline code span too long for one message is never given delimiters of 
   }
 });
 
+test('a paragraph longer than one message is cut between words', async () => {
+  // With no newline to cut at, the cut used to fall at exactly 4,000
+  // characters wherever that was, so a word arrived split across two
+  // messages: its first letters ending one and the rest starting the next.
+  const words = Array.from({ length: 900 }, (_, index) => `word${index}`);
+  const known = new Set(words);
+  const reply = words.join(' ');
+  const chunks = await replyInThread(reply);
+
+  assert.ok(chunks.length >= 2, `expected more than one message, got ${chunks.length}`);
+  assert.equal(chunks.join(''), reply, 'chunks must reassemble exactly');
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 4000, `chunk is ${chunk.length} characters`);
+    assert.ok(!/^\s/.test(chunk), `a message starts with a space: ${JSON.stringify(chunk.slice(0, 10))}`);
+    for (const piece of chunk.trim().split(' ')) {
+      assert.ok(known.has(piece), `a message holds part of a word: ${JSON.stringify(piece)}`);
+    }
+  }
+});
+
+test('a space inside a snippet or a link that fits is not where a message ends', async () => {
+  // The last space before the limit sat inside an inline code span, and
+  // then inside a link's label, each of which ended before the limit. The
+  // cut at the limit carried each one whole; a cut at that space left half
+  // a snippet or half a link in each message.
+  const tail = 'x'.repeat(500);
+  const snippet = await replyInThread(`${'a '.repeat(300)}\`${'word '.repeat(650)}\`${tail}`);
+  assert.ok(snippet.length >= 2);
+  for (const chunk of snippet) {
+    assert.equal((chunk.match(/`/g) ?? []).length % 2, 0, `a message holds half a snippet: …${chunk.slice(-20)}`);
+  }
+
+  const link = await replyInThread(`${'a '.repeat(300)}[${'word '.repeat(650).trim()}](https://example.com/page)${tail}`);
+  assert.ok(link.length >= 2);
+  for (const chunk of link) {
+    assert.equal((chunk.match(/</g) ?? []).length, (chunk.match(/>/g) ?? []).length, `a message holds half a link: …${chunk.slice(-20)}`);
+  }
+  assert.ok(link[0]?.includes('<https://example.com/page|word '), 'the link arrives whole in the first message');
+});
+
+test('a token longer than half a message is still cut within the limit', async () => {
+  // A space only near the start leaves nothing worth sending before it,
+  // so the cut falls where it did before: at the limit, whole characters.
+  const reply = `see ${'x'.repeat(5000)}`;
+  const chunks = await replyInThread(reply);
+
+  assert.equal(chunks.join(''), reply);
+  assert.equal(chunks[0]?.length, 4000);
+});
+
 test('a long fenced log that opens with an underlined title is not mistaken for a table', async () => {
   const lines = Array.from({ length: 400 }, (_, index) => `entry ${index}: something happened`);
   const chunks = await replyInThread(`\`\`\`\nBuild log\n─────────\n${lines.join('\n')}\n\`\`\``);

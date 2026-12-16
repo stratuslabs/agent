@@ -24,7 +24,7 @@ import {
   type TrustLevel,
 } from '@stratusagent/core';
 
-import { codeRunsOf, toSlackMrkdwn } from './mrkdwn.ts';
+import { type CodeRun, codeRunsOf, toSlackMrkdwn } from './mrkdwn.ts';
 import { neutralizeMentions, sanitizePostBlocks } from './posts.ts';
 import { slackErrorCode } from './slack-errors.ts';
 import { textingParts } from './texts.ts';
@@ -1822,14 +1822,47 @@ const outsideSlackMarkup = (text: string, cut: number): number => {
   return open;
 };
 
+/**
+ * Where a cut between words falls in the first message of `text`: just
+ * after the last space or tab past half of it, so the space stays with the
+ * first message and the parts still reassemble to exactly the reply.
+ * Undefined when there is none. A space inside a code run or a piece of
+ * Slack markup (`<url|label>`) is not a break between words: the cut at the
+ * limit may carry a snippet or a link that ends before it whole, where a
+ * cut at that space would leave half of it in each message. Each position
+ * is marked once, so this stays linear in the window.
+ */
+const wordBreakIn = (text: string, runs: readonly CodeRun[]): number | undefined => {
+  const limit = Math.min(text.length, SLACK_MAX_MESSAGE_CHARS);
+  const inside = new Uint8Array(limit);
+  const hold = (start: number, end: number): void => {
+    if (start + 1 < limit) {
+      inside.fill(1, start + 1, Math.min(limit, end));
+    }
+  };
+  for (const run of runs) {
+    hold(run.start, run.end);
+  }
+  for (const markup of text.slice(0, SLACK_MAX_MESSAGE_CHARS * 2).matchAll(/<[^<>\n]*>/g)) {
+    hold(markup.index, markup.index + markup[0].length);
+  }
+  for (let at = limit - 1; at > SLACK_MAX_MESSAGE_CHARS / 2; at -= 1) {
+    if ((text[at] === ' ' || text[at] === '\t') && inside[at] === 0) {
+      return at + 1;
+    }
+  }
+  return undefined;
+};
+
 const truncateForSlack = (text: string): string =>
   text.length <= SLACK_MAX_MESSAGE_CHARS
     ? text
     : `${text.slice(0, safeCutIndex(text, SLACK_MAX_MESSAGE_CHARS - 1))}…`;
 
 /**
- * Text as however many messages Slack's limit makes it, never leaving a
- * code block broken across the cut. A cut blind to fences ended one
+ * Text as however many messages Slack's limit makes it, cut at a line or
+ * between words where it can, and never leaving a code block broken
+ * across the cut. A cut blind to fences ended one
  * message on an unterminated block and started the next mid-block, where
  * Slack read the rest of somebody's log as prose — every `*` and `_` in it
  * formatting. So a cut that would land inside a code run moves in front of
@@ -1843,17 +1876,23 @@ const splitForSlack = (text: string): string[] => {
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > SLACK_MAX_MESSAGE_CHARS) {
-    // Prefer a newline break inside the window; fall back to a hard cut.
-    const window = rest.slice(0, SLACK_MAX_MESSAGE_CHARS);
-    const newline = window.lastIndexOf('\n');
-    const cut = newline > SLACK_MAX_MESSAGE_CHARS / 2 ? newline : safeCutIndex(rest, SLACK_MAX_MESSAGE_CHARS);
     // Scanned two messages deep, not to the end: rescanning the whole rest
     // for every chunk made a megabyte reply quadratic on the event loop. A
     // fence that closes past the window still reads as open to its end,
     // which is what it is here; an inline span that does is longer than a
     // message, and is cut as text either way.
-    const run = codeRunsOf(rest.slice(0, SLACK_MAX_MESSAGE_CHARS * 2))
-      .find((candidate) => candidate.start < cut && cut < candidate.end);
+    const runs = codeRunsOf(rest.slice(0, SLACK_MAX_MESSAGE_CHARS * 2));
+    // Prefer a newline break inside the window, then the end of a word,
+    // and only then a hard cut. Without the middle step a paragraph longer
+    // than half a message was cut at the limit wherever that fell, and a
+    // word arrived in two halves, one ending a message and one starting
+    // the next.
+    const window = rest.slice(0, SLACK_MAX_MESSAGE_CHARS);
+    const newline = window.lastIndexOf('\n');
+    const cut = newline > SLACK_MAX_MESSAGE_CHARS / 2
+      ? newline
+      : wordBreakIn(rest, runs) ?? safeCutIndex(rest, SLACK_MAX_MESSAGE_CHARS);
+    const run = runs.find((candidate) => candidate.start < cut && cut < candidate.end);
     if (run !== undefined && run.start > SLACK_MAX_MESSAGE_CHARS / 4) {
       chunks.push(rest.slice(0, run.start).replace(/\n+$/, ''));
       rest = rest.slice(run.start);
