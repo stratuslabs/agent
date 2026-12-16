@@ -13,6 +13,7 @@ import {
   messagesAfterOverheard,
   promptTextOf,
 } from '@stratusagent/core';
+import { createOpenAICompatibleToolNameMapping } from './tool-names.ts';
 
 // ---------------------------------------------------------------------------
 // Hosted-loop provider helpers
@@ -149,37 +150,18 @@ export const hasHostedToolSideEffects = (error: unknown): boolean =>
   typeof error === 'object' && error !== null
   && (error as Record<PropertyKey, unknown>)[HOSTED_SIDE_EFFECTS] === true;
 
-// MCP tool names must match ^[a-zA-Z0-9_-]{1,64}$, so kernel names like
-// "demo.echo" are flattened; the original name travels with the caller.
-const sanitizeMcpToolName = (name: string): string => {
-  const cleaned = name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-  return cleaned.length > 0 ? cleaned : 'tool';
-};
-
 /**
  * The MCP name each kernel tool is bridged under, keyed by the kernel's
- * own dotted name.
+ * own dotted name: the request adapters' rule (`tool-names.ts`), since MCP
+ * tool names have the same shape as OpenAI function names.
  *
  * Exported because the mapping is needed in two directions and must not be
  * derived twice: a bridge registers tools under these names, and streamed
  * deltas arrive carrying them and have to be reported back to the kernel in
- * its own naming. A second copy of the dedup rule would drift the first
- * time two tools sanitize alike.
+ * its own naming.
  */
-export const bridgedToolNames = (descriptors: readonly ToolDescriptor[]): Map<string, string> => {
-  const used = new Set<string>();
-  const byKernelName = new Map<string, string>();
-  for (const descriptor of descriptors) {
-    const base = sanitizeMcpToolName(descriptor.name);
-    let name = base;
-    for (let suffix = 2; used.has(name); suffix += 1) {
-      name = `${base.slice(0, 60)}_${suffix}`;
-    }
-    used.add(name);
-    byKernelName.set(descriptor.name, name);
-  }
-  return byKernelName;
-};
+export const bridgedToolNames = (descriptors: readonly ToolDescriptor[]): Map<string, string> =>
+  createOpenAICompatibleToolNameMapping(descriptors).toWire;
 
 /**
  * A session rendered as one prompt string for a harness that takes a single

@@ -36,14 +36,16 @@ import {
   DEFAULT_OPENAI_BASE_URL,
   DEFAULT_REQUEST_TIMEOUT_MS,
   asSent,
-  createOpenAICompatibleToolNameMapping,
   headerSecrets,
   inFixedToolOrder,
   overflowedContext,
-  toWireToolName,
   withoutTrailingSlashes,
-  type OpenAICompatibleToolNameMapping,
 } from './chat-completions.ts';
+import {
+  createOpenAICompatibleToolNameMapping,
+  toWireToolName,
+  type OpenAICompatibleToolNameMapping,
+} from './tool-names.ts';
 
 export interface OpenAIResponsesProviderConfig {
   model: string;
