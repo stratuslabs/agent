@@ -401,6 +401,43 @@ test('a link holds its whole address and label, whatever characters they have', 
   }
 });
 
+test('an image goes out as a link to it, and a link around an image as a link with its text', () => {
+  // Slack shows no images in text, and its `<url|label>` has nothing to say
+  // one with. Read as a link, `![chart](…)` left its `!` standing in front,
+  // and a README badge — an image inside a link — lost the outer link, so
+  // the reader got half-converted Markdown with a link to the badge picture.
+  converts([
+    ['![chart](https://example.com/a.png)', '<https://example.com/a.png|chart>'],
+    ['Done![chart](https://example.com/a.png)', 'Done<https://example.com/a.png|chart>'],
+    ['Wow!! ![chart](https://example.com/a.png)', 'Wow!! <https://example.com/a.png|chart>'],
+    // One `!` is the image's; any before it are the text's.
+    ['!![chart](https://example.com/a.png)', '!<https://example.com/a.png|chart>'],
+    ['[![build](https://img.example/b.svg)](https://ci.example/run)', '<https://ci.example/run|build>'],
+    ['see [![build](https://img.example/b.svg) passing](https://ci.example/run) now', 'see <https://ci.example/run|build passing> now'],
+    ['[![a](https://img.example/a.svg)](https://a.example) [![b](https://img.example/b.svg)](https://b.example)', '<https://a.example|a> <https://b.example|b>'],
+    ['# Results ![chart](https://example.com/a.png)', '*Results <https://example.com/a.png|chart>*'],
+    ['**![chart](https://example.com/a.png)**', '*<https://example.com/a.png|chart>*'],
+    // A link may sit in an image's text too, and goes out as its words.
+    ['![a [b](https://one.example) c](https://two.example/p.png)', '<https://two.example/p.png|a b c>'],
+    // A marker pairs across the edge of an image's text no more than across
+    // a link's, so the image inside still goes out as its words.
+    ['[**x ![a**](https://img.example/b.svg)](https://ci.example/run)', '<https://ci.example/run|**x a**>'],
+    // A label may hold brackets that pair, as Markdown's may.
+    ['[see [1]](https://x.example/y)', '<https://x.example/y|see [1]>'],
+    // Unchanged: a `!` that is not an image's, an escaped one, an image
+    // with nothing to show (its address stays visible, as an empty link's
+    // does), one that is no link at all, and a link inside a link, where
+    // the inner one is the link, as Markdown has it.
+    ['Wow! [docs](https://example.com)', 'Wow! <https://example.com|docs>'],
+    ['\\![chart](https://example.com/a.png)', '\\!<https://example.com/a.png|chart>'],
+    ['![](https://example.com/a.png)', '![](https://example.com/a.png)'],
+    ['![chart](notaurl)', '![chart](notaurl)'],
+    ['`!`[a](https://example.com)', '`!`<https://example.com|a>'],
+    ['[a [b](https://one.example)](https://two.example)', '[a <https://one.example|b>](https://two.example)'],
+    ['[outer [inner](https://h/x)', '[outer <https://h/x|inner>'],
+  ]);
+});
+
 test('a destination is an address, and its characters are not markup', () => {
   // A `*` in a path is part of the path. Left pairable it closed the bold
   // run that opened before the link, and the address went out as
@@ -476,6 +513,23 @@ test('link candidates with parentheses after them convert in linear time', () =>
     `${'[x](https://h/ a'.repeat(16_000)}${')'.repeat(16_000)}`,
     `${'[x](https://h/('.repeat(16_000)}`,
     `${'[x](https://h/`(`'.repeat(16_000)}${')'.repeat(16_000)}`,
+  ]) {
+    const started = cpuNow();
+    toSlackMrkdwn(reply);
+    const elapsed = cpuNow() - started;
+    assert.ok(elapsed < 2_000, `${reply.slice(0, 20)}… took ${Math.round(elapsed)} ms`);
+  }
+});
+
+test('images convert in linear time, under headings and nested in links', () => {
+  // Each image leaves an edit for the text before it. A heading copying
+  // every edit in the reply to add its own made a reply of image headings
+  // quadratic: 8,000 of them took eleven seconds of the adapter's loop.
+  for (const reply of [
+    '# ![a](https://x/a)\n'.repeat(8_000),
+    `${'[!['.repeat(8_000)}a${'](https://i/x)](https://l/y)'.repeat(8_000)}`,
+    `${'!['.repeat(8_000)}a${'](https://i/x)'.repeat(8_000)}`,
+    '[![b](https://i/x)](https://l/y) '.repeat(8_000),
   ]) {
     const started = cpuNow();
     toSlackMrkdwn(reply);

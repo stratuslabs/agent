@@ -556,7 +556,27 @@ interface Link {
   readonly destination: string;
   /** Every token the link's own syntax accounts for, so rendering skips them. */
   readonly through: number;
+  /** `![alt](address)`: its `!` ends the text token before the `[`. */
+  readonly image: boolean;
 }
+
+/**
+ * Whether the `[` at `opener` opens an image: the text right before it
+ * ends in a `!` that no backslash escapes. Counted, because escaping is a
+ * matter of parity: in `\\![a](u)` the backslashes escape each other and
+ * the `!` is the image's.
+ */
+const opensImage = (tokens: readonly Token[], opener: number): boolean => {
+  const before = tokens[opener - 1];
+  if (before?.kind !== 'text' || !before.text.endsWith('!')) {
+    return false;
+  }
+  let slashes = 0;
+  while (before.text[before.text.length - 2 - slashes] === '\\') {
+    slashes += 1;
+  }
+  return slashes % 2 === 0;
+};
 
 /**
  * `[label](destination)`, the one construct Slack spells backwards.
@@ -618,19 +638,30 @@ const findLinks = (tokens: readonly Token[]): Map<number, Link> => {
     wrapped[at] = (wrapped[at + 1] ?? 0) + (token?.kind === 'code' && token.text.includes('\n') ? 1 : 0);
   }
 
-  let opener = -1;
+  // The `[`s still waiting for their `]`, nearest last, as Markdown keeps
+  // them. One opener at a time lost the outer `[` of a README badge,
+  // `[![build](…)](…)`, the moment the image's own `[` opened, so the link
+  // around the image never formed; and a label holding brackets that pair,
+  // `[see [1]](…)`, lost its opener to the `[1]`.
+  const openers: number[] = [];
+  // Links don't nest, so a link closes every `[` before it that opens no
+  // image, the way Markdown has it: in `[a [b](u1)](u2)` the inner one is
+  // the link. Images are not links and stay open: a link can sit in an
+  // image's text, and an image in a link's. Kept as a mark rather than by
+  // sweeping the stack, so a reply full of links costs one step each.
+  let closedBefore = -1;
 
   for (let at = 0; at < tokens.length; at += 1) {
     const token = tokens[at];
     if (token?.kind === 'break') {
-      opener = -1;
+      openers.length = 0;
       continue;
     }
     if (token?.kind !== 'punct') {
       continue;
     }
     if (token.text === '[') {
-      opener = at;
+      openers.push(at);
       continue;
     }
     if (token.text !== ']') {
@@ -641,8 +672,8 @@ const findLinks = (tokens: readonly Token[]): Map<number, Link> => {
     // further along the line reach back past the bracket that already
     // answered it: `[not a link] text](https://example.com)` became one
     // link over the lot, hiding the text in between inside a label.
-    const candidate = opener;
-    opener = -1;
+    const opened = openers.pop() ?? -1;
+    const candidate = opened < closedBefore && !opensImage(tokens, opened) ? -1 : opened;
     const after = tokens[at + 1];
     if (candidate === -1 || after?.kind !== 'punct' || after.text !== '(') {
       continue;
@@ -673,7 +704,11 @@ const findLinks = (tokens: readonly Token[]): Map<number, Link> => {
     if (!LINK_DESTINATION.test(destination)) {
       continue;
     }
-    links.set(candidate, { label: [candidate + 1, at], destination, through: close });
+    const image = opensImage(tokens, candidate);
+    links.set(candidate, { label: [candidate + 1, at], destination, through: close, image });
+    if (!image) {
+      closedBefore = candidate;
+    }
     at = close;
   }
   return links;
@@ -717,8 +752,12 @@ interface Context {
   readonly tokens: readonly Token[];
   readonly pairs: ReadonlyMap<number, readonly Pair[]>;
   readonly links: ReadonlyMap<number, Link>;
-  /** Text to use in place of a token's own — how a heading sheds its hashes. */
-  readonly edits: ReadonlyMap<number, string>;
+  /**
+   * Text to use in place of a token's own — how a heading sheds its hashes
+   * and an image its `!`. Only ever asked for one token's text, so a
+   * heading can lay its own two over the reply's without copying them.
+   */
+  readonly edits: Pick<ReadonlyMap<number, string>, 'get'>;
 }
 
 type Run = Extract<Token, { readonly kind: 'run' }>;
@@ -846,6 +885,14 @@ const renderRange = (context: Context, from: number, to: number): Rendered => {
             parent.loose.add(char);
           }
         }
+      } else if (labels > 1) {
+        // An image inside a link's label, a README badge, or a link inside
+        // an image's: Slack's links don't nest, so the inner one goes out as
+        // its text, and the outer one is what the reader follows. Its text
+        // is the outer label's, escaped when that label closes, so each
+        // chunk is still visited once however deep the nesting goes.
+        labels -= 1;
+        chunks[frame.slot] = '';
       } else {
         labels -= 1;
         // Everything after the slot is this label's text, each chunk
@@ -999,20 +1046,26 @@ const renderLine = (context: Context, from: number, to: number): string => {
   if (first?.kind !== 'text') {
     return renderRange(context, from, to).text;
   }
-  const opener = HEADING_OPENER.exec(first.text);
+  // What the line already says in place of its tokens' own text: an
+  // image's `!` is gone from the token before it before the hashes are.
+  const firstText = context.edits.get(from) ?? first.text;
+  const opener = HEADING_OPENER.exec(firstText);
   if (opener === null) {
     return renderRange(context, from, to).text;
   }
 
-  const edits = new Map(context.edits);
-  edits.set(from, first.text.slice(opener[0].length));
+  // The heading's own edits, over the reply's rather than a copy of them:
+  // copied for every heading, a reply of image headings was quadratic.
+  const own = new Map<number, string>();
+  own.set(from, firstText.slice(opener[0].length));
   const last = to - 1;
   const tail = last > from ? context.tokens[last] : undefined;
   if (last === from) {
-    edits.set(from, (edits.get(from) ?? '').replace(HEADING_CLOSER, ''));
+    own.set(from, (own.get(from) ?? '').replace(HEADING_CLOSER, ''));
   } else if (tail?.kind === 'text') {
-    edits.set(last, tail.text.replace(HEADING_CLOSER, ''));
+    own.set(last, (context.edits.get(last) ?? tail.text).replace(HEADING_CLOSER, ''));
   }
+  const edits = { get: (index: number): string | undefined => own.get(index) ?? context.edits.get(index) };
 
   const heading = renderRange({ ...context, edits }, from, to);
   if (heading.text.length === 0) {
@@ -1562,9 +1615,18 @@ const readEmphasis = (tokens: readonly Token[]): { links: Map<number, Link>; pai
   // Where the label each token sits in begins, so pairing can tell that
   // reaching further back would cross out of a link.
   const labelled = new Array<number>(tokens.length).fill(-1);
+  // Inner labels are found first, since their `]` comes first, and keep
+  // their tokens: a pair inside an image's text stays inside it. The outer
+  // label steps over each one it holds, so a token is marked once however
+  // deep images go inside links.
   for (const [opener, link] of links) {
     for (let at = link.label[0]; at < link.label[1]; at += 1) {
-      labelled[at] = opener;
+      const inner = labelled[at] ?? -1;
+      if (inner !== -1) {
+        at = links.get(inner)?.label[1] ?? at;
+      } else {
+        labelled[at] = opener;
+      }
     }
   }
   return { links, pairs: pairEmphasis(tokens, inert, labelled) };
@@ -1573,7 +1635,16 @@ const readEmphasis = (tokens: readonly Token[]): { links: Map<number, Link>; pai
 export const toSlackMrkdwn = (text: string): string => {
   const tokens = scan(renderTables(text));
   const { links, pairs } = readEmphasis(tokens);
-  const context: Context = { tokens, pairs, links, edits: new Map() };
+  // An image goes out as a link to it, the nearest Slack has, and the `!`
+  // that marked it would stand in front of that link as text.
+  const edits = new Map<number, string>();
+  for (const [opener, link] of links) {
+    const before = tokens[opener - 1];
+    if (link.image && before?.kind === 'text') {
+      edits.set(opener - 1, before.text.slice(0, -1));
+    }
+  }
+  const context: Context = { tokens, pairs, links, edits };
 
   const lines: string[] = [];
   let start = 0;
