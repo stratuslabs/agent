@@ -627,6 +627,8 @@ export const runSingleLoop = async (
     configPath?: string;
     /** Called once the runtime is built, just before the run starts. */
     onReady?: () => void;
+    /** Stops the turn, its tools included (`stopTurnOnInterrupt`). */
+    signal?: AbortSignal;
   },
 ): Promise<Session> => {
   const { runner, agent, metadata, runtimeContext, disposePlugins } = await createAgentRuntime(streams, options);
@@ -638,6 +640,7 @@ export const runSingleLoop = async (
       userMessage: prompt,
       metadata,
       runtime: runtimeContext,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
   } finally {
     // Even when the run failed: a plugin that started a browser started it

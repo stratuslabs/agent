@@ -8,6 +8,7 @@ import {
   STATE_SCHEMA_VERSION,
   redactProviderReplayState,
 } from '@stratusagent/state';
+import { RunAbortedError } from '@stratusagent/core';
 import { defaultPosture, unflaggedApprovals } from './trusted-config.ts';
 import { runAgentNew } from './commands/agent-new.ts';
 import { runAgents } from './commands/agents.ts';
@@ -37,6 +38,7 @@ import { runTemplateAdd } from './commands/template.ts';
 import { runUpdate } from './commands/update.ts';
 import type { CliStreams, CliEnvironment } from './environment.ts';
 import { HELP_TEXT, commandHelp, helpTopic, usagePointer } from './help.ts';
+import { interruptedExitCode, stopTurnOnInterrupt } from './interrupt.ts';
 import { jsonRecordStreams, wantsJsonLog } from './logs.ts';
 import { writeError, writeLine, writeWarning, readPromptFromStdin } from './io.ts';
 import { CLI_VERSION } from './npm.ts';
@@ -307,12 +309,25 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
     }
     await warnOnCredentialOverride(runtime, streams, resolvedEnv);
 
+    // Watched from the turn's start: before it, Ctrl+C ends the CLI as it
+    // always has, since nothing the agent started is running yet.
+    const stop = new AbortController();
+    let stoppedBy: NodeJS.Signals | undefined;
+    let release = (): void => {};
     const session = await runSingleLoop(command.prompt, streams, {
       events: command.events && command.format === 'text',
       runtime,
-      // Once the runtime is built: a provider or plugin refused while it
-      // is built would otherwise follow a line saying the run had started.
-      ...(command.format === 'text' ? { onReady: () => writeLine(streams.stdout, formatRuntimeBanner(runtime)) } : {}),
+      onReady: () => {
+        // Once the runtime is built: a provider or plugin refused while it
+        // is built would otherwise follow a line saying the run had started.
+        if (command.format === 'text') {
+          writeLine(streams.stdout, formatRuntimeBanner(runtime));
+        }
+        ({ release } = stopTurnOnInterrupt(stop, (signal) => {
+          stoppedBy = signal;
+          writeLine(streams.stderr, 'Stopping the turn… (Ctrl+C again quits now)');
+        }));
+      },
       // `--stdin` has already read the terminal, so nothing could take a
       // y/N there — what the parser refuses for an explicit `ask`.
       // Unflagged, the trusted config's posture decides: open runs gated
@@ -327,7 +342,17 @@ export const runCli = async ({ argv, streams: given = process, env = {} }: CliRu
       ...(command.maxTurns !== undefined ? { maxTurns: command.maxTurns } : {}),
       ...(command.configPath ? { configPath: command.configPath } : {}),
       env: resolvedEnv,
-    });
+      signal: stop.signal,
+    }).catch((error: unknown) => {
+      if (stoppedBy !== undefined && error instanceof RunAbortedError) {
+        return undefined;
+      }
+      throw error;
+    }).finally(() => release());
+    if (session === undefined) {
+      writeLine(streams.stderr, 'Stopped.');
+      return interruptedExitCode(stoppedBy ?? 'SIGINT');
+    }
 
     if (command.format === 'json') {
       writeLine(streams.stdout, JSON.stringify({

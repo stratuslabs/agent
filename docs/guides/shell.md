@@ -319,6 +319,13 @@ running the same command again won't fix. A shell that saw its own child
 killed exits instead, with 128 plus the signal's number (137 for SIGKILL),
 and that is reported as the exit code it is.
 
+Because the group is the command's own, a Ctrl+C at the terminal doesn't
+reach it. What stops it is the turn's stop: Ctrl+C or SIGTERM during a
+`stratus run` or `stratus chat` turn stops that turn, which kills the
+group, and then exits 130 (143 for SIGTERM). A second Ctrl+C quits at once.
+`stratus serve` gives its turns up to 30 seconds to finish, then stops them
+the same way.
+
 ## macOS app tests
 
 `xcodebuild test` for a Mac app can't run in the sandbox. It hangs, then
