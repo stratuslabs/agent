@@ -354,3 +354,44 @@ test('a shadow pass ranks its own facts as a hybrid store does: every word ahead
   const one = await recall.execute({ query: 'Ava replies', limit: 1 }, passSession()) as Shown;
   assert.deepEqual([one.results.map((fact) => fact.id), one.truncated], [[every.id], true]);
 });
+
+test('a successor already past its validUntil is refused, in either mode: it would retire nothing, so nothing is stored or tallied', async () => {
+  for (const mode of ['shadow', 'write'] as const) {
+    const store = new InMemoryAgentMemoryStore();
+    const fact = await store.append('ava', 'Ava works in Boston.');
+    const shadow = fakeShadowWriter();
+    const { recall, remember, tally } = createMemoryPassTools(store, stateFor(), {
+      ...(mode === 'shadow' ? { write: shadow.write } : {}),
+      now: () => new Date('2026-12-16T12:00:00.000Z'),
+    });
+    await recall.execute({ query: 'Ava' }, passSession());
+
+    // The wrong year: meant the end of next year, wrote the one just ended.
+    await assert.rejects(
+      () => remember.execute({ fact: 'Ava works in Denver.', validUntil: '2025-12-31', supersedes: fact.id }, passSession()),
+      (error: Error) => {
+        assert.match(error.message, /validUntil 2025-12-31/, mode);
+        assert.match(error.message, new RegExp(`would not retire ${fact.id}`), mode);
+        assert.match(error.message, /Nothing was stored\./, mode);
+        return true;
+      },
+    );
+    assert.deepEqual(tally(), { saved: 0, superseded: 0 }, mode);
+    assert.deepEqual(shadow.written, [], mode);
+    assert.deepEqual((await store.list('ava')).entries.map((entry) => entry.content), ['Ava works in Boston.'], mode);
+
+    // The fact it named is still live, still shown, and the corrected save replaces it.
+    const after = await recall.execute({ query: 'Ava' }, passSession()) as Shown;
+    assert.deepEqual(after.results.map((found) => found.id), [fact.id], mode);
+    await remember.execute({ fact: 'Ava works in Denver.', validUntil: '2026-12-31', supersedes: fact.id }, passSession());
+    assert.deepEqual(tally(), { saved: 1, superseded: 1 }, mode);
+  }
+});
+
+test('a fact already past its validUntil that names nothing to supersede is still saved: a pass may record history', async () => {
+  const store = new InMemoryAgentMemoryStore();
+  const { remember, tally } = createMemoryPassTools(store, stateFor(), { now: () => new Date('2026-12-16T12:00:00.000Z') });
+  await remember.execute({ fact: 'Ava worked at Acme.', kind: 'semantic', validUntil: '2024-06-30' }, passSession());
+  assert.deepEqual(tally(), { saved: 1, superseded: 0 });
+  assert.deepEqual((await store.audit('ava')).map((entry) => entry.content), ['Ava worked at Acme.']);
+});

@@ -346,6 +346,10 @@ What a pass may do is enforced by the runtime, not left to the prompt:
   checks the pin and the label in the same step as the write, under the
   lock `stratus memory pin` and `reassert` take, so an operator who pins or
   asserts a fact while a pass is merging it always wins.
+- It refuses a fact whose `validUntil` has already passed when that fact
+  names something to supersede, and stores nothing: an expired successor
+  retires nothing, and a pass has no `memory.forget` to clear a wrong date
+  away. A past-dated fact that supersedes nothing still saves.
 - It runs on exactly the model the request names, or the agent's own, with
   no fallback.
 - It writes at the conversation's trust label, so a conversation that read
