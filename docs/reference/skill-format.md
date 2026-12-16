@@ -43,6 +43,10 @@ indicator variants), and one level of `key: value` pairs under
 `metadata:`, written as a block or as one line of JSON
 (`metadata: {"author": "someone"}`, the form OpenClaw and ClawHub skills
 use). Anchors are not read, and neither is a flow map that is not JSON.
+A comment is a line of its own starting with `#`, or `# ...` after an
+inline list (`requires: [shell.run]  # git diff`). After a plain value or a
+block-list item, ` # ...` is read as part of the value, so put that comment
+on its own line. Souls follow the same comment rule.
 
 The spec says every `metadata` value is a string. An entry whose value is
 structured instead (a nested block, a block list, a JSON object or array,
