@@ -259,6 +259,13 @@ closed; when a browser's last conversation goes, so does the browser and its
 proxy. `maxContexts` bounds how many contexts can exist at once, dropping
 the least recently used.
 
+A turn stopped while `browser.act` waits for its element (Slack's `stop`,
+the watchdog, a daemon stop) closes that conversation's context, because
+Playwright's wait takes no stop signal and closing the page is what ends
+it. The click or the typing can't land after the stop, the call says so at
+once, and the next call opens a fresh page, without the cookies or login
+the old one had.
+
 The sweep runs on the plugin's own timer — unref'd, so it never holds a
 one-shot `stratus run` open, and disarmed once no browser is left. It also
 takes the current time as an argument, which is what makes the lifecycle
