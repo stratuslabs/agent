@@ -179,23 +179,29 @@ const matchesWithin = (pattern: RegExp, line: LineRead): boolean => {
   return found !== null && found.index + found[0].length <= line.text.length;
 };
 
-const openLines = async (resolved: ResolvedPath): Promise<OpenedLines> => {
+const openLines = async (resolved: ResolvedPath, stopped: () => boolean): Promise<OpenedLines> => {
   const handle = await openContained(resolved, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const { size } = await handle.stat();
     const capped = { capped: false };
-    return { size, lines: linesOf(handle, size, capped), get capped() { return capped.capped; } };
+    return { size, lines: linesOf(handle, size, capped, stopped), get capped() { return capped.capped; } };
   } catch (error) {
     await handle.close();
     throw error;
   }
 };
 
-/** Owns `handle`: closes it when the lines run out, or when the caller stops early. */
+/**
+ * Owns `handle`: closes it when the lines run out, or when the caller stops
+ * early. Ends early, yielding nothing more, once `stopped` says the turn is:
+ * a line longer than the clip is read to its newline before it is yielded,
+ * and in a file that is one giant line that newline is the end of the file.
+ */
 const linesOf = async function* (
   handle: Awaited<ReturnType<typeof open>>,
   size: number,
   opened: { capped: boolean },
+  stopped: () => boolean,
 ): AsyncGenerator<LineRead | undefined> {
   try {
     const decoder = new StringDecoder('utf8');
@@ -214,6 +220,9 @@ const linesOf = async function* (
     const end = size > 0 ? size - 1 : MAX_UNSIZED_FILE_BYTES;
     let read = 0;
     for await (const raw of handle.createReadStream({ start: 0, end, highWaterMark: 64 * 1024 })) {
+      if (stopped()) {
+        return;
+      }
       // Whatever came past the cap is the probe and nothing more: it says
       // there was more to read, and is not itself searched, decoded, or
       // weighed in the binary verdict — the file's first
@@ -268,6 +277,18 @@ const linesOf = async function* (
     await handle.close();
   }
 };
+
+/**
+ * The turn's stop, honored. `fs.search` is `safe`, so it runs with nobody
+ * watching, and a search for text that isn't there reads every file under
+ * its root: a minute or more on a broad one. The runner stops waiting for a
+ * call shortly after a stop, but only the search can stop reading, so it
+ * looks at the signal before each file of a walk and each line of a file
+ * named outright, and fails saying how far it got. Nothing it found is
+ * returned: the turn that asked for it has ended.
+ */
+const stoppedSearch = (where: string): Error =>
+  new Error(`The turn was stopped, so fs.search stopped ${where}. Nothing it found is reported; search again if it's still wanted.`);
 
 /** How many skipped files a result names outright; the rest are a count. */
 const MAX_SKIPPED_REPORTED = 50;
@@ -325,6 +346,10 @@ export const createSearchTool = (
     required: ['query'],
   },
   async execute(input, session, context) {
+    const stopped = (): boolean => context?.signal?.aborted === true;
+    if (stopped()) {
+      throw new Error('The turn was stopped before fs.search began, so nothing was searched.');
+    }
     const settings = settingsFor(config, session);
     const query = requireString(input, 'query');
     const requested = typeof input.path === 'string' && input.path.length > 0 ? input.path : '.';
@@ -412,7 +437,7 @@ export const createSearchTool = (
       // full of large files read whole) does not apply.
       let index = 0;
       let clipped = false;
-      const opened = await openLines(resolved);
+      const opened = await openLines(resolved, stopped);
       const { size, lines } = opened;
       const before = matches.length;
       const truncatedBefore = truncated;
@@ -429,6 +454,9 @@ export const createSearchTool = (
       // file that is not text standing as results.
       let capped = false;
       for await (const line of lines) {
+        if (stopped()) {
+          throw stoppedSearch(`partway through ${requested}`);
+        }
         if (line === undefined) {
           // Binary after all: what matched in the text before the first
           // NUL is not a search result of a text file, because this is
@@ -449,6 +477,10 @@ export const createSearchTool = (
           capped = true;
         }
         index += 1;
+      }
+      // The stream ends early, without a last line, when it sees the stop.
+      if (stopped()) {
+        throw stoppedSearch(`partway through ${requested}`);
       }
       if (isLedgerFile) {
         shown.raw = kept.join('\n');
@@ -471,11 +503,17 @@ export const createSearchTool = (
       return report();
     }
 
+    let looked = 0;
     for await (const file of walkFiles(resolved.path)) {
+      if (stopped()) {
+        const under = requested === '.' ? 'its root' : requested;
+        throw stoppedSearch(`after looking through ${looked} ${looked === 1 ? 'file' : 'files'} under ${under}`);
+      }
       if (matches.length >= limit) {
         truncated = true;
         break;
       }
+      looked += 1;
       // Size, identity, and bytes from one descriptor, so the inode the
       // ledger guard judges is the inode whose lines the result shows.
       let contents: Buffer;
