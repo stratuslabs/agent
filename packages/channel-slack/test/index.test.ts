@@ -12085,7 +12085,7 @@ test('after a restart, an agent that took a message keeps it though it listens d
 const threadAdapter = (
   messages: Array<Record<string, unknown>>,
   agent: Record<string, unknown> = {},
-  options: { exists?: boolean; fail?: boolean; pageSize?: number; channel?: Array<Record<string, unknown>> } = {},
+  options: { exists?: boolean; fail?: boolean; pageSize?: number; channel?: Array<Record<string, unknown>>; slowMs?: number; readTimeoutMs?: number } = {},
 ) => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');
@@ -12095,6 +12095,10 @@ const threadAdapter = (
     reads.push(args);
     if (options.fail) {
       throw new Error('missing_scope');
+    }
+    if (options.slowMs !== undefined) {
+      // Slack answering late, as the SDK does while it retries a 5xx.
+      await new Promise((resolve) => setTimeout(resolve, options.slowMs));
     }
     // Oldest first, a page at a time, as Slack pages a thread.
     const size = options.pageSize ?? messages.length;
@@ -12128,6 +12132,7 @@ const threadAdapter = (
     warn: (line) => warnings.push(line),
     createSocketClient: () => socket,
     createWebClient: () => web,
+    ...(options.readTimeoutMs !== undefined ? { readTimeoutMs: options.readTimeoutMs } : {}),
   });
   return { socket, web, gateway, adapter, reads, historyReads, warnings };
 };
@@ -12271,6 +12276,68 @@ test('a thread read that fails warns, and the turn still runs on the one message
   assert.equal(gateway.dispatches.length, 1);
   assert.equal(gateway.dispatches[0]?.earlier, undefined);
   assert.ok(warnings.some((line) => line.includes('could not read the earlier messages') && line.includes('missing_scope')));
+});
+
+// The SDK retries a 5xx or a dropped connection for up to half an hour, so
+// a read that "fails" during Slack trouble does not fail for that long: the
+// fallbacks below only happen at all because the reads have a deadline.
+test('a thread read Slack is slow to answer gives way at the read deadline, and the turn runs on the one message', async () => {
+  const { socket, gateway, adapter, reads, warnings } = threadAdapter(EARLIER_THREAD, {}, { slowMs: 1500, readTimeoutMs: 50 });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> can you implement this now', { ts: '500.5', thread_ts: '500.1' }));
+  await adapter.stop();
+
+  assert.equal(reads.length, 1);
+  assert.equal(gateway.dispatches.length, 1);
+  assert.equal(gateway.dispatches[0]?.userMessage, 'Dylan: can you implement this now');
+  assert.equal(gateway.dispatches[0]?.earlier, undefined);
+  const warned = warnings.filter((line) => line.includes('could not read the earlier messages'));
+  assert.equal(warned.length, 1);
+  assert.match(warned[0] ?? '', /took longer than 50ms/);
+  // Not a missing scope, so the line does not send anyone to check scopes.
+  assert.doesNotMatch(warned[0] ?? '', /history scopes/);
+});
+
+test('a users.info Slack is slow to answer gives way at the read deadline, and the turn names the sender by id', async () => {
+  const socket = createFakeSocket();
+  const web = createFakeWeb('B-AVA', 'T1');
+  web.userInfoDelayMs = () => 1500;
+  const gateway = createStubGateway(({ sessionId }) => sessionWithReply(sessionId, 'noted'));
+  const adapter = createSlackChannelAdapter({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1' }],
+    editIntervalMs: 0,
+    warn: () => {},
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+    readTimeoutMs: 50,
+  });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> hello there'));
+  await adapter.stop();
+
+  assert.deepEqual(web.userInfoAsked, ['U-DYLAN']);
+  assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), ['U-DYLAN: hello there']);
+});
+
+test('one message\'s Slack reads share a single deadline: once it is spent, the rest are not made', async () => {
+  // The sender's name is slow; the room and the thread would answer at once.
+  const { socket, web, gateway, adapter, reads, warnings } = threadAdapter(EARLIER_THREAD, { principals: ['U-DYLAN'] }, { readTimeoutMs: 50 });
+  web.userInfoDelayMs = () => 1500;
+  const roomReads: string[] = [];
+  const info = web.conversations.info.bind(web.conversations);
+  web.conversations.info = async (args) => {
+    roomReads.push(args.channel);
+    return info(args);
+  };
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> can you implement this now', { ts: '500.5', thread_ts: '500.1' }));
+  await adapter.stop();
+
+  assert.deepEqual(web.userInfoAsked, ['U-DYLAN']);
+  assert.deepEqual(roomReads, []);
+  assert.equal(reads.length, 0);
+  assert.deepEqual(gateway.dispatches.map((dispatch) => [dispatch.userMessage, dispatch.earlier]), [['U-DYLAN: can you implement this now', undefined]]);
+  assert.equal(warnings.filter((line) => line.includes('could not read the earlier messages') && line.includes('took longer than 50ms')).length, 1);
 });
 
 test('a long thread keeps its first message and the newest ones, and says what it left out', async () => {

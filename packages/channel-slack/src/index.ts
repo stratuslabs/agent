@@ -54,7 +54,7 @@ import { createConversations } from './conversations.ts';
 import { createInteractions } from './interactions.ts';
 import { createThreadTracking } from './threads.ts';
 import { createAdmitter } from './admission.ts';
-import { createInbound } from './inbound.ts';
+import { createInbound, type SlackReadBudget } from './inbound.ts';
 import { readNamedFile } from './uploads.ts';
 import { addressTeammates } from './teammates.ts';
 import { createTaskStatus, type TaskStatus } from './task-status.ts';
@@ -141,6 +141,30 @@ const MAX_UNRENDERED_FILES = 20;
  * long.
  */
 const DEFAULT_FILE_DOWNLOAD_TIMEOUT_MS = 30_000;
+
+/**
+ * How long one message's Slack reads before its turn may take, all of them
+ * together (`SlackReadBudget`). They answer in well under a second; past
+ * this, Slack is in trouble and the Web API client is retrying, and the
+ * turn goes on without what has not arrived, as a start-up replay's read
+ * does past `REPLAY_READ_MAX_MS`.
+ */
+const DEFAULT_READ_TIMEOUT_MS = 10_000;
+
+/** A Slack read given up on because its message's read time ran out. */
+class SlackReadLate extends Error {
+  constructor(ms: number) {
+    super(`this message's Slack reads took longer than ${ms}ms`);
+    this.name = 'SlackReadLate';
+  }
+}
+
+/**
+ * The scopes a history read needs, for a warning about one that failed;
+ * nothing for one given up on as late, which no scope would have changed.
+ */
+const scopesHint = (error: unknown): string =>
+  (error instanceof SlackReadLate ? '' : ' (the history scopes are channels:history, groups:history, and mpim:history)');
 
 /**
  * How long `stop()` waits on a socket that is still starting.
@@ -445,6 +469,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
   const createWeb = options.createWebClient ?? defaultWebClient;
   const fetchFile = onlySlackFileHost(options.fetchFile ?? defaultFetchFile);
   const fileDownloadTimeoutMs = options.fileDownloadTimeoutMs ?? DEFAULT_FILE_DOWNLOAD_TIMEOUT_MS;
+  const readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
   const stopWaitMs = options.stopWaitMs ?? DEFAULT_STOP_WAIT_MS;
   const approvalPromptWaitMs = options.approvalPromptWaitMs ?? DEFAULT_APPROVAL_PROMPT_WAIT_MS;
   const now = options.now ?? Date.now;
@@ -1079,16 +1104,43 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     return false;
   };
 
+  /**
+   * `read()` within what is left of `reads`, spending what it took. Past
+   * that it rejects with `SlackReadLate`, which every caller already takes
+   * as Slack refusing, and the read is left to settle on its own; with
+   * nothing left it is not made. With no budget (a read for a tool, not a
+   * message's intake) it waits as long as the client does.
+   */
+  const readWithin = <T>(reads: SlackReadBudget | undefined, read: () => Promise<T>): Promise<T> => {
+    if (reads === undefined) {
+      return read();
+    }
+    if (reads.leftMs <= 0) {
+      return Promise.reject(new SlackReadLate(readTimeoutMs));
+    }
+    const started = performance.now();
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reads.leftMs = 0;
+        reject(new SlackReadLate(readTimeoutMs));
+      }, reads.leftMs);
+      void Promise.resolve().then(read).then(resolve, reject).finally(() => {
+        clearTimeout(timer);
+        reads.leftMs = Math.max(0, reads.leftMs - (performance.now() - started));
+      });
+    });
+  };
+
   // User ids are only unique within a workspace; two agents' apps can live
   // in different workspaces, so the cache key carries the team.
-  const displayNameFor = async (connection: AgentConnection, userId: string): Promise<string> => {
+  const displayNameFor = async (connection: AgentConnection, userId: string, reads?: SlackReadBudget): Promise<string> => {
     const cacheKey = `${connection.teamId}:${userId}`;
     const cached = displayNames.get(cacheKey);
     if (cached) {
       return cached;
     }
     try {
-      const info = await connection.web.users.info({ user: userId });
+      const info = await readWithin(reads, () => connection.web.users.info({ user: userId }));
       const name = info.user?.profile?.display_name || info.user?.profile?.real_name || info.user?.name || userId;
       displayNames.set(cacheKey, name);
       if (typeof info.user?.is_bot === 'boolean') {
@@ -1189,12 +1241,12 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
    * an explicit empty list is how an agent is excluded from a shared one,
    * and it means nobody is preferred, not that nobody has been named.
    */
-  const authorFor = async (connection: AgentConnection, userId: string): Promise<string> => {
+  const authorFor = async (connection: AgentConnection, userId: string, reads?: SlackReadBudget): Promise<string> => {
     const principals = connection.config.principals;
     if (principals !== undefined && !principals.includes(userId)) {
       return userId;
     }
-    return boundedDisplayName(await displayNameFor(connection, userId));
+    return boundedDisplayName(await displayNameFor(connection, userId, reads));
   };
 
   /**
@@ -1226,6 +1278,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     thread: string | undefined,
     before: string,
     senderTrust: TrustLevel,
+    reads?: SlackReadBudget,
   ): Promise<Array<{ message: string; metadata: JsonObject }>> => {
     const usable = (message: SlackThreadMessage): boolean => {
       if (message.ts === undefined || !(Number(message.ts) < Number(before))) {
@@ -1275,14 +1328,15 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         let cursor: string | undefined;
         let pages = 0;
         do {
-          const page: { messages?: SlackThreadMessage[]; has_more?: boolean; response_metadata?: { next_cursor?: string } } = await replies.call(connection.web.conversations, {
+          const from = cursor;
+          const page: { messages?: SlackThreadMessage[]; has_more?: boolean; response_metadata?: { next_cursor?: string } } = await readWithin(reads, () => replies.call(connection.web.conversations, {
             channel,
             ts: thread,
             latest: before,
             inclusive: false,
             limit: 200,
-            ...(cursor ? { cursor } : {}),
-          });
+            ...(from ? { cursor: from } : {}),
+          }));
           pages += 1;
           for (const message of page.messages ?? []) {
             if (!usable(message)) {
@@ -1329,13 +1383,14 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         let cursor: string | undefined;
         let pages = 0;
         do {
-          const page: { messages?: SlackThreadMessage[]; has_more?: boolean; response_metadata?: { next_cursor?: string } } = await history.call(connection.web.conversations, {
+          const from = cursor;
+          const page: { messages?: SlackThreadMessage[]; has_more?: boolean; response_metadata?: { next_cursor?: string } } = await readWithin(reads, () => history.call(connection.web.conversations, {
             channel,
             latest: before,
             inclusive: false,
             limit: EARLIER_CHANNEL_READ,
-            ...(cursor ? { cursor } : {}),
-          });
+            ...(from ? { cursor: from } : {}),
+          }));
           pages += 1;
           recent.push(...(page.messages ?? []).filter(usable));
           cursor = page.response_metadata?.next_cursor || undefined;
@@ -1346,7 +1401,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     } catch (error) {
       warn(
         `slack: ${connection.config.agentId} could not read the earlier messages in ${channel}, so it sees only the message that named it: `
-        + `${error instanceof Error ? error.message : String(error)} (the history scopes are channels:history, groups:history, and mpim:history)`,
+        + `${error instanceof Error ? error.message : String(error)}${scopesHint(error)}`,
         { agentId: connection.config.agentId },
       );
       return [];
@@ -1354,13 +1409,13 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     const entries: Array<{ message: string; metadata: JsonObject }> = [];
     for (const [index, message] of kept.entries()) {
       const bot = message.bot_id !== undefined || message.subtype === 'bot_message';
-      const text = await humanizeMentions(connection, message.text ?? '');
+      const text = await humanizeMentions(connection, message.text ?? '', reads);
       const files = message.files ?? [];
       const author = bot
         ? message.user === connection.botUserId
           ? 'you'
           : boundedDisplayName(message.bot_profile?.name ?? message.username ?? 'a bot')
-        : await authorFor(connection, message.user as string);
+        : await authorFor(connection, message.user as string, reads);
       const reasons: UnreadReasons = new Map(files.map((file) => [file, 'not-opened' as const]));
       let note = '';
       if (thread === undefined && index === 0) {
@@ -1433,6 +1488,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     event: SlackInboundEvent & { thread_ts: string },
     speaker: string,
     name: string,
+    reads?: SlackReadBudget,
   ): Promise<SlackInboundFile[]> => {
     const own = event.files ?? [];
     const replies = connection.web.conversations.replies;
@@ -1445,18 +1501,18 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     const oldest = `${Math.max(0, Number(seconds) - TAGGED_FILES_WINDOW_SECONDS)}.${fraction}`;
     let page: SlackHistoryPage;
     try {
-      page = await replies.call(connection.web.conversations, {
+      page = await readWithin(reads, () => replies.call(connection.web.conversations, {
         channel: event.channel,
         ts: event.thread_ts,
         latest: event.ts,
         oldest,
         inclusive: false,
         limit: 200,
-      });
+      }));
     } catch (error) {
       warn(
         `slack: ${connection.config.agentId} could not read above ${name}'s mention in ${event.channel}, so it gets only the files on the mention itself: `
-        + `${error instanceof Error ? error.message : String(error)} (the history scopes are channels:history, groups:history, and mpim:history)`,
+        + `${error instanceof Error ? error.message : String(error)}${scopesHint(error)}`,
         { agentId: connection.config.agentId },
       );
       return own;
@@ -1497,6 +1553,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     connection: AgentConnection,
     channel: string,
     channelType: string | undefined,
+    reads?: SlackReadBudget,
   ): Promise<JsonObject | undefined> => {
     const fromEvent = channelType !== undefined ? KIND_BY_CHANNEL_TYPE[channelType] : undefined;
     // A DM is two people, the app and the sender: nothing to look up.
@@ -1504,12 +1561,18 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
       return { kind: 'direct' };
     }
     const key = `${connection.config.agentId}:${channel}`;
-    let lookup = roomLookups.get(key);
-    if (!lookup) {
-      lookup = lookupRoom(connection, channel).finally(() => roomLookups.delete(key));
-      roomLookups.set(key, lookup);
-    }
-    return (await lookup) ?? (fromEvent !== undefined ? { kind: fromEvent } : undefined);
+    const shared = (): Promise<JsonObject | undefined> => {
+      let lookup = roomLookups.get(key);
+      if (!lookup) {
+        lookup = lookupRoom(connection, channel).finally(() => roomLookups.delete(key));
+        roomLookups.set(key, lookup);
+      }
+      return lookup;
+    };
+    // lookupRoom answers a failure with undefined itself, so only running
+    // out of read time lands in the catch.
+    const room = await readWithin(reads, shared).catch(() => undefined);
+    return room ?? (fromEvent !== undefined ? { kind: fromEvent } : undefined);
   };
 
   const lookupRoom = async (connection: AgentConnection, channel: string): Promise<JsonObject | undefined> => {
@@ -1545,7 +1608,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
    * them without quoting them. A link keeps its markup, with its address
    * as it was sent (`withSentAddresses`).
    */
-  const humanizeMentions = async (connection: AgentConnection, text: string): Promise<string> => {
+  const humanizeMentions = async (connection: AgentConnection, text: string, reads?: SlackReadBudget): Promise<string> => {
     const withoutBot = text.replaceAll(`<@${connection.botUserId}>`, '').trim();
     const mentionPattern = /<@([A-Z0-9]+)>/g;
     const ids = [...withoutBot.matchAll(mentionPattern)].map((match) => match[1]).filter((id): id is string => Boolean(id));
@@ -1553,7 +1616,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     const names = new Map<string, string>();
     for (const id of new Set(ids)) {
       if (principals.has(id)) {
-        names.set(id, boundedDisplayName(await displayNameFor(connection, id)));
+        names.set(id, boundedDisplayName(await displayNameFor(connection, id, reads)));
       }
     }
     // One pass, so a name put in is never itself read as a mention, and
@@ -2193,6 +2256,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     editIntervalMs,
     fetchFile,
     fileDownloadTimeoutMs,
+    readTimeoutMs,
     now,
     renderers,
     replyOrder,

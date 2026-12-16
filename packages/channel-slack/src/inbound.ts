@@ -123,6 +123,21 @@ const addReaction = async (
   }
 };
 
+/**
+ * What is left of one message's time for Slack reads before its turn, in
+ * milliseconds: who sent it, whom it mentions, the room, the thread or
+ * channel before it, the files above a team agent's tag. Each read spends
+ * what it took; one that outlasts what is left is given up on and empties
+ * it, and a read with nothing left is not made. Each of these reads already
+ * goes on without its answer when Slack refuses, but the Web API client
+ * retries a 5xx or a dropped connection for up to half an hour first, and
+ * every later message in the conversation waits behind this one. Downloads
+ * have their own deadline and spend none of it.
+ */
+export interface SlackReadBudget {
+  leftMs: number;
+}
+
 /** What createInbound closes over: values createSlackChannelAdapter owns. */
 export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 'threadOwner' | 'followUpWinner'>, Pick<Admitter, 'stopTurns' | 'admit' | 'noteSkipped'> {
   options: SlackAdapterOptions;
@@ -131,6 +146,7 @@ export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 
   editIntervalMs: number;
   fetchFile: SlackFileFetcher;
   fileDownloadTimeoutMs: number;
+  readTimeoutMs: number;
   now: () => number;
   renderers: Map<string, ReplyRenderer[]>;
   replyOrder: Map<string, Promise<void>>;
@@ -145,11 +161,11 @@ export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 
   keepForNextStart: (entry: PendingIntake) => Promise<boolean>;
   tagsAnAgent: (connection: AgentConnection, text: string) => Promise<boolean>;
   addressTeammatesOf: (connection: AgentConnection, text: string) => string;
-  authorFor: (connection: AgentConnection, userId: string) => Promise<string>;
-  earlierContext: (connection: AgentConnection, channel: string, thread: string | undefined, before: string, senderTrust: TrustLevel) => Promise<Array<{ message: string; metadata: JsonObject }>>;
-  withFilesJustAbove: (connection: AgentConnection, event: SlackInboundEvent & { thread_ts: string }, speaker: string, name: string) => Promise<SlackInboundFile[]>;
-  roomFor: (connection: AgentConnection, channel: string, channelType: string | undefined) => Promise<JsonObject | undefined>;
-  humanizeMentions: (connection: AgentConnection, text: string) => Promise<string>;
+  authorFor: (connection: AgentConnection, userId: string, reads?: SlackReadBudget) => Promise<string>;
+  earlierContext: (connection: AgentConnection, channel: string, thread: string | undefined, before: string, senderTrust: TrustLevel, reads?: SlackReadBudget) => Promise<Array<{ message: string; metadata: JsonObject }>>;
+  withFilesJustAbove: (connection: AgentConnection, event: SlackInboundEvent & { thread_ts: string }, speaker: string, name: string, reads?: SlackReadBudget) => Promise<SlackInboundFile[]>;
+  roomFor: (connection: AgentConnection, channel: string, channelType: string | undefined, reads?: SlackReadBudget) => Promise<JsonObject | undefined>;
+  humanizeMentions: (connection: AgentConnection, text: string, reads?: SlackReadBudget) => Promise<string>;
   mentions: (text: string, botUserId: string) => boolean;
   onIntakeChain: <T>(sessionId: string, work: () => Promise<T>) => Promise<T>;
   overhearReply: (speaker: AgentConnection, channel: string, thread: string, reply: string | (() => string), spoken: Pick<Session, 'metadata'> | (() => Promise<Pick<Session, 'metadata'>>), published: Promise<boolean>) => Promise<void>;
@@ -166,6 +182,7 @@ export const createInbound = ({
   editIntervalMs,
   fetchFile,
   fileDownloadTimeoutMs,
+  readTimeoutMs,
   now,
   renderers,
   replyOrder,
@@ -359,7 +376,10 @@ export const createInbound = ({
       if (replyOptional) {
         log(`slack: ${connection.config.agentId} took ${event.ts} in ${event.channel} (reply optional: ${admitted.fromAgent !== undefined ? 'agent mention' : 'untagged follow-up'})`);
       }
-      const cleaned = await humanizeMentions(connection, event.text ?? '');
+      // One budget of Slack read time for everything read below before the
+      // dispatch, downloads aside (see `SlackReadBudget`).
+      const reads: SlackReadBudget = { leftMs: readTimeoutMs };
+      const cleaned = await humanizeMentions(connection, event.text ?? '', reads);
       // Fetched inside the chain, like the lookups below: it is network
       // I/O, and a message whose screenshot is slow to arrive must not lose
       // its place to the one typed after it. Only for a message this agent
@@ -374,7 +394,7 @@ export const createInbound = ({
       // A team agent's tag inside a thread carries the files its turn posted
       // just above it, read as if they were attached to the tag.
       const files = admitted.fromAgent !== undefined && !overhear && event.thread_ts !== undefined && event.thread_ts !== event.ts
-        ? await withFilesJustAbove(connection, { ...event, thread_ts: event.thread_ts }, userId, admitted.fromAgent)
+        ? await withFilesJustAbove(connection, { ...event, thread_ts: event.thread_ts }, userId, admitted.fromAgent, reads)
         : event.files ?? [];
       // Images and text files share the message's one download deadline.
       const deadline = AbortSignal.timeout(fileDownloadTimeoutMs);
@@ -467,7 +487,7 @@ export const createInbound = ({
       // (the model tags back, the adapter never does).
       const author = admitted.fromAgent !== undefined
         ? `${admitted.fromAgent} (an agent; it sees your answer only if you tag <@${userId}>)`
-        : await authorFor(connection, userId);
+        : await authorFor(connection, userId, reads);
       // In shared channels the model should know who is speaking; a DM is
       // unambiguous. A bare image in a channel still says who sent it.
       const said = bareTag ? BARE_TAG_TEXT : fileOnly ? FILE_ONLY_TEXT : cleaned;
@@ -488,7 +508,7 @@ export const createInbound = ({
       // the operator's principals: this lands in the system prompt, and
       // anyone else's display name is text they chose, which a pattern
       // cannot tell from an instruction phrased as a name.
-      const room = await roomFor(connection, event.channel, isDm ? 'im' : event.channel_type);
+      const room = await roomFor(connection, event.channel, isDm ? 'im' : event.channel_type, reads);
       const conversation = room === undefined
         ? undefined
         : {
@@ -559,7 +579,7 @@ export const createInbound = ({
         if (!exists) {
           // A mention that starts its own thread follows the channel; one
           // inside a thread follows that thread.
-          earlier = await earlierContext(connection, event.channel, thread === event.ts ? undefined : thread, event.ts, senderTrust);
+          earlier = await earlierContext(connection, event.channel, thread === event.ts ? undefined : thread, event.ts, senderTrust, reads);
         }
       }
 

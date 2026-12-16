@@ -474,6 +474,13 @@ export interface SlackAdapterOptions {
    */
   fileDownloadTimeoutMs?: number;
   /**
+   * How long one message's Slack reads before its turn may take, all of
+   * them together, before the turn goes on without what has not arrived.
+   * Downloads are not counted: they have `fileDownloadTimeoutMs`.
+   * Defaults to `DEFAULT_READ_TIMEOUT_MS`.
+   */
+  readTimeoutMs?: number;
+  /**
    * How long `stop()` waits on a socket a reload or start is still
    * starting before it rejects, naming that agent. Defaults to
    * `DEFAULT_STOP_WAIT_MS`.
