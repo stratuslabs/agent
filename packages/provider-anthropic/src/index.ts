@@ -34,6 +34,7 @@ import {
   messagesAfterOverheard,
   promptTextOf,
   disabledThinkingEffortCeiling,
+  toWellFormedDeep,
 } from '@stratusagent/core';
 
 export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
@@ -315,56 +316,6 @@ const buildPrompt = (
     head.cache_control = { type: 'ephemeral', ttl: options.ttl };
   }
   return { system, tools, memoryMessage: memory?.text };
-};
-
-/**
- * `value` with every string in it well-formed: each half of a character
- * that stands alone (a lone UTF-16 surrogate) becomes U+FFFD, in keys too.
- *
- * `JSON.stringify` writes a lone half out as a bare `\udXXX` escape instead
- * of failing, and the API's parser refuses that body ("no low surrogate in
- * string"). Text reaches a request from places this adapter doesn't
- * control: a client or channel that cut a message in JavaScript, or an MCP
- * server whose tool description carried its own `\ud83d` escape. That text
- * is stored, so without this every later request would carry it again and
- * the conversation, or for a tool every turn of the agent, would fail for
- * good. Tool results are already safe: they are sent JSON-encoded.
- *
- * Copy-on-write: whatever is already well-formed comes back as the same
- * value, so an ordinary request is sent exactly as built (the prompt cache
- * keys on its bytes) and the session it was built from is never rewritten.
- * Only arrays and plain objects are walked, which is all a request body is.
- */
-const wellFormed = <T>(value: T): T => {
-  if (typeof value === 'string') {
-    return (value.isWellFormed() ? value : value.toWellFormed()) as T;
-  }
-  if (Array.isArray(value)) {
-    let copy: unknown[] | undefined;
-    value.forEach((item: unknown, index) => {
-      const next = wellFormed(item);
-      if (next !== item) {
-        copy ??= [...value];
-        copy[index] = next;
-      }
-    });
-    return (copy ?? value) as T;
-  }
-  if (typeof value !== 'object' || value === null) {
-    return value;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) {
-    return value;
-  }
-  let changed = false;
-  const entries = Object.entries(value).map(([key, item]) => {
-    const nextKey = wellFormed(key);
-    const next = wellFormed(item);
-    changed ||= nextKey !== key || next !== item;
-    return [nextKey, next] as const;
-  });
-  return (changed ? Object.fromEntries(entries) : value) as T;
 };
 
 /**
@@ -898,9 +849,11 @@ export const createAnthropicProvider = ({
         : undefined;
 
       const send = async (attempt: typeof params) => {
-        // What the SDK serializes. `attempt` itself stays as built: the
-        // recoveries below find blocks in it by identity and position.
-        const body = wellFormed(attempt);
+        // What the SDK serializes, with no half character in it for the
+        // API's parser to refuse (see toWellFormedDeep). `attempt` itself
+        // stays as built: the recoveries below find blocks in it by
+        // identity and position.
+        const body = toWellFormedDeep(attempt);
         if (request.onDelta) {
           // Streaming path: iterate the stream and AWAIT the sink per
           // fragment — the kernel contract's backpressure. A slow consumer

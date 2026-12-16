@@ -1050,6 +1050,7 @@ export {
   messagesWithinContextFloor,
   raiseContextFloor,
   summarizedTurnsNote,
+  toWellFormedDeep,
   transcriptEntry,
   type TranscriptEntryLimits,
   wholeCharactersUpTo,

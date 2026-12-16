@@ -25,6 +25,7 @@ import {
   OVERHEARD_IMAGES_NOTE,
   messagesAfterOverheard,
   promptTextOf,
+  toWellFormedDeep,
 } from '@stratusagent/core';
 import { createProviderResponseBuilder, defineProvider } from './provider.ts';
 import { describeImageAttachments, latestUserMessageOf, userMessageText } from './harness.ts';
@@ -370,13 +371,15 @@ export const createOpenAICompatibleProvider = ({
           // A transient failure (a 429, a proxy's 503, a dropped
           // connection) is sent again before it counts, as the Anthropic
           // adapter's SDK does: a failed call is a fallback's cue to take
-          // the conversation over for good.
-          const body = JSON.stringify({
+          // the conversation over for good. No half character goes out:
+          // a strict parser, llama.cpp's server among them, refuses the
+          // whole body, and the stored text would fail every later turn.
+          const body = JSON.stringify(toWellFormedDeep({
             model,
             messages,
             ...(tools.length > 0 ? { tools } : {}),
             ...(tools.length > 0 && request.toolChoice === 'none' ? { tool_choice: 'none' } : {}),
-          });
+          }));
           response = await sendRidingOutBlips(() => fetchImpl(`${normalizedBaseUrl}/chat/completions`, {
             method: 'POST',
             headers: {

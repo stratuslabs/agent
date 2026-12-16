@@ -665,3 +665,49 @@ test('a namespace name the endpoint would refuse is refused when the provider is
     );
   }
 });
+
+test('half a character anywhere in a Responses request goes out as U+FFFD, and what it was built from is left alone', async () => {
+  // The same guard as the chat-completions adapter's: a lone UTF-16
+  // surrogate (half an emoji, from an MCP server's own `\ud83d` escape or a
+  // cut made in JavaScript) is not well-formed text, and a strict JSON
+  // parser refuses the whole body. The session is stored, so every later
+  // request would carry it again.
+  const bodies: string[] = [];
+  const { fetch } = fakeFetch((_call, init) => {
+    bodies.push(String(init.body));
+    return sseResponse([
+      { type: 'response.output_item.done', output_index: 0, item: outputMessage('Found it.') },
+      terminal('response.completed', { status: 'completed', usage: USAGE }),
+    ]);
+  });
+  const half = '\ud83d';
+  const provider = createOpenAIResponsesProvider({ model: 'gpt-test', apiKey: 'sk-test', fetch });
+  const request = requestWith([{ id: 'session-1:user:1', role: 'user', content: `Where is my file ${half}?`, createdAt: now }]);
+  request.session.agent.instructions = `Be warm ${half}`;
+  request.tools = [{
+    name: 'files.find',
+    description: `Finds files ${half}`,
+    parameters: { type: 'object', properties: { [`name${half}`]: { type: 'string', description: `The name ${half}` } } },
+  }];
+
+  const result = await provider.generate(request);
+  assert.deepEqual(result.parts, [{ type: 'text', text: 'Found it.' }]);
+  assert.equal(bodies.length, 1);
+
+  let wellFormed = true;
+  const sent = JSON.parse(bodies[0]!, (key, value: unknown) => {
+    if (!key.isWellFormed() || (typeof value === 'string' && !value.isWellFormed())) {
+      wellFormed = false;
+    }
+    return value;
+  }) as { instructions: string; input: unknown; tools: Array<{ description: string; parameters: { properties: unknown } }> };
+  assert.equal(wellFormed, true);
+  assert.ok(JSON.stringify(sent.input).includes('Where is my file �?'));
+  assert.ok(sent.instructions.includes('Be warm �'));
+  assert.equal(sent.tools[0]!.description, 'Finds files �');
+  assert.deepEqual(sent.tools[0]!.parameters.properties, { 'name�': { type: 'string', description: 'The name �' } });
+
+  assert.equal(request.session.messages[0]!.content, `Where is my file ${half}?`);
+  assert.equal(request.session.agent.instructions, `Be warm ${half}`);
+  assert.deepEqual(request.tools[0]!.parameters, { type: 'object', properties: { [`name${half}`]: { type: 'string', description: `The name ${half}` } } });
+});

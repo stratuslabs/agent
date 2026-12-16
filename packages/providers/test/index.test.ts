@@ -2305,3 +2305,75 @@ test('createOpenAICompatibleProvider keeps an extra_content per occurrence when 
   await provider.generate({ ...request, messages: [{ ...messages[0]! }, ...messages.slice(secondStep)] });
   assert.deepEqual(wireToolCalls(bodies[3]!).map((call) => call.extra_content), [SIGNED_B]);
 });
+
+test('half a character anywhere in a chat-completions request goes out as U+FFFD, not as a body a local runtime refuses', async () => {
+  // A lone UTF-16 surrogate is how half an emoji looks after an MCP
+  // server's own `\ud83d` escape was parsed, or after text was cut in
+  // JavaScript. JSON.stringify writes it as a bare escape, and llama.cpp's
+  // server refuses that body with this 400. The text is stored, so every
+  // later request would carry it again: the fake answers the way the
+  // server does, and the turn has to go through.
+  const bodies: string[] = [];
+  const provider = createOpenAICompatibleProvider({
+    model: 'local-model',
+    apiKey: 'local',
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = String(init?.body ?? '');
+      bodies.push(body);
+      let wellFormed = true;
+      JSON.parse(body, (key, value: unknown) => {
+        if (!key.isWellFormed() || (typeof value === 'string' && !value.isWellFormed())) {
+          wellFormed = false;
+        }
+        return value;
+      });
+      return wellFormed
+        ? new Response(JSON.stringify({ choices: [{ message: { content: 'Found it.' } }] }), { status: 200 })
+        : new Response(JSON.stringify({ error: {
+          code: 400,
+          message: '[json.exception.parse_error.101] parse error: invalid string: surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF',
+          type: 'invalid_request_error',
+        } }), { status: 400 });
+    }) as typeof fetch,
+  });
+
+  const half = '\ud83d';
+  const request = requestWith([message('u1', 'user', `Where is my file ${half}?`)]);
+  request.session.agent.instructions = `Be warm ${half}`;
+  request.tools = [{
+    name: 'files.find',
+    description: `Finds files ${half}`,
+    parameters: { type: 'object', properties: { [`name${half}`]: { type: 'string', description: `The name ${half}` } } },
+  }];
+
+  const result = await provider.generate(request);
+  assert.deepEqual(result.parts, [{ type: 'text', text: 'Found it.' }]);
+  assert.equal(bodies.length, 1);
+
+  const sent = JSON.parse(bodies[0]!);
+  assert.ok(JSON.stringify(sent.messages).includes('Where is my file �?'));
+  assert.ok(JSON.stringify(sent.messages).includes('Be warm �'));
+  assert.equal(sent.tools[0].function.description, 'Finds files �');
+  assert.deepEqual(sent.tools[0].function.parameters.properties, { 'name�': { type: 'string', description: 'The name �' } });
+
+  // What the request was built from is left as it was stored.
+  assert.equal(request.session.messages[0]!.content, `Where is my file ${half}?`);
+  assert.equal(request.session.agent.instructions, `Be warm ${half}`);
+  assert.deepEqual(request.tools[0]!.parameters, { type: 'object', properties: { [`name${half}`]: { type: 'string', description: `The name ${half}` } } });
+});
+
+test('a chat-completions request that is already well-formed is sent as built, whole emoji included', async () => {
+  let body = '';
+  const provider = createOpenAICompatibleProvider({
+    model: 'local-model',
+    apiKey: 'local',
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+      body = String(init?.body ?? '');
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Nice.' } }] }), { status: 200 });
+    }) as typeof fetch,
+  });
+  await provider.generate(requestWith([message('u1', 'user', 'Look \u{1F600} � here')]));
+  assert.ok(body.includes('Look \u{1F600} � here'));
+});

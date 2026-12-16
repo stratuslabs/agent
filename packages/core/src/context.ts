@@ -264,6 +264,57 @@ export const wholeCharactersUpTo = (text: string, length: number): string => {
   return text.slice(0, last >= 0xd800 && last <= 0xdbff ? length - 1 : length);
 };
 
+/**
+ * `value` with every string in it well-formed: each half of a character
+ * that stands alone (a lone UTF-16 surrogate) becomes U+FFFD, in keys too.
+ *
+ * For a provider adapter to apply to a request before it is serialized.
+ * `JSON.stringify` writes a lone half out as a bare `\udXXX` escape instead
+ * of failing, and a strict parser refuses the whole body: Anthropic's API
+ * ("no low surrogate in string") and llama.cpp's server among them. Text
+ * reaches a request from places an adapter doesn't control: a client that
+ * cut a message in JavaScript, or an MCP server whose tool description
+ * carried its own `\ud83d` escape. That text is stored, so without this
+ * every later request would carry it again and the conversation, or for a
+ * tool every turn of the agent, would fail for good.
+ *
+ * Copy-on-write: whatever is already well-formed comes back as the same
+ * value, so an ordinary request is sent exactly as built (a prompt cache
+ * keys on its bytes) and the session it was built from is never rewritten.
+ * Only arrays and plain objects are walked, which is all a request body is.
+ */
+export const toWellFormedDeep = <T>(value: T): T => {
+  if (typeof value === 'string') {
+    return (value.isWellFormed() ? value : value.toWellFormed()) as T;
+  }
+  if (Array.isArray(value)) {
+    let copy: unknown[] | undefined;
+    value.forEach((item: unknown, index) => {
+      const next = toWellFormedDeep(item);
+      if (next !== item) {
+        copy ??= [...value];
+        copy[index] = next;
+      }
+    });
+    return (copy ?? value) as T;
+  }
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return value;
+  }
+  let changed = false;
+  const entries = Object.entries(value).map(([key, item]) => {
+    const nextKey = toWellFormedDeep(key);
+    const next = toWellFormedDeep(item);
+    changed ||= nextKey !== key || next !== item;
+    return [nextKey, next] as const;
+  });
+  return (changed ? Object.fromEntries(entries) : value) as T;
+};
+
 export const clippedTo = (text: string, limit: number): string => {
   const kept = wholeCharactersUpTo(text, limit);
   return kept.length === text.length ? text : `${kept}… [${text.length - kept.length} more characters]`;
