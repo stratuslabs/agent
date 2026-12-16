@@ -95,6 +95,23 @@ test('a stop while reading a file named outright ends the search partway through
   });
 });
 
+test('a stop while reading a file that is one long line ends the search partway through it', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'stratus-fs-stop-'));
+  // No newline at all: past the clip the line is read on to its end, which
+  // here is the end of the file, so no line comes back to check between.
+  await writeFile(path.join(root, 'one-line.min.js'), 'a'.repeat(2_000_000));
+  const tool = await searchUnder(root);
+  const controller = new AbortController();
+
+  const searching = search(tool, { query: 'needle', path: 'one-line.min.js' }, controller.signal);
+  setImmediate(() => controller.abort());
+
+  await assert.rejects(searching, (error: Error) => {
+    assert.match(error.message, /turn was stopped, so fs\.search stopped partway through one-line\.min\.js/);
+    return true;
+  });
+});
+
 test('a search that is never stopped answers as before', async () => {
   const root = await haystack(3);
   await writeFile(path.join(root, 'hay', 'found.txt'), 'the needle\n');

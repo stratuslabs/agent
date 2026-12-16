@@ -179,23 +179,29 @@ const matchesWithin = (pattern: RegExp, line: LineRead): boolean => {
   return found !== null && found.index + found[0].length <= line.text.length;
 };
 
-const openLines = async (resolved: ResolvedPath): Promise<OpenedLines> => {
+const openLines = async (resolved: ResolvedPath, stopped: () => boolean): Promise<OpenedLines> => {
   const handle = await openContained(resolved, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   try {
     const { size } = await handle.stat();
     const capped = { capped: false };
-    return { size, lines: linesOf(handle, size, capped), get capped() { return capped.capped; } };
+    return { size, lines: linesOf(handle, size, capped, stopped), get capped() { return capped.capped; } };
   } catch (error) {
     await handle.close();
     throw error;
   }
 };
 
-/** Owns `handle`: closes it when the lines run out, or when the caller stops early. */
+/**
+ * Owns `handle`: closes it when the lines run out, or when the caller stops
+ * early. Ends early, yielding nothing more, once `stopped` says the turn is:
+ * a line longer than the clip is read to its newline before it is yielded,
+ * and in a file that is one giant line that newline is the end of the file.
+ */
 const linesOf = async function* (
   handle: Awaited<ReturnType<typeof open>>,
   size: number,
   opened: { capped: boolean },
+  stopped: () => boolean,
 ): AsyncGenerator<LineRead | undefined> {
   try {
     const decoder = new StringDecoder('utf8');
@@ -214,6 +220,9 @@ const linesOf = async function* (
     const end = size > 0 ? size - 1 : MAX_UNSIZED_FILE_BYTES;
     let read = 0;
     for await (const raw of handle.createReadStream({ start: 0, end, highWaterMark: 64 * 1024 })) {
+      if (stopped()) {
+        return;
+      }
       // Whatever came past the cap is the probe and nothing more: it says
       // there was more to read, and is not itself searched, decoded, or
       // weighed in the binary verdict — the file's first
@@ -428,7 +437,7 @@ export const createSearchTool = (
       // full of large files read whole) does not apply.
       let index = 0;
       let clipped = false;
-      const opened = await openLines(resolved);
+      const opened = await openLines(resolved, stopped);
       const { size, lines } = opened;
       const before = matches.length;
       const truncatedBefore = truncated;
@@ -468,6 +477,10 @@ export const createSearchTool = (
           capped = true;
         }
         index += 1;
+      }
+      // The stream ends early, without a last line, when it sees the stop.
+      if (stopped()) {
+        throw stoppedSearch(`partway through ${requested}`);
       }
       if (isLedgerFile) {
         shown.raw = kept.join('\n');
