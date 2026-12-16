@@ -82,6 +82,15 @@ mints something durable — the request shows the cadence, prompt, and
 destination, because that is what is being approved. See
 [Approvals](./approvals.md) for the modes.
 
+A call that can't be set is answered before anyone is asked: a time already
+past, a timestamp with no time or a day its month doesn't have, a bad
+interval or cron, an empty prompt, a malformed destination or event filter.
+The agent gets the reason and fixes the call, so nobody approves something
+that then fails. What only the daemon can check (a destination the agent
+can't post to, an event source nobody configured) still answers after the
+approval. A one-shot whose time passes while a person decides is refused as
+having passed during the wait, and nothing is scheduled.
+
 ## The rest of the shape, briefly
 
 - **Cron reads the daemon's local clock**, daylight saving included, the
