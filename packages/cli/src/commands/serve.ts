@@ -52,7 +52,7 @@ import {
   type EventsConfig,
 } from '@stratusagent/state';
 import { createLogWriter, truncateRedirectLogs, type LogRecord, type LogWriter } from '../logs.ts';
-import { agentsOnPluginChannels, describePrincipals, describePosture, describeRemoteMode, describeReviewPosture, describeUnmatchableRules, describeUnreachable } from '../approvals.ts';
+import { agentsOnPluginChannels, describePrincipals, describePosture, describeRemoteMode, describeReviewPosture, describeUnmatchablePeople, describeUnmatchableRules, describeUnreachable } from '../approvals.ts';
 import { createOperatorCommands } from '../operator-commands.ts';
 import { HomeHeldError, legacyDaemonServing, describeHeldHome, exposedApiWarning } from '../daemon.ts';
 import type { CliStreams, CliEnvironment, DashboardSession } from '../environment.ts';
@@ -1105,6 +1105,9 @@ const serveHeldHome = async (
     }
     for (const line of describeUnmatchableRules(approvalsConfig, gateway.tools(), served)) {
       warn(`approvals: ${line}`);
+    }
+    for (const line of describeUnmatchablePeople(principalsConfig, approvalsConfig)) {
+      warn(line);
     }
     if (approvalMode === 'remote') {
       // Only agents whose channel actually came up can be asked: tokens on

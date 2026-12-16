@@ -34,6 +34,7 @@ import {
   describePrincipals,
   describePosture,
   describeReviewPosture,
+  describeUnmatchablePeople,
   describeUnmatchableRules,
   describeRemoteMode,
   describeUnreachable,
@@ -5409,6 +5410,29 @@ test('serve names the agents no channel can ask for', async () => {
   assert.match(output.stderr, /wait out the \napproval timeout|wait out the approval timeout/);
 });
 
+test('serve warns at start about a Slack people entry that is not a member ID', async () => {
+  const serveHome = await mkdtemp(path.join(os.tmpdir(), 'stratus-serve-people-ids-'));
+  await mkdir(path.join(serveHome, '.stratus'), { recursive: true });
+  await writeFile(
+    path.join(serveHome, '.stratus', 'config.json'),
+    JSON.stringify({ principals: { slackUsers: ['@dylan'] }, approvals: { slackApprovers: ['U0DYLAN'] } }),
+  );
+  await addDefaultAgent(serveHome);
+  const { streams, output } = createStreams();
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 150);
+
+  const code = await runCli({
+    argv: ['serve', '--no-events', '--api-port', '0'],
+    streams,
+    env: { homeDir: serveHome, cwd: serveHome, processEnv: {}, shutdownSignal: controller.signal },
+  });
+
+  assert.equal(code, 0);
+  assert.match(output.stderr, /principals\.slackUsers lists "@dylan",\s+which\s+is\s+not\s+a\s+Slack\s+member\s+ID/);
+  assert.doesNotMatch(output.stderr, /approvals\.slackApprovers lists/);
+});
+
 test('serve does not tell an agent on a plugin channel that nobody can ask for it, or that it is asked in Slack', async () => {
   // A plugin channel can put a parked call to a person itself (plugin-photon
   // texts approvers a code), and only that plugin knows whether it does. So
@@ -5805,6 +5829,84 @@ test('doctor flags a Slack agent nobody may talk to, and not one that opened its
   assert.match(output.stdout, /Nobody is listed who may talk to ava in Slack, so it ignores every message\./);
   assert.doesNotMatch(output.stdout, /may talk to [^\n]*\bbea\b/);
   assert.doesNotMatch(output.stdout, /may talk to [^\n]*\bcy\b/);
+});
+
+test('doctor names a Slack people entry that is not a member ID, which matches nobody', async () => {
+  // Slack identifies the sender and whoever clicks Approve by member ID, and
+  // both lists are compared exactly, so a handle, an email, a copied mention
+  // or a lowercased ID written into one by hand matches nobody. A list
+  // holding only such entries isn't empty, so "Nobody is listed" never
+  // fired for it.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
+  await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({ channels: { slack: { ava: { appToken: 'xapp-t', botToken: 'xoxb-t' } } } }));
+  const doctorProblems = async (config: unknown, format: 'text' | 'json'): Promise<string[]> => {
+    await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify(config));
+    const { streams, output } = createStreams();
+    await runCli({
+      argv: format === 'json' ? ['doctor', '--format', 'json'] : ['doctor'],
+      streams,
+      env: { cwd: await mkdtemp(path.join(os.tmpdir(), 'stratus-cwd-')), homeDir: home, processEnv: {} },
+    });
+    return format === 'json'
+      ? (JSON.parse(output.stdout) as { problems: string[] }).problems
+      : output.stdout.split('\n').filter((line) => line.startsWith('  ! '));
+  };
+
+  for (const format of ['text', 'json'] as const) {
+    const problems = await doctorProblems({
+      provider: 'demo',
+      principals: { slackUsers: ['@dylan', 'U0DYLAN'], agents: { ava: { slackUsers: ['U0DYLAN', 'W0GRID'] } } },
+      approvals: { slackApprovers: ['U0DYLAN'], agents: { ava: { slackApprovers: ['dylan@example.com', '<@U0DYLAN>', 'u0dylan'] } } },
+    }, format);
+    const named = problems.filter((line) => /not (a Slack member ID|Slack member IDs)/.test(line));
+    assert.equal(named.length, 2, `${format}: ${problems.join('\n')}`);
+    const people = named.find((line) => line.includes('principals.slackUsers'));
+    assert.ok(people !== undefined, `${format}: ${named.join('\n')}`);
+    assert.ok(people.includes('"@dylan"') && !people.includes('"U0DYLAN"'), people);
+    const approvers = named.find((line) => line.includes('approvals.agents.ava.slackApprovers'));
+    assert.ok(approvers !== undefined, `${format}: ${named.join('\n')}`);
+    for (const entry of ['"dylan@example.com"', '"<@U0DYLAN>"', '"u0dylan"']) {
+      assert.ok(approvers.includes(entry), `${entry}: ${approvers}`);
+    }
+    assert.match(approvers, /U0123ABCD/);
+    assert.ok(!named.some((line) => line.includes('principals.agents.ava.') || line.includes('approvals.slackApprovers')), named.join('\n'));
+
+    // Member IDs alone, including an Enterprise Grid W…: nothing to say.
+    const clean = await doctorProblems({
+      provider: 'demo',
+      principals: { slackUsers: ['U0DYLAN', 'W0GRID'] },
+      approvals: { slackApprovers: ['U0DYLAN'], agents: { ava: { slackApprovers: [] } } },
+    }, format);
+    assert.ok(!clean.some((line) => /Slack member ID/.test(line)), `${format}: ${clean.join('\n')}`);
+  }
+});
+
+test('doctor names the approvers serve would use when a project config wins discovery', async () => {
+  // Serve ignores a project file's approvals and reads the global file's,
+  // so those are the entries to name, and serve's warning is relayed.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
+  const agentsDir = path.join(home, '.stratus', 'agents');
+  await mkdir(agentsDir, { recursive: true });
+  await writeFile(path.join(agentsDir, 'ava.md'), '---\nname: Ava\n---\n\nYou are Ava.\n');
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({
+    provider: 'demo',
+    principals: { slackUsers: ['U0DYLAN'] },
+    approvals: { agents: { ava: { slackApprovers: ['@dylan'] } } },
+  }));
+  await writeFile(path.join(home, '.stratus', 'credentials.json'), JSON.stringify({ channels: { slack: { ava: { appToken: 'xapp-t', botToken: 'xoxb-t' } } } }));
+  const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-project-'));
+  const projectPath = path.join(project, 'stratus.config.json');
+  await writeFile(projectPath, JSON.stringify({ provider: 'demo', approvals: { slackApprovers: ['@someone'] } }));
+
+  const { streams, output } = createStreams();
+  await runCli({ argv: ['doctor', '--format', 'json'], streams, env: { cwd: project, homeDir: home, processEnv: {} } });
+  const { problems } = JSON.parse(output.stdout) as { problems: string[] };
+  assert.ok(problems.some((line) => line.startsWith(`At start, serve would warn: ignoring the approvals config in ${projectPath}:`)), problems.join('\n'));
+  assert.ok(problems.some((line) => line.startsWith('approvals.agents.ava.slackApprovers lists "@dylan", which is not a Slack member ID')), problems.join('\n'));
+  assert.ok(!problems.some((line) => line.includes('@someone')), problems.join('\n'));
 });
 
 test('doctor reads the global principals when a project config wins discovery, as serve does', async () => {
@@ -19791,6 +19893,22 @@ test('a review rule naming a matcher its tool does not offer is named at startup
   ]);
   // Nobody on review: rules are ignored anyway, and the line above says so.
   assert.deepEqual(describeUnmatchableRules({ ...approvals, posture: 'open' as const }, tools, ['ava']), []);
+});
+
+test('a Slack people entry that is not a member ID is named once per key', () => {
+  const use = 'Use member IDs, which look like U0123ABCD (in Slack: their profile → ⋯ → Copy member ID).';
+  assert.deepEqual(describeUnmatchablePeople(
+    { slackUsers: ['U0DYLAN', '@dylan'], agents: { ava: { admit: 'anyone' as const }, bea: { slackUsers: ['W0GRID'] } } },
+    {
+      slackApprovers: [],
+      agents: { ava: { slackApprovers: ['dylan@example.com', 'u0dylan', ' U0DYLAN'] }, bea: { posture: 'guarded' as const } },
+    },
+  ), [
+    `principals.slackUsers lists "@dylan", which is not a Slack member ID, so it matches nobody. ${use}`,
+    `approvals.agents.ava.slackApprovers lists "dylan@example.com", "u0dylan" and " U0DYLAN", which are not Slack member IDs, so they match nobody. ${use}`,
+  ]);
+  assert.match(describeUnmatchablePeople({ agents: { ava: { slackUsers: ['\u001b[2J'] } } }, {})[0]!, /^principals\.agents\.ava\.slackUsers lists "\\u001b\[2J", which/);
+  assert.deepEqual(describeUnmatchablePeople({}, {}), []);
 });
 
 test('the remote-mode line says what is parked for agents on the review posture', () => {
