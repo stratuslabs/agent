@@ -28,6 +28,7 @@ import {
   OVERHEARD_IMAGES_NOTE,
   messagesAfterOverheard,
   promptTextOf,
+  toWellFormedDeep,
 } from '@stratusagent/core';
 import { createProviderResponseBuilder, defineProvider } from './provider.ts';
 import { latestUserMessageOf } from './harness.ts';
@@ -226,7 +227,9 @@ export const createOpenAIResponsesProvider = ({
               authorization: `Bearer ${token}`,
               ...configuredHeaders,
             },
-            body: JSON.stringify({
+            // No half character goes out, as in the chat-completions
+            // adapter (see toWellFormedDeep).
+            body: JSON.stringify(toWellFormedDeep({
               model,
               ...(instructions.length > 0 ? { instructions } : {}),
               input,
@@ -234,7 +237,7 @@ export const createOpenAIResponsesProvider = ({
               ...(tools.length > 0 && request.toolChoice === 'none' ? { tool_choice: 'none' } : {}),
               store: false,
               stream: true,
-            }),
+            })),
             ...(signal ? { signal } : {}),
           });
 

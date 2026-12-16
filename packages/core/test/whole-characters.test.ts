@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { transcriptEntry, wholeCharactersUpTo, type Message } from '../src/index.ts';
+import { toWellFormedDeep, transcriptEntry, wholeCharactersUpTo, type Message } from '../src/index.ts';
 
 const EMOJI = '\u{1F600}';
 const wellFormed = (text: string): boolean => (text as string & { isWellFormed(): boolean }).isWellFormed();
@@ -51,4 +51,46 @@ test('a message cut for a summary or memory request never ends in half an emoji'
   }
   // What was dropped is counted: the emoji's two units plus what followed.
   assert.match(transcriptEntry(user), /a… \[52 more characters\]/);
+});
+
+test('toWellFormedDeep replaces each half character in a request with U+FFFD, copying only what changes', () => {
+  const half = '\ud83d';
+  const untouched = { kept: ['a', 1, true, null], whole: `ok ${EMOJI}` };
+  const value = {
+    model: 'm',
+    messages: [{ role: 'user', content: `Where ${half}?` }, { role: 'assistant', content: 'fine' }],
+    tools: [{ properties: { [`name${half}`]: { description: `The name ${half}` } } }],
+    untouched,
+    count: 3,
+    absent: undefined,
+  };
+  const before = JSON.stringify(value);
+
+  const fixed = toWellFormedDeep(value);
+  assert.deepEqual(fixed, {
+    model: 'm',
+    messages: [{ role: 'user', content: 'Where \ufffd?' }, { role: 'assistant', content: 'fine' }],
+    tools: [{ properties: { 'name\ufffd': { description: 'The name \ufffd' } } }],
+    untouched,
+    count: 3,
+    absent: undefined,
+  });
+  // Copy-on-write: what was already whole is the same value, and the input
+  // is left exactly as it was.
+  assert.equal(fixed.untouched, untouched);
+  assert.equal(fixed.messages[1], value.messages[1]);
+  assert.equal(JSON.stringify(value), before);
+
+  // A value that is whole throughout comes back as itself, so a request is
+  // sent exactly as built.
+  assert.equal(toWellFormedDeep(untouched), untouched);
+  assert.equal(toWellFormedDeep(`a lone low \udc00 half`), 'a lone low \ufffd half');
+  assert.equal(toWellFormedDeep(7), 7);
+  // Only arrays and plain objects are walked, which is all a request body is.
+  const date = new Date(0);
+  assert.equal(toWellFormedDeep(date), date);
+  const instance = new (class Note { text = `kept ${half}`; })();
+  assert.equal(toWellFormedDeep(instance), instance);
+  // Keys too: JSON.stringify would write either half as a bare escape.
+  assert.equal(JSON.stringify(toWellFormedDeep({ [half]: [half] })), '{"\ufffd":["\ufffd"]}');
 });
