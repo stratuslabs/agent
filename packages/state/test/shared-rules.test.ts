@@ -11,8 +11,10 @@ import {
   claimSoulFile,
   loadRosterSouls,
   collectAvailableModels,
+  defaultModelFor,
   globalConfigPath,
   KNOWN_CLAUDE_MODELS,
+  KNOWN_CODEX_MODELS,
   listAgentSummaries,
   agentMemoryFilePath,
   saveConfigFile,
@@ -343,9 +345,34 @@ test('collectAvailableModels falls back to the known lineup for a subscription t
 
   assert.deepEqual(models.map((model) => model.id), KNOWN_CLAUDE_MODELS);
   // The lineup is the only menu a subscription sign-in ever sees, so a
-  // released model missing from it cannot be picked in setup at all.
-  assert.ok(KNOWN_CLAUDE_MODELS.includes('claude-opus-5-5'));
-  assert.ok(KNOWN_CLAUDE_MODELS.includes('claude-fable-5-1'));
+  // released model missing from it cannot be picked in setup at all. These
+  // are the current models on Claude's models overview, plus the default.
+  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', defaultModelFor('anthropic')]) {
+    assert.ok(KNOWN_CLAUDE_MODELS.includes(id), `${id} is missing from the Claude lineup`);
+  }
+  assert.equal(new Set(KNOWN_CLAUDE_MODELS).size, KNOWN_CLAUDE_MODELS.length);
+});
+
+test('collectAvailableModels offers the codex harness lineup, which no endpoint lists', async () => {
+  const models = await collectAvailableModels(
+    {
+      provider: 'codex',
+      credentials: { codex: { type: 'oauth_token', value: 'codex-login' } },
+    },
+    {
+      homeDir: await newHome(),
+      processEnv: {},
+      fetch: (async () => { throw new Error('should not be called'); }) as typeof fetch,
+    },
+  );
+
+  assert.deepEqual(models.map((model) => `${model.provider}:${model.id}`), KNOWN_CODEX_MODELS.map((id) => `codex:${id}`));
+  // The picker is the only menu a codex sign-in sees. The bundled harness
+  // lists its newest model first; the default must be pickable too.
+  for (const id of ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-sol', defaultModelFor('codex')]) {
+    assert.ok(KNOWN_CODEX_MODELS.includes(id), `${id} is missing from the codex lineup`);
+  }
+  assert.equal(new Set(KNOWN_CODEX_MODELS).size, KNOWN_CODEX_MODELS.length);
 });
 
 test('servedRuntimes resolves one runtime per pinned soul, not just the daemon default', async () => {
