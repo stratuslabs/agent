@@ -137,6 +137,24 @@ export const runningGatewayBase = async (env: CliEnvironment, target: RunningGat
 const GATEWAY_READ_TIMEOUT_MS = 10_000;
 
 /**
+ * How long a change asked of a daemon may take when its caller sets no
+ * limit. Longer than a read, since running out leaves the change neither
+ * done nor undone as far as the command knows; every write route answers
+ * at once on a daemon that is working. Without one, fetch's own
+ * five-minute limit ends the wait and reads as a daemon that could not be
+ * reached.
+ */
+const GATEWAY_WRITE_TIMEOUT_MS = 30_000;
+
+/**
+ * How long a roster reload may take. The daemon reloads its channels one
+ * at a time and gives each up to 30 seconds (the gateway's
+ * DEFAULT_CHANNEL_RELOAD_TIMEOUT_MS), so a write's usual limit would cut
+ * off a reload that is only slow.
+ */
+const ROSTER_RELOAD_TIMEOUT_MS = 120_000;
+
+/**
  * A control-API call that got no usable answer: no connection, no answer
  * in time, the token refused, or the request refused with the API's reason.
  * `message` is the whole sentence for a command that prints it on its own;
@@ -168,11 +186,10 @@ export const callRunningGateway = async (
   body?: Record<string, unknown>,
   method: 'GET' | 'POST' = 'POST',
   /**
-   * Gives up on the call after this long. A GET gets
-   * GATEWAY_READ_TIMEOUT_MS when none is given; a POST gets none, since
-   * one that runs out of time may still have done what it asked.
+   * Gives up on the call after this long: GATEWAY_READ_TIMEOUT_MS for a
+   * GET and GATEWAY_WRITE_TIMEOUT_MS for a POST when none is given.
    */
-  timeoutMs: number | undefined = method === 'GET' ? GATEWAY_READ_TIMEOUT_MS : undefined,
+  timeoutMs: number = method === 'GET' ? GATEWAY_READ_TIMEOUT_MS : GATEWAY_WRITE_TIMEOUT_MS,
 ): Promise<Response> => {
   const token = await gatewayToken(env, target.token);
   const fetchImpl = env.fetch ?? globalThis.fetch;
@@ -188,12 +205,15 @@ export const callRunningGateway = async (
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
-      ...(timeoutMs !== undefined ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
-    if (timeoutMs !== undefined && error instanceof Error && error.name === 'TimeoutError') {
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      // A change may have landed with only its answer lost, so it is not
+      // called undone; a read changed nothing, so that is not said of it.
       throw new GatewayCallError(
-        `The gateway at ${base} did not answer within ${timeoutMs / 1000}s. `
+        `The gateway at ${base} did not answer within ${timeoutMs / 1000}s`
+        + `${method === 'POST' ? ', so this may or may not have taken effect' : ''}. `
         + 'If stratusd is running there, it may be stuck or busy: `stratus logs` shows what it is doing.',
         `timed out after ${timeoutMs / 1000}s`,
         true,
@@ -477,7 +497,7 @@ export const reloadRunningDaemonChannels = async (
   }
   const base = withoutTrailingSlashes(info.url);
   try {
-    const response = await callRunningGateway(env, {}, base, '/api/v1/roster/reload');
+    const response = await callRunningGateway(env, {}, base, '/api/v1/roster/reload', undefined, 'POST', ROSTER_RELOAD_TIMEOUT_MS);
     if (!response.ok) {
       throw new Error(await gatewayErrorMessage(response));
     }
@@ -494,8 +514,13 @@ export const reloadRunningDaemonChannels = async (
     };
   } catch (error) {
     return {
-      warning: `${gatewayInfoPath(env)} names a daemon at ${base}, but it did not reload: `
-        + `${gatewayFailureReason(error)} If it is running, apply this with: stratus restart`,
+      warning: `${gatewayInfoPath(env)} names a daemon at ${base}, but `
+        + (error instanceof GatewayCallError && error.timedOut
+          // It may have reloaded with only the answer lost; a restart
+          // applies the change either way.
+          ? `its reload ${error.reason}, so it may or may not have picked this up.`
+          : `it did not reload: ${gatewayFailureReason(error)}`)
+        + ' If it is running, apply this with: stratus restart',
     };
   }
 };

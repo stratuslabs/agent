@@ -18,6 +18,7 @@ import {
 import {
   runningGatewayBase,
   callRunningGateway,
+  GatewayCallError,
   gatewayErrorMessage,
   gatewayFailureReason,
   noRunningDaemonMessage,
@@ -256,8 +257,12 @@ const reloadRunningDaemonSkills = async (streams: CliStreams, env: CliEnvironmen
   } catch (error) {
     writeLine(
       streams.stderr,
-      `Warning: ${gatewayInfoPath(env)} names a daemon at ${base}, but its skills were not reloaded: `
-      + `${gatewayFailureReason(error)} If it is running, reload it with: stratus skill reload`,
+      `Warning: ${gatewayInfoPath(env)} names a daemon at ${base}, but `
+      + (error instanceof GatewayCallError && error.timedOut
+        // It may have reloaded with only the answer lost.
+        ? `its skill reload ${error.reason}, so its skills may or may not have been reloaded.`
+        : `its skills were not reloaded: ${gatewayFailureReason(error)}`)
+      + ' If it is running, reload it with: stratus skill reload',
     );
   }
 };
