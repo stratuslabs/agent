@@ -38,6 +38,7 @@ import {
   asSent,
   createOpenAICompatibleToolNameMapping,
   headerSecrets,
+  inFixedToolOrder,
   overflowedContext,
   toWireToolName,
   withoutTrailingSlashes,
@@ -189,8 +190,11 @@ export const createOpenAIResponsesProvider = ({
   const provider = defineProvider({
     name,
     async generate(request) {
-      const toolNames = createOpenAICompatibleToolNameMapping(request.tools);
-      const tools = createTools(request.tools, toolNames, toolNamespace);
+      // In a fixed order, so the same tools are the same bytes and the
+      // prompt cache holds (see inFixedToolOrder).
+      const requestTools = inFixedToolOrder(request.tools);
+      const toolNames = createOpenAICompatibleToolNameMapping(requestTools);
+      const tools = createTools(requestTools, toolNames, toolNamespace);
       const instructions = renderSystemPromptSections(request, {
         ...(systemPrompt ? { preamble: systemPrompt } : {}),
       }).join('\n\n');

@@ -345,8 +345,9 @@ export const createOpenAICompatibleProvider = ({
   const provider = defineProvider({
     name,
     async generate(request) {
-      const toolNames = createOpenAICompatibleToolNameMapping(request.tools);
-      const tools = createOpenAICompatibleTools(request.tools, toolNames);
+      const requestTools = inFixedToolOrder(request.tools);
+      const toolNames = createOpenAICompatibleToolNameMapping(requestTools);
+      const tools = createOpenAICompatibleTools(requestTools, toolNames);
 
       // The turn's signal cancels the request; the timeout bounds it even
       // when no signal exists, so a hung endpoint cannot pin the turn (and
@@ -598,6 +599,27 @@ const extractOpenAICompatibleUsage = (
     ...(cachedTokens !== undefined ? { cacheReadTokens: cachedTokens } : {}),
   };
 };
+
+/**
+ * The request's tools in a fixed order, whatever order the registry handed
+ * them over in.
+ *
+ * The tools open the prompt, and every prefix cache (a local server reusing
+ * what it already read, OpenAI's automatic prompt caching) is a byte match
+ * from the start, so a reshuffle misses everything after the first moved
+ * tool for the rest of the conversation. Registry order is insertion order,
+ * which is not stable while the daemon runs: the MCP bridge registers a
+ * tool that changed on its server again, at the end of the list.
+ *
+ * Sorted before the wire-name mapping is built, not after, because the
+ * mapping's collision suffixes are assigned in iteration order too: two
+ * tools that sanitize to the same wire name would otherwise swap which one
+ * gets `_2`. A plain codepoint comparison rather than `localeCompare`, so the
+ * result is the same on every machine. The Anthropic adapter sorts the same
+ * way, for the same reason.
+ */
+export const inFixedToolOrder = (tools: readonly ToolDescriptor[] | undefined): ToolDescriptor[] =>
+  [...(tools ?? [])].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 
 export interface OpenAICompatibleToolNameMapping {
   toWire: Map<string, string>;
