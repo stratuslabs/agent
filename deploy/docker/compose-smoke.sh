@@ -13,7 +13,8 @@
 # Everything it creates is its own: a project, container, image tag and
 # volume named for this run, its own env file and a port Docker picks. An
 # existing deployment's stratusd.env, container, port and volume are never
-# touched. It removes what it created on the way out.
+# touched. It removes what it created on the way out. NODE_IMAGE, when set,
+# is the base image for the build, as in smoke.sh.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -89,6 +90,13 @@ services:
       - "127.0.0.1::4123"
       - "127.0.0.1::4124"
 EOF
+if [ -n "${NODE_IMAGE:-}" ]; then
+  cat >> "$WORK/override.yaml" <<EOF
+    build:
+      args:
+        NODE_IMAGE: ${NODE_IMAGE}
+EOF
+fi
 
 echo "--- up (build, then wait for the healthcheck)"
 UP=1
