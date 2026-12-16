@@ -11,7 +11,7 @@ import {
   type StateEnvironment,
 } from '@stratusagent/state';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
-import { writeLine, readSecretFromStdin } from '../io.ts';
+import { writeLine, readSecretAtTerminal, readSecretFromStdin, type TerminalInput } from '../io.ts';
 import type { ParsedCredentialCommand } from '../parse.ts';
 
 /**
@@ -47,7 +47,8 @@ const auditBinding = async (
  * deliberate:
  *
  * The value is read from **stdin, never from a flag**. A secret in argv is
- * a secret in shell history and in every `ps` on the machine.
+ * a secret in shell history and in every `ps` on the machine. At a terminal
+ * it is read with echo off, so it is not on the screen either.
  *
  * Nothing here ever prints a value back. `list` reports names and which
  * agents have their own, the same posture the control API's credential read
@@ -154,18 +155,43 @@ export const runCredential = async (
     return 0;
   }
 
-  writeLine(
-    streams.stderr,
-    `Reading the value for ${name} from stdin — it is never taken from the command line, where it would land in your shell history. Ctrl-D when done.`,
-  );
-  const arrived = env.stdin ?? await readSecretFromStdin(env.stdinStream ?? process.stdin);
+  // At a terminal the value is read with echo off: a terminal shows every
+  // byte typed or pasted into it unless the reader turns that off, and a key
+  // on the screen is a key in the scrollback and in any screen share.
+  const input: TerminalInput = env.stdinStream ?? process.stdin;
+  const atTerminal = env.stdin === undefined && input.isTTY === true;
+  let arrived: string;
+  if (atTerminal) {
+    writeLine(
+      streams.stderr,
+      `Paste the value for ${name}, then press Ctrl-D. It is not shown as you type; Enter starts a new line, for a value of several lines.`,
+    );
+    const typed = await readSecretAtTerminal(input);
+    if (typed === undefined) {
+      writeLine(streams.stderr, `Cancelled, so ${name} was not stored.`);
+      return 130;
+    }
+    arrived = typed;
+  } else {
+    writeLine(
+      streams.stderr,
+      `Reading the value for ${name} from stdin — it is never taken from the command line, where it would land in your shell history. Ctrl-D when done.`,
+    );
+    arrived = env.stdin ?? await readSecretFromStdin(input);
+  }
   // One trailing line terminator and nothing else. `echo "$KEY" |` appends a
   // newline that is not part of the key and `printf %s` appends nothing, so
   // both spellings have to work — while a key whose own value ends in a
   // space must survive either of them, which a blanket trim would not allow.
+  // At a terminal the Enter before Ctrl-D is that terminator.
   const value = arrived.replace(/\r?\n$/, '');
   if (value.trim().length === 0) {
-    writeLine(streams.stderr, `Nothing arrived on stdin, so ${name} was not stored. Pipe the value in: \`printf %s "$KEY" | stratus credential set ${name}\`.`);
+    writeLine(
+      streams.stderr,
+      atTerminal
+        ? `Nothing was entered, so ${name} was not stored.`
+        : `Nothing arrived on stdin, so ${name} was not stored. Pipe the value in: \`printf %s "$KEY" | stratus credential set ${name}\`.`,
+    );
     return 1;
   }
 

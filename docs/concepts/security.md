@@ -57,7 +57,8 @@ Found a way around one of these? Report it privately, as
 - **A credential value is never taken from the command line and never
   printed back.** `stratus credential set` reads it from stdin, because a
   secret in argv is a secret in shell history and in every `ps` on the
-  machine; `stratus credentials` reports names only.
+  machine, and at a terminal it reads with echo off, so the key is not on
+  the screen or in its scrollback; `stratus credentials` reports names only.
 - **Away from the machine, a named credential can only be added.** The
   control API's `POST /credentials/named` stores a name that is not stored
   yet and refuses one that is, for the fleet or for one agent, and refuses
