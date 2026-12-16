@@ -577,6 +577,32 @@ test('schedule.at refuses a date its month does not have instead of rolling it i
   assert.equal(handle.created.length, 5);
 });
 
+test('the schedule tools name the host time zone their local times are read in', async () => {
+  // "Local time" alone names no zone a model can see: it is told the time
+  // in UTC, so the same "2pm" would fire five hours apart on a Mac in New
+  // York and on a host running UTC.
+  const built = (timeZone: string) => {
+    let tools: ReturnType<typeof createScheduleTools> = [];
+    inTimeZone(timeZone, () => {
+      tools = createScheduleTools(fakeHandle());
+    });
+    const property = (name: string, key: string): string =>
+      ((toolNamed(tools, name).parameters as { properties: Record<string, { description: string }> }).properties[key]?.description ?? '');
+    return { tools, at: property(SCHEDULE_AT_TOOL_NAME, 'at'), cron: property(SCHEDULE_EVERY_TOOL_NAME, 'cron') };
+  };
+  const newYork = built('America/New_York');
+  assert.ok(newYork.at.includes("this host's local time (America/New_York) unless it ends in Z or an offset"), newYork.at);
+  assert.ok(newYork.cron.includes("this host's local time (America/New_York)"), newYork.cron);
+  const tokyo = built('Asia/Tokyo');
+  assert.ok(tokyo.at.includes("this host's local time (Asia/Tokyo)"), tokyo.at);
+  assert.ok(tokyo.cron.includes("this host's local time (Asia/Tokyo)"), tokyo.cron);
+  // The zone the tools were built in, even once the process's has moved on.
+  await assert.rejects(
+    () => toolNamed(tokyo.tools, SCHEDULE_AT_TOOL_NAME).execute({ at: '2031-03-01', prompt: 'x' }, sessionFor('ava')),
+    (error: Error) => error.message.includes("for 9 AM on this host's clock (Asia/Tokyo), or end it with Z"),
+  );
+});
+
 test('schedule.at takes an ISO-8601 time, not a bare date or a shape Date reads its own way', async () => {
   const handle = fakeHandle();
   const at = toolNamed(createScheduleTools(handle), 'schedule.at');
