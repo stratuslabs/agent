@@ -189,7 +189,10 @@ result says how the command ran: `sandbox` is `sandbox-exec`, `bwrap` or
 the result also gets a `sandboxNote` telling the agent the error may be the
 sandbox and to ask for `writablePaths` or `readablePaths` instead of
 retrying. It's a hint, not a verdict: a program can print those errors for
-reasons of its own.
+reasons of its own. A failed, timed-out or stopped command's result names
+the shell as its `command`, sandboxed or not, and leaves out the sandbox
+runner's own arguments: on macOS they are the whole profile, kilobytes that
+would otherwise be copied into the conversation on every non-zero exit.
 
 | Key | Default | What |
 | --- | --- | --- |
