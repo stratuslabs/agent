@@ -472,7 +472,7 @@ export const runMemory = async (
       if (existing !== undefined && existing.isFile() && existing.size > 0) {
         writeLine(
           streams.stderr,
-          `Error: ${command.agentId} has no memory entries to export, and ${command.file} already holds ${existing.size} bytes. `
+          `Error: ${command.agentId} has no memory entries to export, and ${command.file} already holds ${existing.size} byte${existing.size === 1 ? '' : 's'}. `
           + 'Nothing was written, so the file is as it was. To empty it, delete it and export again.',
         );
         await noteIfOffRoster();
