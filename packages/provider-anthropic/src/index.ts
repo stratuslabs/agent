@@ -43,11 +43,13 @@ export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
  * Models whose thinking blocks are bound to the conversation that produced
  * them ("preserved thinking"): the API checks that the `system` prompt, the
  * `tools`, and every message before a replayed block are byte-identical to
- * when it was made, and for accounts created on or after 2026-08-31 a
- * mismatch is a 400 rather than a quiet drop. Claude Mythos 5.1 binds to the
- * model only, so it is not here.
+ * when it was made. On Claude Fable 5.2, Mythos 5.2 and Mythos 5.1 a
+ * mismatch is always a 400, and the block stays refused on every later
+ * request; on the others it can be. The list is the API's, from its
+ * prefix-check docs: a model missing here gets memory at the tail, which the
+ * next request removes from in front of the reply's thinking.
  */
-const PREFIX_BOUND_THINKING_MODEL = /^claude-(?:opus-5-5|fable-5-1|sonnet-5-5)(?:$|[-@])/;
+const PREFIX_BOUND_THINKING_MODEL = /^claude-(?:fable-5-[12]|mythos-5-[12]|opus-5-5|sonnet-5-5|haiku-5-5)(?:$|[-@])/;
 
 /**
  * Whether `model` binds its thinking blocks to the conversation prefix; see
@@ -56,6 +58,14 @@ const PREFIX_BOUND_THINKING_MODEL = /^claude-(?:opus-5-5|fable-5-1|sonnet-5-5)(?
  */
 const bindsThinkingToConversation = (model: string): boolean =>
   PREFIX_BOUND_THINKING_MODEL.test(claudeModelBase(model));
+
+/**
+ * Of those, the one that can still be run with thinking off (at `high`
+ * effort or below; `disabledThinkingEffortCeiling` holds that limit). The
+ * rest always think and answer `thinking: disabled` with a 400.
+ */
+const takesDisabledThinking = (model: string): boolean =>
+  /^claude-haiku-5-5(?:$|[-@])/.test(claudeModelBase(model));
 
 /**
  * What lets this provider replay thinking on those models without a 400:
@@ -138,9 +148,10 @@ export interface AnthropicProviderConfig {
   baseUrl?: string;
   /**
    * Current Claude models think adaptively by default. Pass 'disabled' to
-   * turn thinking off on a model that still accepts it (Claude Opus 5 at
-   * `high` effort or below, and older models). Claude Opus 5.5, Fable 5.1
-   * and Sonnet 5.5 refuse it, so the provider refuses it for them up front.
+   * turn thinking off on a model that still accepts it (Claude Opus 5 and
+   * Haiku 5.5 at `high` effort or below, and older models). Claude Fable
+   * 5.2 and 5.1, Mythos 5.2 and 5.1, Opus 5.5 and Sonnet 5.5 refuse it, so
+   * the provider refuses it for them up front.
    */
   thinking?: 'default' | 'disabled';
   /**
@@ -735,8 +746,10 @@ export const createAnthropicProvider = ({
     throw new Error('The Anthropic provider needs an apiKey or an authToken.');
   }
   const prefixBound = bindsThinkingToConversation(model);
+  // Off, there is no thinking to bind, and `block_binding` is itself a 400.
+  const dropsMismatchedThinking = prefixBound && thinking !== 'disabled';
   const effort = requestedEffort ? resolveEffort(model, requestedEffort).effort : undefined;
-  if (prefixBound && thinking === 'disabled') {
+  if (prefixBound && thinking === 'disabled' && !takesDisabledThinking(model)) {
     throw new Error(`${model} always thinks and rejects disabled thinking. Leave thinking at its default for this model.`);
   }
   // Claude Opus 5 and Claude Haiku 5.5 take disabled thinking only at
@@ -807,7 +820,7 @@ export const createAnthropicProvider = ({
           ...(prompt.tools.length > 0 && request.toolChoice === 'none' ? { tool_choice: { type: 'none' as const } } : {}),
           // Current models think adaptively when `thinking` is omitted.
           ...(thinking === 'disabled' ? { thinking: { type: 'disabled' as const } } : {}),
-          ...(prefixBound ? { thinking: DROP_MISMATCHED_THINKING } : {}),
+          ...(dropsMismatchedThinking ? { thinking: DROP_MISMATCHED_THINKING } : {}),
           ...(effort ? { output_config: { effort } } : {}),
           messages: prompt.memoryMessage === undefined
             ? messages
@@ -841,10 +854,10 @@ export const createAnthropicProvider = ({
       }
       // The turn's abort signal cancels the underlying HTTP request — the
       // kernel contract is that aborting stops the work, not just the wait.
-      const requestOptions = request.signal || prefixBound
+      const requestOptions = request.signal || dropsMismatchedThinking
         ? {
             ...(request.signal ? { signal: request.signal } : {}),
-            ...(prefixBound ? { headers: { 'anthropic-beta': THINKING_BINDING_BETA } } : {}),
+            ...(dropsMismatchedThinking ? { headers: { 'anthropic-beta': THINKING_BINDING_BETA } } : {}),
           }
         : undefined;
 
