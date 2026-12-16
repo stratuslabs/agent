@@ -193,6 +193,12 @@ It strips **one trailing newline and nothing else**, so `echo "$KEY" |` and
 `printf %s "$KEY" |` both store the same key, and a key whose own value
 begins or ends with a space is stored as it is rather than quietly altered.
 
+At a terminal, with nothing piped in, it reads what you paste **without
+showing it**, until Ctrl-D. Enter starts a new line, so a value of several
+lines (a PEM key) can be pasted whole, and the Enter before Ctrl-D is the one
+trailing newline it strips. Backspace removes a character, cursor keys do
+nothing, and Ctrl-C stores nothing.
+
 `stratus signin set anthropic --agent <id>` keeps the same rules: at a
 terminal it asks for the token without echoing it, otherwise it reads it
 from stdin, and nothing prints it back. It refuses an Anthropic API key

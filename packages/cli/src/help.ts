@@ -251,7 +251,8 @@ stops one, and its conversation gets a notice`,
 backend asks for search.apiKey. The value is read from
 stdin, never from a flag, so it stays out of your shell
 history: printf %s "$KEY" | stratus credential set
-search.apiKey. --agent <id> stores one agent's own key,
+search.apiKey. At a terminal, paste it and press Ctrl-D;
+it is not shown. --agent <id> stores one agent's own key,
 which outranks the shared entry for that agent. Storing
 grants nothing: the soul still needs credentials: [name].
 --env <VAR> (with --agent) also binds it, as below`,
