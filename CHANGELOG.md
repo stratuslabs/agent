@@ -8,6 +8,112 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.9 (2026-12-16)
+
+### Before you upgrade
+
+- **The first memory search rebuilds each agent's search index once.**
+  Memory search now keeps words with combining marks whole (see Fixed), and
+  the index has to be built by the same rule. The first search after
+  upgrading re-makes each agent's memory search index from its stored
+  memories. Recall counts are kept.
+
+### New
+
+- **Failing scheduled runs say so where they report.** When an agent's
+  scheduled runs or event triggers start failing (a provider's usage limit,
+  a lost sign-in), the runtime posts one line where they report: "<agent>'s
+  scheduled runs here are failing: <error>. They keep trying on schedule.
+  I'll say here when one gets through." When a run next completes, it posts
+  one "running again" line. That's one post per agent and report location,
+  however many of its schedules report there, and a restart doesn't repeat
+  it. A one-shot that fails says it won't try again. A stop someone asked
+  for, and a run cut off by the daemon's own stop or restart, post nothing.
+  Before, these failures showed up only in the daemon log.
+- **A front turn can set a reminder.** The default quick tool set of an
+  agent's `front:` now holds `schedule.at`, `schedule.list` and
+  `schedule.cancel`, so "remind me at 2pm tomorrow" sets a one-shot in that
+  conversation instead of saving a memory. `schedule.at` still asks the
+  person before the schedule exists. A soul whose `tools:` leaves out
+  `schedule.*` gets none of them on its front, one with no `tools:` list gets
+  only `schedule.list` and `schedule.cancel`, and `front.tools` still
+  replaces the quick set.
+
+### Improved
+
+- **Long Slack replies split between words.** A reply past Slack's
+  4,000-character limit goes out in parts, and a long paragraph used to be
+  cut mid-word. A part now ends at a line break, else between words, and
+  snippets and links still arrive whole.
+- **Markdown images reach Slack as links.** An image in an agent's Markdown
+  posts as a link to the picture with no stray `!` in front, and a badge (an
+  image inside a link) posts as one link to the page it points at.
+- **Links a person sends in Slack reach the agent as sent.** Slack stores
+  every `&` in an address as `&amp;`. The agent now gets the address the
+  person sent, so a link with two query parameters still works when the
+  agent fetches it or passes it on.
+- **Saved Slack attachments keep their names in any script.** A large text
+  file or video sent in Slack is saved in the agent's workspace under its
+  own name, keeping letters, marks and digits from any script, so `отчёт.md`
+  is no longer saved under a bare `md`. A name over 120 bytes is shortened
+  and keeps its extension.
+- **Conversation search matches titles in any script, whatever the case.**
+  It folded case for ASCII letters only. Now `über` finds `Über den
+  Bericht` and `STRASSE` finds `Straße`. Accents still count.
+- **`stratus serve` is right about plugin channels that ask for
+  approvals.** In `approvals.mode: remote`, an agent served only on a plugin
+  channel that asks its approvers itself got startup warnings that nobody
+  could ask for it, which could push an operator to switch to
+  `--approvals headless`. The startup line now names that channel, and the
+  warning is gone for that agent.
+
+### Fixed
+
+- **Saving an agent in the dashboard keeps its soul's `front:` block.** A
+  field edit (`PUT /api/v1/agents/:id`, which the dashboard's agent
+  settings send on Save) rebuilt the soul from a few known keys and dropped
+  the rest, `front:` included, so the agent's conversation turns ran with
+  every tool at the agent's own effort. An edit now changes only the fields
+  it names.
+- **Settings saves keep the settings they don't write.** `PUT
+  /api/v1/config` refused a config holding `maxTurns`, `turnMinutes`,
+  `autoContinue`, `concurrentScheduledTurns`, `maxTokens`, `promptCache`,
+  `tasks`, `slack`, `events` or another setting it doesn't write, with
+  `400 unknown_config_key`, and a client that dropped the key to get past
+  that deleted it. Now such a setting is accepted, the value sent is
+  ignored, and the file's value is kept, so the dashboard's GET-then-PUT
+  works. A key the file doesn't hold is still refused.
+- **A clean stop after a restart no longer ends the service as failed.**
+  After a restart, a stop sent to the whole process group (`stratus service
+  stop` on Linux, Ctrl+C) could land after the daemon's drain and end it
+  as failed. A stop that was asked for now exits clean. A crash or
+  an out-of-memory kill still counts as a failure, so the service manager
+  still brings it back.
+- **Memory search keeps Hindi, Tamil and other Indic words whole.** Words
+  were split at every combining mark, which these scripts use for most
+  vowels, so a search for one word matched unrelated memories that held
+  the same consonants. Both memory stores now read words the same way.
+- **`web.fetch` reads old-style punctuation as a browser does.** `&#146;`,
+  `&#147;`, `&#150;` and the rest of `&#128;` to `&#159;` become the curly
+  quotes, dashes, euro and trademark signs a browser shows, not invisible
+  control characters.
+- **`web.fetch` reads a feed in the encoding it declares.** An RSS, Atom or
+  other XML response whose Content-Type names no charset is read in the
+  encoding its XML declaration names, so accented and non-Latin text no
+  longer comes back as replacement characters.
+- **`stratus logs` reads only the logs the daemon rotated.** A copy such as
+  `stratusd.jsonl.bak` beside them was read as history and could put the
+  real generations out of order.
+- **Template and memory import files saved with a byte order mark work.**
+  `stratus template add` and `stratus memory import` read a file an editor
+  started with a UTF-8 byte order mark, as `config.json` already did.
+- **A very large sessions limit lists every session.** `GET
+  /api/v1/sessions` and `stratus sessions --limit` failed with a 500 for a
+  limit past 2^53. They now list them all.
+- **`web.search` refuses a `freshness` that reaches back before the year
+  0000**, with a message naming the option, instead of a bare `RangeError`
+  or a malformed date sent to the search backend.
+
 ## 0.15.8 (2026-12-15)
 
 ### Improved
