@@ -303,6 +303,24 @@ test('output past maxOutputBytes keeps its start and its end, each cut between c
   assert.equal('stderrCutBytes' in output, false);
 });
 
+test('a cut stream that is not valid UTF-8 counts the bytes it left out, not the characters it shows', async () => {
+  // 0xff decodes to U+FFFD, three bytes where the stream had one, so a
+  // count taken from the decoded text came out at 0 here: the result then
+  // read as uncut and lost its end. 102 bytes under a 100-byte cap leave 2 out.
+  const tool = defineLocalCommandTool({
+    name: 'binary',
+    createCommand: () => ({
+      command: process.execPath,
+      args: ['-e', 'process.stdout.write(Buffer.concat([Buffer.from([0xff]), Buffer.from("a".repeat(93) + "SUMMARY\\n")]))'],
+      maxOutputBytes: 100,
+    }),
+  });
+  const result = await createLocalCommandExecutor().execute({ id: 'call-binary', toolName: 'binary', input: {} }, tool, session);
+  const output = result.output as Record<string, unknown>;
+  assert.equal(output.stdoutCutBytes, 2);
+  assert.equal(output.stdout, `\uFFFD${'a'.repeat(49)}${cutNote(2)}${'a'.repeat(42)}SUMMARY\n`);
+});
+
 test('the executor’s own cap applies when the invocation sets none', async () => {
   const tool = defineLocalCommandTool({
     name: 'flood.default',

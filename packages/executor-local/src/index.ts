@@ -535,6 +535,19 @@ interface CollectedOutput {
 /** The most bytes a UTF-8 character continues past its first. */
 const UTF8_MAX_CONTINUATION_BYTES = 3;
 
+/** How many bytes at the end of `bytes` start a UTF-8 character they don't finish. */
+const unfinishedCharacterBytes = (bytes: Buffer): number => {
+  for (let back = 1; back <= Math.min(UTF8_MAX_CONTINUATION_BYTES, bytes.length); back += 1) {
+    const byte = bytes[bytes.length - back]!;
+    if ((byte & 0xc0) === 0x80) {
+      continue;
+    }
+    const length = byte >= 0xf8 ? 1 : byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return length > back ? back : 0;
+  }
+  return 0;
+};
+
 /**
  * Collects one stream into at most `maxBytes`: the first half of the cap,
  * then a rolling last half. A long output's end is where a build says why
@@ -585,9 +598,9 @@ const createOutputSink = (maxBytes: number): { write: (chunk: Buffer) => void; e
         const decoder = new StringDecoder('utf8');
         return { head: decoder.write(Buffer.concat([...head, ...tail])) + decoder.end(), tail: '', cutBytes: 0 };
       }
-      // The start, less a character the cut lands inside: the decoder holds
-      // its first bytes back, and they are never flushed.
-      const start = new StringDecoder('utf8').write(Buffer.concat(head));
+      // The start, less a character the cut lands inside.
+      const first = Buffer.concat(head);
+      const firstKept = first.length - unfinishedCharacterBytes(first);
       // The end, from the first byte that starts a character. Bounded, so
       // output that isn't text can't have its whole tail skipped.
       const kept = Buffer.concat(tail);
@@ -597,9 +610,12 @@ const createOutputSink = (maxBytes: number): { write: (chunk: Buffer) => void; e
         from += 1;
       }
       return {
-        head: start,
+        head: first.subarray(0, firstKept).toString('utf8'),
         tail: last.subarray(from).toString('utf8'),
-        cutBytes: total - Buffer.byteLength(start, 'utf8') - (last.length - from),
+        // Counted in the stream's own bytes, never the decoded text's: a byte
+        // that isn't UTF-8 decodes to U+FFFD, three bytes for one, and a
+        // count taken from the text could reach 0 and read as nothing cut.
+        cutBytes: total - firstKept - (last.length - from),
       };
     },
     truncated: () => total > maxBytes,
