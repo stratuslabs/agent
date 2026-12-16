@@ -109,6 +109,12 @@ revision that has already expired displaces nothing — otherwise recording a
 change you know is coming would make the agent forget something it still
 believes and gain nothing for it.
 
+`memory.remember` says so in its answer: a fact saved outside its own
+window comes back with `validity` (`expired` or `not-yet-valid`) and a
+note naming the bound and what it supersedes, so a wrong year (January 5th
+of the year that just ended) doesn't read as a save that replaced the old
+fact.
+
 Two revisions of the same fact both retire it and both stay live. The
 invariant is the retirement, not a unique replacement: each is a fact the
 agent wrote, and two live successors that disagree are a contradiction in
