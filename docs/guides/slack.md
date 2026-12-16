@@ -100,7 +100,11 @@ else, so when you turn back to it, it answers as someone who followed
 along. An agent mentioned partway into a thread opens with the thread's
 parent and newest earlier messages, and one mentioned at the top of a channel
 opens with the channel's most recent messages, when its app has the history
-scopes. The full set of rules, and the
+scopes. When Slack is slow to answer (an outage, say), the reads behind a
+message (who sent it, the room, the earlier messages) get about ten seconds
+in all, and then the agent answers without what hasn't arrived, rather than
+holding your message while Slack's client retries for up to half an hour.
+The full set of rules, and the
 two edges around them, is [Who a message is
 for](../../packages/channel-slack/README.md#who-a-message-is-for).
 
