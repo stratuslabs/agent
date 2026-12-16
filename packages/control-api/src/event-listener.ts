@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Gateway, GatewayChannelAdapter } from '@stratusagent/gateway';
 
 import { authority } from './authority.ts';
-import { sendJson } from './http.ts';
+import { requestTarget, sendJson } from './http.ts';
 
 // The events port: a second HTTP server, apart from the control
 // API, that serves `POST /events/<source>` and nothing else. Apart so a
@@ -87,7 +87,9 @@ export const createEventListener = (options: EventListenerOptions = {}): EventLi
   let url: string | undefined;
 
   const handle = async (gateway: Gateway, request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    const pathname = new URL(request.url ?? '/', 'http://events.invalid').pathname;
+    // A target that isn't a URL is a path this port doesn't take, not a
+    // failure the sender should retry.
+    const pathname = requestTarget(request, 'http://events.invalid')?.pathname ?? '';
     const match = SOURCE_PATH.exec(pathname);
     if (!match) {
       sendJson(response, 404, { error: 'not_found', message: 'This port takes POST /events/<source> only.' });
