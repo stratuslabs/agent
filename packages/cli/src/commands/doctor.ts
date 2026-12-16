@@ -58,7 +58,8 @@ import { companionsBehindMessage, readCompanions } from '../companions.ts';
 import { providerPackagesMissingMessage, missingProviderPackages } from '../provider-packages.ts';
 import { CLI_VERSION } from '../npm.ts';
 import type { ParsedDoctorCommand } from '../parse.ts';
-import { loadServePrincipals } from '../trusted-config.ts';
+import { loadServeApprovals, loadServePrincipals } from '../trusted-config.ts';
+import { describeUnmatchablePeople } from '../approvals.ts';
 
 export interface DoctorKeyCheck {
   provider: CredentialProviderName;
@@ -1114,6 +1115,16 @@ export const collectDoctorReport = async (
       + `Add Slack member IDs to ${list} in ${selected ? selected.path : '~/.stratus/config.json'} `
       + `(or set ${admit} to "anyone"), then \`stratus restart\`.`,
     );
+  }
+  // A list of entries that aren't member IDs isn't empty, so the check
+  // above passes it, yet it matches nobody. The approvers are read the way
+  // serve reads them, as the principals are, and serve warns the same
+  // lines at start.
+  if (trustedPrincipals !== undefined) {
+    const trustedApprovals = await loadServeApprovals(env, command.configPath, (line) => {
+      problems.push(`At start, serve would warn: ${line.replace(/\.$/, '')}.`);
+    });
+    problems.push(...describeUnmatchablePeople(trustedPrincipals, trustedApprovals));
   }
 
   // The same plan `serve` acts on: where the folder is (or why there is

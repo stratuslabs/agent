@@ -58,6 +58,11 @@ and the Slack app still connected (one from 0.14.12 or before needs
 Approvers are only asked when `approvals.mode` is `remote`; the command says
 so when it isn't.
 
+`stratus people add` refuses anything that isn't a member ID. One written into
+the file by hand, such as `@dylan`, an email, a copied `<@U…>` mention or a
+lowercased ID, matches nobody: `stratus doctor` names it by its key, and
+`stratus serve` warns about it at start.
+
 ## Talking to an agent
 
 Mention it — `@Blair what's blocking the release?` — and it answers in a

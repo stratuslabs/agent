@@ -20,6 +20,7 @@ import type { CliStreams, CliEnvironment } from './environment.ts';
 import { writeLine } from './io.ts';
 import { packageInstalled } from './loaders.ts';
 import type { CliApprovalMode } from './parse.ts';
+import { isSlackMemberId } from './slack.ts';
 
 /**
  * Where a call would act, for a tool that answers that — read through
@@ -380,6 +381,46 @@ export const describeUnmatchableRules = (
         }
       }
     });
+  }
+  return lines;
+};
+
+/**
+ * Slack people entries that match nobody. Slack identifies whoever writes
+ * and whoever clicks Approve by member ID, and both lists are compared
+ * exactly, so a handle, an email, a copied `<@U…>` mention or a lowercased
+ * ID written in by hand names no one: that person is ignored, or told they
+ * are not an approver while the agent's gated calls wait out the timeout.
+ * Setup and `stratus people add` refuse such an entry; the loader keeps
+ * one written by hand, so it is named here, one line per key, for `serve`
+ * at start and for `doctor`.
+ */
+export const describeUnmatchablePeople = (
+  principals: PrincipalsConfig,
+  approvals: ApprovalsConfig,
+): string[] => {
+  const lists: Array<[string, readonly string[] | undefined]> = [
+    ['principals.slackUsers', principals.slackUsers],
+    ...Object.entries(principals.agents ?? {})
+      .map(([agentId, entry]): [string, readonly string[] | undefined] => [`principals.agents.${agentId}.slackUsers`, entry?.slackUsers]),
+    ['approvals.slackApprovers', approvals.slackApprovers],
+    ...Object.entries(approvals.agents ?? {})
+      .map(([agentId, entry]): [string, readonly string[] | undefined] => [`approvals.agents.${agentId}.slackApprovers`, entry?.slackApprovers]),
+  ];
+  const lines: string[] = [];
+  for (const [key, entries] of lists) {
+    const unmatchable = (entries ?? []).filter((entry) => !isSlackMemberId(entry));
+    if (unmatchable.length > 0) {
+      // Quoted, so a stray space shows and a control character is escaped
+      // rather than written to the terminal.
+      const quoted = unmatchable.map((entry) => JSON.stringify(entry));
+      const named = quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)}`;
+      lines.push(
+        `${key} lists ${named}, which `
+        + `${unmatchable.length === 1 ? 'is not a Slack member ID, so it matches' : 'are not Slack member IDs, so they match'} nobody. `
+        + 'Use member IDs, which look like U0123ABCD (in Slack: their profile → ⋯ → Copy member ID).',
+      );
+    }
   }
   return lines;
 };
