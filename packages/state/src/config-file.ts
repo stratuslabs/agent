@@ -483,7 +483,7 @@ const parsePluginsConfig = (raw: unknown, configPath: string): PluginsConfig | u
     }
     if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') {
       throw new Error(
-        `Invalid plugins["${packageName}"].enabled in config ${configPath}: ${String(entry.enabled)}. Use true or false.`,
+        `Invalid plugins["${packageName}"].enabled in config ${configPath}: ${JSON.stringify(entry.enabled)}. Use true or false.`,
       );
     }
     if (entry.agents !== undefined) {
@@ -620,13 +620,13 @@ const parseApiConfig = (raw: unknown, configPath: string): ApiConfig | undefined
 
   if (source.enabled !== undefined) {
     if (typeof source.enabled !== 'boolean') {
-      throw new Error(`Invalid api.enabled in config ${configPath}: ${String(source.enabled)}. Use true or false.`);
+      throw new Error(`Invalid api.enabled in config ${configPath}: ${JSON.stringify(source.enabled)}. Use true or false.`);
     }
     api.enabled = source.enabled;
   }
   if (source.host !== undefined) {
     if (typeof source.host !== 'string' || source.host.trim().length === 0) {
-      throw new Error(`Invalid api.host in config ${configPath}: ${String(source.host)}. Use a hostname or address.`);
+      throw new Error(`Invalid api.host in config ${configPath}: ${JSON.stringify(source.host)}. Use a hostname or address.`);
     }
     api.host = source.host.trim();
   }
@@ -641,7 +641,7 @@ const parseApiConfig = (raw: unknown, configPath: string): ApiConfig | undefined
       || source.port > 65_535
     ) {
       throw new Error(
-        `Invalid api.port in config ${configPath}: ${String(source.port)}. Use a whole number between 0 and 65535.`,
+        `Invalid api.port in config ${configPath}: ${JSON.stringify(source.port)}. Use a whole number between 0 and 65535.`,
       );
     }
     api.port = source.port;
@@ -724,13 +724,13 @@ const parseEventsConfig = (raw: unknown, configPath: string): EventsConfig | und
     const parsed: NonNullable<EventsConfig['listen']> = {};
     if (listen.host !== undefined) {
       if (typeof listen.host !== 'string' || listen.host.trim().length === 0) {
-        throw new Error(`Invalid events.listen.host in config ${configPath}: ${String(listen.host)}. Use a hostname or address.`);
+        throw new Error(`Invalid events.listen.host in config ${configPath}: ${JSON.stringify(listen.host)}. Use a hostname or address.`);
       }
       parsed.host = listen.host.trim();
     }
     if (listen.port !== undefined) {
       if (typeof listen.port !== 'number' || !Number.isInteger(listen.port) || listen.port < 0 || listen.port > 65_535) {
-        throw new Error(`Invalid events.listen.port in config ${configPath}: ${String(listen.port)}. Use a whole number between 0 and 65535.`);
+        throw new Error(`Invalid events.listen.port in config ${configPath}: ${JSON.stringify(listen.port)}. Use a whole number between 0 and 65535.`);
       }
       parsed.port = listen.port;
     }
@@ -740,7 +740,7 @@ const parseEventsConfig = (raw: unknown, configPath: string): EventsConfig | und
     const max = source.maxBodyBytes;
     if (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > MAX_EVENT_BODY_BYTES) {
       throw new Error(
-        `Invalid events.maxBodyBytes in config ${configPath}: ${String(max)}. Use a whole number of bytes from 1 to ${MAX_EVENT_BODY_BYTES}.`,
+        `Invalid events.maxBodyBytes in config ${configPath}: ${JSON.stringify(max)}. Use a whole number of bytes from 1 to ${MAX_EVENT_BODY_BYTES}.`,
       );
     }
     events.maxBodyBytes = max;
@@ -783,7 +783,7 @@ const parseApprovalRoute = (raw: unknown, configPath: string, where: string): Ag
     // config in front of them saying otherwise.
     if (source.externalContent !== 'label' && source.externalContent !== 'gate') {
       throw new Error(
-        `Unsupported ${where}.externalContent in config ${configPath}: ${String(source.externalContent)}. Use label or gate.`,
+        `Unsupported ${where}.externalContent in config ${configPath}: ${JSON.stringify(source.externalContent)}. Use label or gate.`,
       );
     }
     route.externalContent = source.externalContent;
@@ -794,7 +794,7 @@ const parseApprovalRoute = (raw: unknown, configPath: string, where: string): Ag
     // setting did nothing.
     if (source.posture !== 'open' && source.posture !== 'guarded' && source.posture !== 'review') {
       throw new Error(
-        `Unsupported ${where}.posture in config ${configPath}: ${String(source.posture)}. Use open, guarded or review.`,
+        `Unsupported ${where}.posture in config ${configPath}: ${JSON.stringify(source.posture)}. Use open, guarded or review.`,
       );
     }
     route.posture = source.posture;
@@ -838,7 +838,7 @@ const parseApprovalRoute = (raw: unknown, configPath: string, where: string): Ag
     // front of them saying otherwise.
     if (source.autonomy !== 'off' && source.autonomy !== 'workspace') {
       throw new Error(
-        `Unsupported ${where}.autonomy in config ${configPath}: ${String(source.autonomy)}. Use off or workspace.`,
+        `Unsupported ${where}.autonomy in config ${configPath}: ${JSON.stringify(source.autonomy)}. Use off or workspace.`,
       );
     }
     route.autonomy = source.autonomy;
@@ -974,7 +974,7 @@ const parseApprovalsConfig = (raw: unknown, configPath: string): ApprovalsConfig
     // of them saying otherwise.
     if (source.mode !== 'headless' && source.mode !== 'remote') {
       throw new Error(
-        `Unsupported approvals.mode in config ${configPath}: ${String(source.mode)}. Use headless or remote.`,
+        `Unsupported approvals.mode in config ${configPath}: ${JSON.stringify(source.mode)}. Use headless or remote.`,
       );
     }
     approvals.mode = source.mode;
@@ -982,7 +982,7 @@ const parseApprovalsConfig = (raw: unknown, configPath: string): ApprovalsConfig
   if (source.timeoutMs !== undefined) {
     if (typeof source.timeoutMs !== 'number' || !Number.isFinite(source.timeoutMs) || source.timeoutMs < 0) {
       throw new Error(
-        `Invalid approvals.timeoutMs in config ${configPath}: ${String(source.timeoutMs)}. Use a non-negative number of milliseconds.`,
+        `Invalid approvals.timeoutMs in config ${configPath}: ${JSON.stringify(source.timeoutMs)}. Use a non-negative number of milliseconds.`,
       );
     }
     // Refused rather than clamped: a value past Node's timer range does not

@@ -1253,7 +1253,7 @@ test('posture is open unless a config says guarded, per agent, and a misspelling
   assert.equal(resolveAgentApprovals(config.approvals, 'unlisted').posture, 'guarded');
 
   const top = await writeConfig('bad-posture.json', { approvals: { posture: 'yolo' } });
-  await assert.rejects(loadConfigFile(top), /Unsupported approvals\.posture in config .*: yolo\. Use open, guarded or review\./);
+  await assert.rejects(loadConfigFile(top), /Unsupported approvals\.posture in config .*: "yolo"\. Use open, guarded or review\./);
   const perAgent = await writeConfig('bad-agent-posture.json', { approvals: { agents: { ava: { posture: true } } } });
   await assert.rejects(loadConfigFile(perAgent), /Unsupported approvals\.agents\.ava\.posture/);
 });
