@@ -2365,6 +2365,25 @@ test('runCli chat holds one session across piped turns', async () => {
   assert.doesNotMatch(output.stdout, /\u001b\[/);
 });
 
+test('a chat that has ended leaves no stop-signal handler of its own behind', async () => {
+  const home = await agentHome('stratus-home-');
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));
+  const { streams } = createStreams();
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  const before = signals.map((signal) => process.listenerCount(signal));
+
+  const exitCode = await runCli({
+    argv: ['chat', '--provider', 'demo'],
+    streams,
+    env: { cwd, homeDir: home, processEnv: {}, stdinStream: Readable.from(['hello\n/exit\n']) },
+  });
+
+  assert.equal(exitCode, 0);
+  // Left on, one would take the host's next stop signal: Node's default
+  // exit gives way to any listener, so the process would no longer end.
+  assert.deepEqual(signals.map((signal) => process.listenerCount(signal)), before);
+});
+
 test('run names a skipped project config once and says why in its own words', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-home-'));
   const project = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-'));

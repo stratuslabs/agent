@@ -171,16 +171,20 @@ export const createPlaywrightDriver = (
         headless: options.headless,
         proxy: options.proxy,
         chromiumSandbox,
-        // The host owns Ctrl+C. Playwright's default installs a process-wide
-        // SIGINT handler that closes its browsers and then exits the process
-        // with 130, whatever the host was doing: a daemon's drain was cut
-        // off a few seconds in, its turns unfinished and their shell
-        // commands left running. The host's stop closes the browser when it
-        // disposes this plugin. Playwright's SIGTERM and SIGHUP handlers
-        // stay: they only close the browser, never end the process, and
-        // keep Chromium from outliving a host that dies by a signal it has
-        // no handler for.
+        // The host owns the stop signals, and its stop closes the browser
+        // when it disposes this plugin. Playwright's defaults install
+        // process-wide handlers that act on their own: on SIGINT they close
+        // its browsers and exit the process with 130, cutting off a
+        // daemon's drain a few seconds in (turns unfinished, their shell
+        // commands left running); on SIGTERM and SIGHUP they close the
+        // browsers the moment the signal lands, so a turn finishing during
+        // the drain read a closed page, and a host with no handler of its
+        // own didn't end on the signal, Node's default exit giving way to
+        // any listener. Playwright's exit handler stays: Chromium still
+        // dies with the process whenever it exits.
         handleSIGINT: false,
+        handleSIGTERM: false,
+        handleSIGHUP: false,
         ...(options.executablePath ? { executablePath: options.executablePath } : {}),
         ...(options.channel ? { channel: options.channel } : {}),
       });

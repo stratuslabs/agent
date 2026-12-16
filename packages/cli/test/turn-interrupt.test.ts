@@ -205,6 +205,27 @@ test('Ctrl+C during a stratus chat turn stops the agent\'s shell command before 
   }
 });
 
+for (const [stopSignal, status] of [['SIGTERM', 143], ['SIGHUP', 129], ['SIGINT', 130]] as const) {
+  test(`${stopSignal} between stratus chat turns ends the chat through its own exit, not the signal's default action`, { skip: process.platform === 'win32' }, async () => {
+    // Between turns: /help answers at once and starts no turn.
+    const chat = await startWithCommandRunning((soul) => ['chat', '--soul', soul, '--approvals', 'always'], '/help\n', /leave the chat/);
+    try {
+      assert.ok(chat.started, `the chat never answered /help:\n${chat.output()}`);
+
+      chat.child.kill(stopSignal);
+      const ended = await settledWithin(chat.closed, 10_000);
+
+      // [null, signal] is the default action: the chat died on the spot,
+      // its plugins never put down (a browser the agent opened outlived
+      // it). With a browser open, the signal went to Playwright instead,
+      // which closed the browser and left the chat running.
+      assert.deepEqual(ended, [status, null], `not the chat's own exit:\n${chat.output()}`);
+    } finally {
+      chat.cleanUp();
+    }
+  });
+}
+
 test('Ctrl+C while stratus run asks to approve the command ends the run instead of waiting for an answer', { skip: process.platform === 'win32' }, async () => {
   // Nobody answers: stdin stays open and silent, as a person who pressed
   // Ctrl+C instead of typing y or n leaves it.
