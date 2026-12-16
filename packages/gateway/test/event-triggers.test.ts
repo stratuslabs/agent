@@ -299,6 +299,40 @@ test('a firing a stopping daemon refused or cut short stays claimed, and the nex
   }
 });
 
+test('failing event firings are announced once in the trigger\'s destination, a stop says nothing, and the next that gets through says runs are back', async () => {
+  const notices: string[] = [];
+  const stop = new Error('Stopped from the dashboard.');
+  const r = await rig({
+    notify: async (_agentId, _destination, text) => {
+      notices.push(text);
+    },
+    isStop: (error) => error === stop,
+  });
+  try {
+    const id = await r.trigger();
+    await r.runtime.start();
+    const fire = async (eventId: string, error?: Error): Promise<void> => {
+      r.deliver(id, eventId, `pull/${eventId}`);
+      r.runtime.kickEvents();
+      r.dispatched.at(-1)!.finish(error);
+      await settle();
+    };
+    await fire('d-1', stop);
+    assert.deepEqual(notices, [], 'a stop someone asked for is no outage');
+    await fire('d-2', new Error('Claude Code run failed: You\'ve hit your weekly limit'));
+    await fire('d-3', new Error('Claude Code run failed: You\'ve hit your weekly limit'));
+    await fire('d-4');
+    await fire('d-5');
+    assert.equal(r.dispatched.length, 5);
+    assert.deepEqual(notices, [
+      'atlas\'s scheduled runs here are failing: Claude Code run failed: You\'ve hit your weekly limit. They keep trying on schedule. I\'ll say here when one gets through.',
+      'atlas\'s scheduled runs here are running again.',
+    ]);
+  } finally {
+    await r.stop();
+  }
+});
+
 test('event firings have their own per-agent slot: a second waits for the first, then goes', async () => {
   const r = await rig();
   try {

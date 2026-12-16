@@ -114,6 +114,13 @@ export class SqliteScheduleStore {
   private readonly db: DatabaseSync;
 
   constructor(filePath: string, options: SqliteScheduleStoreOptions = {}) {
+    // `schedule_outages` holds one row per agent and report location whose
+    // scheduled runs are failing and have been said to be (`beginOutage`).
+    // Its own table, not a field on a schedule's row: one outage spans every
+    // schedule of the agent's that reports there, and `claimSlot` rewrites a
+    // row's whole body from a read taken before its awaits. Created with no
+    // schema stamp bump, like `event_firings` and `tasks`, so an older build
+    // still opens the home and never reads it.
     this.db = openFleetDatabase(filePath, options, `
       CREATE TABLE IF NOT EXISTS schedules (
         id TEXT PRIMARY KEY,
@@ -121,7 +128,13 @@ export class SqliteScheduleStore {
         next_fire_at TEXT NOT NULL,
         body TEXT NOT NULL,
         created_at TEXT NOT NULL
-      )
+      );
+      CREATE TABLE IF NOT EXISTS schedule_outages (
+        agent_id TEXT NOT NULL,
+        report_to TEXT NOT NULL,
+        since TEXT NOT NULL,
+        PRIMARY KEY (agent_id, report_to)
+      );
     `);
   }
 
@@ -173,14 +186,101 @@ export class SqliteScheduleStore {
       .changes > 0;
   }
 
+  /**
+   * Delete a schedule. When it was the last of its agent's schedules that
+   * report where it did, an outage there is forgotten too: nothing is left
+   * to say it's over, and a schedule set there later must be announced
+   * afresh rather than stay quiet behind it.
+   *
+   * The delete goes first and alone: a cancel revokes a destination grant,
+   * so nothing about outages may fail it or roll it back, an unreadable row
+   * included. The cleanup after it needs no shared transaction, since
+   * `beginOutage` checks for a reporting schedule under its own lock: one
+   * before the delete is ended here, one after it is refused there.
+   */
   delete(id: string): boolean {
-    return this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes > 0;
+    let row: ScheduleRecord | undefined;
+    try {
+      row = this.get(id);
+    } catch {
+      row = undefined;
+    }
+    const deleted = this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes > 0;
+    if (deleted && row?.destination !== undefined) {
+      const { agentId, destination } = row;
+      try {
+        this.writing(() => {
+          const where = reportLocation(destination);
+          if (!this.reportsAt(agentId, where)) {
+            this.endOutage(agentId, where);
+          }
+        });
+      } catch {
+        // An unreadable row of the agent's: the outage, if any, then stays
+        // until a run there gets through.
+      }
+    }
+    return deleted;
+  }
+
+  /**
+   * Record that `agentId`'s scheduled runs reporting at `where`
+   * (`reportLocation`) are failing. True only for the call that recorded
+   * it, so of several firings failing at once, or one on each side of a
+   * restart, exactly one posts the notice. Never recorded where none of the
+   * agent's schedules reports any more: with `delete`, that keeps every
+   * outage tied to a schedule that can still end it, whatever order a
+   * cancel and a notice land in, from this process or another.
+   */
+  beginOutage(agentId: string, where: string, since: string): boolean {
+    return this.writing(() => this.reportsAt(agentId, where)
+      && this.db
+        .prepare('INSERT OR IGNORE INTO schedule_outages (agent_id, report_to, since) VALUES (?, ?, ?)')
+        .run(agentId, where, since)
+        .changes > 0);
+  }
+
+  /** Clear that record. True only for the call that cleared it: the one that says runs are back. */
+  endOutage(agentId: string, where: string): boolean {
+    return this.db
+      .prepare('DELETE FROM schedule_outages WHERE agent_id = ? AND report_to = ?')
+      .run(agentId, where)
+      .changes > 0;
+  }
+
+  /** Whether any of the agent's schedules reports at `where`. */
+  private reportsAt(agentId: string, where: string): boolean {
+    return this.list(agentId).some((row) => row.destination !== undefined && reportLocation(row.destination) === where);
+  }
+
+  /**
+   * A read and the write it decides, as one: `stratus schedules cancel`
+   * deletes from another process, which must not land between them.
+   */
+  private writing<T>(work: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   close(): void {
     this.db.close();
   }
 }
+
+/**
+ * Where a schedule's reports land, as one string: its destination's
+ * canonical form plus the thread, since a notice goes where the reports
+ * go and a person reading one thread doesn't read another.
+ */
+const reportLocation = (destination: ScheduleDestination): string =>
+  destination.thread === undefined ? canonicalDestination(destination) : `${canonicalDestination(destination)} thread ${destination.thread}`;
 
 /**
  * The session-id namespace scheduled firings live in — `schedule:<id>:<slot>`.
@@ -366,14 +466,39 @@ const renderUndeliveredNotice = (
   sessionId: string,
   error: string,
 ): string => {
+  const run = record.cadence.kind === 'event' ? 'event-triggered run' : 'scheduled run';
+  return `${record.agentId}'s ${run} didn't report here. A message.send in it failed: ${quotedError(error)}`
+    + ` Schedule ${record.id}, session ${sessionId}.`;
+};
+
+/**
+ * An error as a notice quotes it: its first line, cut between characters
+ * at `UNDELIVERED_ERROR_MAX_CHARS`, ending as a sentence.
+ */
+const quotedError = (error: string): string => {
   const firstLine = error.split('\n', 1)[0]!.trim();
   const quoted = firstLine.length <= UNDELIVERED_ERROR_MAX_CHARS
     ? firstLine
     : `${wholeCharactersUpTo(firstLine, UNDELIVERED_ERROR_MAX_CHARS - 1).trimEnd()}…`;
-  const run = record.cadence.kind === 'event' ? 'event-triggered run' : 'scheduled run';
-  return `${record.agentId}'s ${run} didn't report here. A message.send in it failed: ${quoted}`
-    + `${/[.!?…]$/.test(quoted) ? '' : '.'} Schedule ${record.id}, session ${sessionId}.`;
+  return `${quoted}${/[.!?…]$/.test(quoted) ? '' : '.'}`;
 };
+
+/**
+ * The runtime's own line where a schedule reports, when its agent's
+ * scheduled runs there start failing (a provider's usage limit, a lost
+ * sign-in): once per outage, however many of its schedules report there.
+ */
+const renderFailingNotice = (agentId: string, error: string): string =>
+  `${agentId}'s scheduled runs here are failing: ${quotedError(error)}`
+  + ' They keep trying on schedule. I\'ll say here when one gets through.';
+
+/** The same, for a one-time run: it won't try again, so it says so itself. */
+const renderOneShotFailedNotice = (agentId: string, error: string): string =>
+  `${agentId}'s scheduled run here failed: ${quotedError(error)} It was set to run once, so it won't try again.`;
+
+/** The line that ends an outage `renderFailingNotice` announced. */
+const renderRunningAgainNotice = (agentId: string): string =>
+  `${agentId}'s scheduled runs here are running again.`;
 
 /**
  * The runtime's own line where a schedule reports, when its agent slows it:
@@ -434,6 +559,14 @@ export interface ScheduleStoreLike {
   due(nowIso: string): ScheduleRecord[];
   claimSlot(record: ScheduleRecord, expectedNextFireAt: string): boolean;
   delete(id: string): boolean;
+  /**
+   * The failing-runs record (`SqliteScheduleStore.beginOutage`), which is
+   * never recorded where none of the agent's schedules reports. Optional
+   * for a store written before it: without both, a failed firing is a line
+   * in the log, as it was.
+   */
+  beginOutage?(agentId: string, where: string, since: string): boolean;
+  endOutage?(agentId: string, where: string): boolean;
 }
 
 export interface SchedulerRuntimeOptions {
@@ -497,6 +630,14 @@ export interface SchedulerRuntimeOptions {
    * where the schedule was approved to report.
    */
   notify?(agentId: string, destination: ScheduleDestination, text: string): Promise<void>;
+  /**
+   * Whether a firing's failure is a stop someone asked for (the gateway's
+   * `abortTurns`: a stop from the dashboard or the control API, an agent's
+   * deletion). That is nobody's outage, so nothing is said where the
+   * schedule reports, as for the daemon's own shutdown. Without it, every
+   * other failure is announced there (`notify`).
+   */
+  isStop?(error: unknown): boolean;
   /** The roster check: a schedule for an agent that does not exist is a refusal. */
   hasAgent(agentId: string): boolean;
   limits?: SchedulerLimits;
@@ -692,6 +833,162 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
   };
 
   /**
+   * The row as it is now, when it is still this agent's and still reports
+   * somewhere: a schedule cancelled mid-run took its destination grant with
+   * it, and the runtime doesn't speak there in its place.
+   */
+  const liveReporting = (record: ScheduleRecord): (ScheduleRecord & { destination: ScheduleDestination }) | undefined => {
+    const row = store.get(record.id);
+    return row !== undefined && row.agentId === record.agentId && row.destination !== undefined
+      ? row as ScheduleRecord & { destination: ScheduleDestination }
+      : undefined;
+  };
+
+  /**
+   * Outage changes and their notices, one at a time per agent and report
+   * location: a run that gets through while a failure's notice is still
+   * being posted waits for it, so the channel's last word and the record
+   * agree. One process fires schedules, so in-process order is enough.
+   */
+  const outageSteps = new Map<string, Promise<void>>();
+  const outageStep = (agentId: string, where: string, step: () => Promise<void>): Promise<void> => {
+    const key = `${agentId}\u0000${where}`;
+    const done = (outageSteps.get(key) ?? Promise.resolve()).then(step).catch(() => {});
+    outageSteps.set(key, done);
+    void done.then(() => {
+      if (outageSteps.get(key) === done) {
+        outageSteps.delete(key);
+      }
+    });
+    return done;
+  };
+
+  /**
+   * A firing that failed says so where its schedule reports. The caller
+   * rules out a stop someone asked for and the daemon's own shutdown. A
+   * one-time run says so itself, since it won't run again. A recurring
+   * schedule or a trigger starts an outage for its agent there, and only
+   * the firing that started it posts: the rest of the streak, the agent's
+   * other schedules reporting there, and the firings after a restart stay
+   * quiet until a run gets through (`reportRecovery`). A notice that can't
+   * be posted ends the outage again, so the next failure tries again.
+   * Never throws.
+   */
+  const reportFailure = async (record: ScheduleRecord, error: unknown): Promise<void> => {
+    const { notify } = options;
+    const { beginOutage, endOutage } = store;
+    const what = record.cadence.kind === 'event' ? 'event trigger' : 'schedule';
+    const text = (error instanceof Error ? error.message : String(error)).trim() || 'it failed without saying why';
+    let first: (ScheduleRecord & { destination: ScheduleDestination }) | undefined;
+    try {
+      first = notify ? liveReporting(record) : undefined;
+      if (!notify || first === undefined) {
+        return;
+      }
+      if (first.cadence.kind === 'at') {
+        await notify(first.agentId, first.destination, renderOneShotFailedNotice(first.agentId, text));
+        return;
+      }
+    } catch (caught) {
+      warn(`${what} ${record.id}: the notice that its run failed could not be posted: ${caught instanceof Error ? caught.message : String(caught)}`);
+      return;
+    }
+    if (!beginOutage || !endOutage) {
+      return;
+    }
+    const where = reportLocation(first.destination);
+    await outageStep(first.agentId, where, async () => {
+      let begun = false;
+      try {
+        // Read again after the wait: a schedule cancelled meanwhile took
+        // its grant with it.
+        const current = liveReporting(record);
+        if (current === undefined || reportLocation(current.destination) !== where) {
+          return;
+        }
+        if (!beginOutage.call(store, current.agentId, where, clock().toISOString())) {
+          return;
+        }
+        begun = true;
+        await notify(current.agentId, current.destination, renderFailingNotice(current.agentId, text));
+        warn(`${what} ${record.id}: ${current.agentId}'s scheduled runs at ${where} are failing; posted a notice there`);
+      } catch (caught) {
+        const message = caught instanceof Error ? caught.message : String(caught);
+        if (!begun) {
+          warn(`${what} ${record.id}: the notice that its runs are failing could not be posted: ${message}`);
+          return;
+        }
+        try {
+          endOutage.call(store, record.agentId, where);
+        } catch {
+          // Left standing: the outage is then quiet until a run gets through.
+        }
+        warn(`${what} ${record.id}: the notice that its runs are failing could not be posted (${where}); the next failure tries again: ${message}`);
+      }
+    });
+  };
+
+  /**
+   * A firing that got through ends its agent's outage where it reports, if
+   * one was announced, and says so there once. A notice that can't be
+   * posted puts the outage back, so the next run that gets through tries
+   * again; the readers last heard the runs were failing. Not while the
+   * scheduler is stopping: its channels may already be gone, and the
+   * outage left standing is ended by the next start's first run that gets
+   * through. Never throws.
+   */
+  const reportRecovery = async (record: ScheduleRecord): Promise<void> => {
+    const { notify } = options;
+    const { beginOutage, endOutage } = store;
+    if (stopped || !notify || !beginOutage || !endOutage) {
+      return;
+    }
+    const what = record.cadence.kind === 'event' ? 'event trigger' : 'schedule';
+    let first: (ScheduleRecord & { destination: ScheduleDestination }) | undefined;
+    try {
+      first = liveReporting(record);
+    } catch (error) {
+      warn(`${what} ${record.id}: could not check whether its runs were failing: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    if (first === undefined) {
+      return;
+    }
+    const where = reportLocation(first.destination);
+    await outageStep(first.agentId, where, async () => {
+      let ended = false;
+      try {
+        const current = liveReporting(record);
+        if (stopped || current === undefined || reportLocation(current.destination) !== where) {
+          return;
+        }
+        if (!endOutage.call(store, current.agentId, where)) {
+          return;
+        }
+        ended = true;
+        await notify(current.agentId, current.destination, renderRunningAgainNotice(current.agentId));
+      } catch (error) {
+        if (ended) {
+          try {
+            // Not where nothing reports any more: a cancel meanwhile ended it for good.
+            beginOutage.call(store, record.agentId, where, clock().toISOString());
+          } catch {
+            // Then the readers aren't told: the log line below is the trace.
+          }
+        }
+        warn(`${what} ${record.id}: the notice that its runs are getting through again could not be posted; the next run that gets through tries again: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  };
+
+  /**
+   * Whether a failure is one to announce: not a stop someone asked for,
+   * and not the daemon's own shutdown, which stops this scheduler before
+   * the gateway refuses or cuts short anything.
+   */
+  const isOutage = (error: unknown): boolean => !stopped && options.isStop?.(error) !== true;
+
+  /**
    * A firing that tried to report and never got through says so
    * in its destination, instead of ending "completed" with nobody told.
    * One that never posted there at all is a warning in the log,
@@ -707,10 +1004,7 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
     if (!options.sendOutcome && !(options.undeliveredSend && notify)) {
       return;
     }
-    const live = (): ScheduleRecord | undefined => {
-      const row = store.get(record.id);
-      return row !== undefined && row.agentId === record.agentId && row.destination !== undefined ? row : undefined;
-    };
+    const live = (): ScheduleRecord | undefined => liveReporting(record);
     let undelivered = false;
     try {
       const before = live();
@@ -1219,10 +1513,14 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
     }).then(
       async () => {
         log(`schedule ${record.id} fired — session ${sessionId} completed`);
+        await reportRecovery(record);
         await reportUndelivered(record, sessionId);
       },
-      (error) => {
+      async (error: unknown) => {
         warn(`schedule ${record.id} firing failed: ${error instanceof Error ? error.message : String(error)}`);
+        if (isOutage(error)) {
+          await reportFailure(record, error);
+        }
       },
     ).then(async () => {
       if (resumeFrom !== undefined) {
@@ -1301,9 +1599,10 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
       async () => {
         events?.store.finish(ids, { status: 'fired' }, clock().toISOString());
         log(`event trigger ${record.id} fired — session ${sessionId} completed (${ids.length} event${ids.length === 1 ? '' : 's'})`);
+        await reportRecovery(record);
         await reportUndelivered(record, sessionId, batchKey);
       },
-      (error: unknown) => {
+      async (error: unknown) => {
         const reason = error instanceof Error ? error.message : String(error);
         // Refused by a daemon on its way down, or cut short by its stop and
         // left for the next start: the batch stays claimed, and the next
@@ -1319,6 +1618,9 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
         }
         events?.store.finish(ids, { status: 'failed', reason }, clock().toISOString());
         warn(`event trigger ${record.id} firing failed: ${reason}`);
+        if (isOutage(error)) {
+          await reportFailure(record, error);
+        }
       },
     ).finally(() => {
       activeFirings.delete(sessionId);

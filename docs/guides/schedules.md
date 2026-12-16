@@ -143,6 +143,23 @@ destination, because that is what is being approved. See
   moment can lose it, and the log says so. Event triggers work the same
   way, judged on the firing's own turn: firings for one subject share a
   session, and an earlier turn's post or failed send isn't this one's.
+- **A run that fails is said where it reports, once per outage.** When a
+  firing fails (a provider's usage limit, a lost sign-in, the turn's time
+  limit) the daemon posts one line where the schedule reports:
+  `<agent>'s scheduled runs here are failing: <the error's first line>. They
+  keep trying on schedule. I'll say here when one gets through.` That is one
+  line per agent and report location, however many of the agent's schedules
+  report there and however often they fail, and a restart doesn't repeat
+  it. The first of them to complete afterwards posts
+  `<agent>'s scheduled runs here are running again.` A one-shot that fails
+  says so itself, since it won't run again. A stop someone asked for (from
+  the dashboard or the control API, or the agent's deletion) and a firing
+  the daemon's own stop or restart cut short post nothing. A notice that
+  can't be posted is a warning: the next failure tries the failing line
+  again, and the next run that gets through tries the running-again line
+  again. Cancelling
+  the last of an agent's schedules that report somewhere forgets an outage
+  there. Event triggers count toward the same outage.
 - **A schedule never overlaps itself.** Its next slot waits while its
   previous firing is still running or waiting on a person, so each firing
   reads a finished predecessor. With the default per-agent cap of one this
