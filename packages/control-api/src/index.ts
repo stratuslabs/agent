@@ -22,7 +22,7 @@ import {
 import { createCredentialLinkStore } from './credential-links.ts';
 import { createApiDispatches } from './dispatches.ts';
 import { createEventStream, type EventFilter } from './events.ts';
-import { API_PREFIX, ApiError, MAX_BODY_BYTES, isStateChanging, sendError, sendJson } from './http.ts';
+import { API_PREFIX, ApiError, MAX_BODY_BYTES, isStateChanging, requestTarget, sendError, sendJson } from './http.ts';
 import { allowedMethodsFor, resolveRoute, type DaemonStartup, type RouteContext } from './routes.ts';
 import { authority } from './authority.ts';
 
@@ -321,7 +321,10 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
     // Before anything is answered, the route that needs no credential
     // included: a rebinding page reaches every route a tunnel does.
     refuseForeignHost(request);
-    const requestUrl = new URL(request.url ?? '/', url ?? `http://${authority(host, 0)}`);
+    const requestUrl = requestTarget(request, url ?? `http://${authority(host, 0)}`);
+    if (requestUrl === undefined) {
+      throw new ApiError(400, 'invalid_url', "This request's target is not a valid URL path.");
+    }
 
     if (requestUrl.pathname.startsWith('/api/')) {
       await handleApiRequest(gateway, request, response, requestUrl);
@@ -357,7 +360,11 @@ export const createControlApi = (options: ControlApiOptions = {}): ControlApi =>
       refuseUpgrade(socket, 403, 'Forbidden');
       return;
     }
-    const requestUrl = new URL(request.url ?? '/', url ?? `http://${authority(host, 0)}`);
+    const requestUrl = requestTarget(request, url ?? `http://${authority(host, 0)}`);
+    if (requestUrl === undefined) {
+      refuseUpgrade(socket, 400, 'Bad Request');
+      return;
+    }
     if (requestUrl.pathname !== `${API_PREFIX}/events`) {
       refuseUpgrade(socket, 404, 'Not Found');
       return;

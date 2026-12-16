@@ -90,6 +90,18 @@ export const readJsonObject = async (request: IncomingMessage): Promise<Record<s
   return parsed as Record<string, unknown>;
 };
 
+/**
+ * The URL a request asked for, or undefined when its target isn't one.
+ *
+ * Node's parser passes on targets the URL parser refuses (`//%`, `//[`,
+ * `GET http://[`), and a browser sends one itself for
+ * `ws://127.0.0.1:<port>//%`. `new URL` throws on them, and in the
+ * synchronous upgrade listener that throw is uncaught and ends the daemon,
+ * so every listener reads the target through this.
+ */
+export const requestTarget = (request: Pick<IncomingMessage, 'url'>, base: string): URL | undefined =>
+  URL.parse(request.url ?? '/', base) ?? undefined;
+
 /** A non-empty string field, or a 400 that names the field. */
 export const requireString = (body: Record<string, unknown>, field: string): string => {
   const value = body[field];

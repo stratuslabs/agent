@@ -113,6 +113,10 @@ no names, since it is reached on addresses it cannot list; `stratus serve`
 warns at every start that it is bound beyond this machine, and `stratus
 doctor` shows it as a note under Daemon.
 
+A request whose target isn't a valid URL path, such as `//%`, gets `400
+invalid_url` right after the host check, and a WebSocket upgrade for one is
+refused with `400 Bad Request`.
+
 Localhost binding is the posture. Remote access is the operator's tunnel
 decision — Tailscale is the pattern we recommend for reaching a machine at
 home. There are no user accounts; that belongs to a hosted deployment.

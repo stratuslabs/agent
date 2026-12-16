@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -93,6 +94,29 @@ test('the events port serves POST /events/<source> and nothing else', async () =
     const unknown = await fetch(`${running.url}/events/nope`, { method: 'POST', body: '{}' });
     assert.equal(unknown.status, 404);
     assert.equal(running.gateway.eventSummary().unknownSource, 1);
+  } finally {
+    await running.stop();
+  }
+});
+
+test('a delivery path that is not a URL is a 404 like any other path, not a 500 asking for a retry', async () => {
+  const running = await start();
+  try {
+    const { port } = new URL(running.url);
+    for (const target of ['//%', '//[']) {
+      const status = await new Promise<number>((resolve, reject) => {
+        const request = httpRequest(
+          { host: '127.0.0.1', port: Number(port), path: target, method: 'POST', headers: { 'content-length': '2' } },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode ?? 0);
+          },
+        );
+        request.on('error', reject);
+        request.end('{}');
+      });
+      assert.equal(status, 404, target);
+    }
   } finally {
     await running.stop();
   }
