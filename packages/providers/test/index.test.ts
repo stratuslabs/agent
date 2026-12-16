@@ -739,6 +739,41 @@ test('createOpenAICompatibleProvider sanitizes tool names and resolves collision
   ]);
 });
 
+test('createOpenAICompatibleProvider sends the same tools as the same bytes, whatever order the registry lists them in', async () => {
+  // Registry order is insertion order, and an MCP tool that changes is
+  // registered again at the end. The tools open the prompt, so a
+  // reshuffle would make a prefix cache (a local server's, or OpenAI's)
+  // miss everything after them for the rest of the conversation.
+  const bodies: Array<{ tools?: Array<{ function: { name: string; description?: string } }> }> = [];
+  const provider = createOpenAICompatibleProvider({
+    model: 'gpt-4.1-mini',
+    apiKey: 'test-key',
+    fetch: async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as (typeof bodies)[number]);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          choices: [{ message: { content: null, tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'demo_echo_2', arguments: '{}' } }] } }],
+        }),
+      } as Response;
+    },
+  });
+  const tool = (name: string) => ({ name, description: `The ${name} tool.` });
+
+  const first = await provider.generate({ ...createRequest(), tools: ['shell.run', 'demo/echo', 'fs.read', 'demo.echo'].map(tool) });
+  const second = await provider.generate({ ...createRequest(), tools: ['demo.echo', 'fs.read', 'shell.run', 'demo/echo'].map(tool) });
+
+  assert.equal(JSON.stringify(bodies[0]?.tools), JSON.stringify(bodies[1]?.tools));
+  assert.deepEqual(bodies[0]?.tools?.map((entry) => entry.function.name), ['demo_echo', 'demo_echo_2', 'fs_read', 'shell_run']);
+  // The collision suffix belongs to the same tool both times, so the call
+  // the model makes means the same thing.
+  assert.deepEqual(bodies[0]?.tools?.[1]?.function.description, 'The demo/echo tool.');
+  for (const response of [first, second]) {
+    assert.deepEqual(response.parts, [{ type: 'tool-call', call: { id: 'call-1', toolName: 'demo/echo', input: {} } }]);
+  }
+});
+
 test('createOpenAICompatibleProvider rejects malformed tool call arguments', async () => {
   const provider = createOpenAICompatibleProvider({
     model: 'gpt-4.1-mini',

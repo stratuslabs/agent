@@ -228,6 +228,33 @@ test('tool calls go out by wire name, stream as fragments, and come back by regi
   assert.equal((calls[1]?.body.tools as unknown[]).length, 1);
 });
 
+test('the same tools go out as the same bytes, whatever order the registry lists them in', async () => {
+  // See the chat-completions test of the same name: a reshuffled tool list
+  // makes the prompt cache miss from the first tool on.
+  const call = { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'demo_echo_2', arguments: '{}', status: 'completed' };
+  const { calls, fetch } = fakeFetch(() => sseResponse([terminal('response.completed', { status: 'completed', output: [call] })]));
+  const tool = (name: string) => ({ name, description: `The ${name} tool.` });
+  const orders = [['shell.run', 'demo/echo', 'fs.read', 'demo.echo'], ['demo.echo', 'fs.read', 'shell.run', 'demo/echo']];
+
+  for (const toolNamespace of [undefined, { name: 'stratus', description: 'Stratus tools.' }]) {
+    const provider = createOpenAIResponsesProvider({ model: 'gpt-test', apiKey: 'sk-test', fetch, ...(toolNamespace ? { toolNamespace } : {}) });
+    const sent: string[] = [];
+    for (const order of orders) {
+      const result = await provider.generate({ ...sayHello(), tools: order.map(tool) });
+      sent.push(JSON.stringify(calls.at(-1)?.body.tools));
+      assert.deepEqual(result.parts, [{ type: 'tool-call', call: { id: 'call_1', toolName: 'demo/echo', input: {} } }]);
+    }
+    assert.equal(sent[0], sent[1]);
+    const functions = (toolNamespace ? (calls.at(-1)?.body.tools as Array<{ tools: unknown[] }>)[0]?.tools : calls.at(-1)?.body.tools) as Array<{ name: string; description: string }>;
+    assert.deepEqual(functions.map((entry) => [entry.name, entry.description]), [
+      ['demo_echo', 'The demo.echo tool.'],
+      ['demo_echo_2', 'The demo/echo tool.'],
+      ['fs_read', 'The fs.read tool.'],
+      ['shell_run', 'The shell.run tool.'],
+    ]);
+  }
+});
+
 test('output keeps the model\'s order: words before a call stay before it, separate messages stay apart', async () => {
   const call = { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'demo_echo', arguments: '{}', status: 'completed' };
   const { fetch } = fakeFetch(() => sseResponse([terminal('response.completed', {
