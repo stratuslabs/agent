@@ -191,16 +191,36 @@ export class SqliteScheduleStore {
    * report where it did, an outage there is forgotten too: nothing is left
    * to say it's over, and a schedule set there later must be announced
    * afresh rather than stay quiet behind it.
+   *
+   * The delete goes first and alone: a cancel revokes a destination grant,
+   * so nothing about outages may fail it or roll it back, an unreadable row
+   * included. The cleanup after it needs no shared transaction, since
+   * `beginOutage` checks for a reporting schedule under its own lock: one
+   * before the delete is ended here, one after it is refused there.
    */
   delete(id: string): boolean {
-    return this.writing(() => {
-      const row = this.get(id);
-      const deleted = this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes > 0;
-      if (deleted && row?.destination !== undefined && !this.reportsAt(row.agentId, reportLocation(row.destination))) {
-        this.endOutage(row.agentId, reportLocation(row.destination));
+    let row: ScheduleRecord | undefined;
+    try {
+      row = this.get(id);
+    } catch {
+      row = undefined;
+    }
+    const deleted = this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes > 0;
+    if (deleted && row?.destination !== undefined) {
+      const { agentId, destination } = row;
+      try {
+        this.writing(() => {
+          const where = reportLocation(destination);
+          if (!this.reportsAt(agentId, where)) {
+            this.endOutage(agentId, where);
+          }
+        });
+      } catch {
+        // An unreadable row of the agent's: the outage, if any, then stays
+        // until a run there gets through.
       }
-      return deleted;
-    });
+    }
+    return deleted;
   }
 
   /**

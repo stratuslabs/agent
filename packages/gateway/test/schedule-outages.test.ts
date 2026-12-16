@@ -531,6 +531,24 @@ test('a schedule cancelled while its running-again line is being posted leaves n
   assert.deepEqual(notices.map((notice) => notice.text), [FAILING, FAILING]);
 });
 
+test('a cancel never fails over outages: an unreadable row of the agent\'s, or the row itself, still lets it delete', async () => {
+  const db = await newDb();
+  const store = new SqliteScheduleStore(db);
+  store.insert(record({ id: 'loop' }));
+  store.insert(record({ id: 'other' }));
+  store.insert(record({ id: 'broken' }));
+  assert.equal(store.beginOutage('ava', 'slack:C-ENG', new Date().toISOString()), true);
+  // Damage two rows behind the store's back.
+  const { DatabaseSync } = await import('node:sqlite');
+  const raw = new DatabaseSync(db);
+  raw.prepare("UPDATE schedules SET body = '{not json' WHERE id IN ('broken', 'other')").run();
+  raw.close();
+  assert.equal(store.delete('loop'), true, 'another row being unreadable does not block the cancel');
+  assert.equal(store.delete('broken'), true, 'an unreadable row can itself be cancelled');
+  assert.equal(store.get('loop'), undefined);
+  store.close();
+});
+
 // ---- through the gateway ------------------------------------------------------
 
 const SOUL = ['---', 'name: Ava', 'provider: openai', 'model: model-a', 'tools:', '  - message.send', '---', '', 'You are Ava.', ''].join('\n');
