@@ -152,6 +152,42 @@ test('Ctrl+C during stratus run stops the agent\'s shell command before the CLI 
   }
 });
 
+test('a hangup during stratus run (the terminal closed, an SSH session dropped) stops the agent\'s shell command too', { skip: process.platform === 'win32' }, async () => {
+  const run = await startWithCommandRunning((soul) => ['run', '--prompt', 'run the command', '--soul', soul, '--approvals', 'always']);
+  try {
+    assert.ok(run.commandPid !== undefined, `the agent's command never started:\n${run.output()}`);
+    assert.ok(alive(run.commandPid));
+
+    // What a closing terminal sends. The command's own session never hears
+    // it, so only the turn's stop can end the command.
+    run.child.kill('SIGHUP');
+    const ended = await settledWithin(run.closed, 10_000);
+
+    assert.notEqual(ended, 'still running', `stratus run did not end after a hangup:\n${run.output()}`);
+    assert.equal(alive(run.commandPid), false, 'the agent\'s command outlived the closed terminal');
+    assert.deepEqual(ended, [129, null], `exit 129, not a death by the signal:\n${run.output()}`);
+  } finally {
+    run.cleanUp();
+  }
+});
+
+test('a hangup during a stratus chat turn stops the agent\'s shell command too', { skip: process.platform === 'win32' }, async () => {
+  const chat = await startWithCommandRunning((soul) => ['chat', '--soul', soul, '--approvals', 'always'], 'run the command\n');
+  try {
+    assert.ok(chat.commandPid !== undefined, `the agent's command never started:\n${chat.output()}`);
+    assert.ok(alive(chat.commandPid));
+
+    chat.child.kill('SIGHUP');
+    const ended = await settledWithin(chat.closed, 10_000);
+
+    assert.notEqual(ended, 'still running', `stratus chat did not end after a hangup:\n${chat.output()}`);
+    assert.equal(alive(chat.commandPid), false, 'the agent\'s command outlived the closed terminal');
+    assert.deepEqual(ended, [129, null], `exit 129, not a death by the signal:\n${chat.output()}`);
+  } finally {
+    chat.cleanUp();
+  }
+});
+
 test('Ctrl+C during a stratus chat turn stops the agent\'s shell command before the chat ends', { skip: process.platform === 'win32' }, async () => {
   const chat = await startWithCommandRunning((soul) => ['chat', '--soul', soul, '--approvals', 'always'], 'run the command\n');
   try {

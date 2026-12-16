@@ -58,6 +58,7 @@ import { HomeHeldError, legacyDaemonServing, describeHeldHome, exposedApiWarning
 import type { CliStreams, CliEnvironment, DashboardSession } from '../environment.ts';
 import { createTurnClock, formatEvent, eventDetail } from '../events.ts';
 import { writeError, writeLine } from '../io.ts';
+import { STOP_SIGNALS } from '../interrupt.ts';
 import { hostChannelClaimsFor, loadSlackAdapter, type GatewayFactory, loadControlApi, loadEventListener } from '../loaders.ts';
 import { companionsBehindMessage, readCompanions } from '../companions.ts';
 import { providerPackagesMissingMessage, missingProviderPackages } from '../provider-packages.ts';
@@ -1126,9 +1127,6 @@ const serveHeldHome = async (
     }
 
     starting = false;
-    if (!jsonOut) {
-      writeLine(streams.stdout, 'Press Ctrl+C to stop.');
-    }
 
     // And periodically, for a long-running daemon that warns steadily
     // without ever writing enough records to rotate. Unref'd, so it never
@@ -1190,8 +1188,25 @@ const serveHeldHome = async (
       // three: the replacement died and the supervisor exited 1 on a
       // `stratus service stop` after a restart. SIGKILL still ends the
       // process at once.
-      process.on('SIGTERM', stopSignal);
-      process.on('SIGINT', stopSignal);
+      for (const signal of STOP_SIGNALS) {
+        process.on(signal, stopSignal);
+      }
+      // Said once Ctrl+C does what it says, not a moment before: a stop
+      // sent the instant this line is read (a script, a test) would
+      // otherwise land before the handler and end the process by the
+      // default action, undrained.
+      if (!jsonOut) {
+        try {
+          writeLine(streams.stdout, 'Press Ctrl+C to stop.');
+        } catch (error) {
+          // A stream that throws fails the start, as it did before this
+          // line moved here, and the timer holding the process open goes
+          // with it. The finally below takes the handlers down.
+          settled = true;
+          clearInterval(keepAlive);
+          throw error;
+        }
+      }
       void shutdownRequested.then(shutdown);
       if (env.shutdownSignal?.aborted) {
         shutdown();
@@ -1252,8 +1267,9 @@ const serveHeldHome = async (
       // log line can throw through an injected stream), a settled handler
       // would swallow the host's next signal.
       if (stopSignal) {
-        process.off('SIGTERM', stopSignal);
-        process.off('SIGINT', stopSignal);
+        for (const signal of STOP_SIGNALS) {
+          process.off(signal, stopSignal);
+        }
       }
       if (redirectTimer) {
         clearInterval(redirectTimer);

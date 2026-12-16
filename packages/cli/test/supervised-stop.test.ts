@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { runCli } from '../src/index.ts';
+import { STOP_SIGNALS } from '../src/interrupt.ts';
 import { SUPERVISED_ENV } from '../src/supervisor.ts';
 
 // What the service manager sees once a daemon has restarted: the process it
@@ -143,6 +145,85 @@ test('a stop the supervisor passes on after its replacement has drained still en
     assert.equal(daemon.output().split('stratusd stopped').length - 1, 2, daemon.output());
   } finally {
     daemon.end();
+  }
+});
+
+test('serve says "Press Ctrl+C to stop." only once its stop handler is in', async () => {
+  // A script or a test that sends the stop the instant it reads this line
+  // must find the handler there; one that lands first ends the process by
+  // the default action, undrained (seen on a Linux runner, a hangup sent on
+  // the line killing the daemon outright).
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-ready-line-'));
+  const controller = new AbortController();
+  const handlersWhenSaid: Record<string, number>[] = [];
+  let stdout = '';
+  const code = await runCli({
+    argv: ['serve', '--no-events', '--api-port', '0', '--no-log-file'],
+    streams: {
+      stdout: {
+        write(chunk: string) {
+          stdout += chunk;
+          if (chunk.includes('Press Ctrl+C to stop.')) {
+            handlersWhenSaid.push(Object.fromEntries(STOP_SIGNALS.map((signal) => [signal, process.listenerCount(signal)])));
+            setImmediate(() => controller.abort());
+          }
+          return true;
+        },
+      },
+      stderr: { write() { return true; } },
+    },
+    env: { homeDir: home, cwd: home, processEnv: {}, shutdownSignal: controller.signal },
+  });
+  assert.equal(code, 0, stdout);
+  assert.equal(handlersWhenSaid.length, 1, stdout);
+  for (const signal of STOP_SIGNALS) {
+    assert.ok((handlersWhenSaid[0]?.[signal] ?? 0) > 0, `no ${signal} handler yet when the line was said: ${JSON.stringify(handlersWhenSaid[0])}`);
+  }
+});
+
+test('a hangup sent to the group (the terminal closed) ends a restarted service as stopped, each daemon drained', {
+  skip: process.platform === 'win32' && 'process-group signals are POSIX',
+}, async () => {
+  // A foreground `stratus serve` whose terminal closes, or whose SSH session
+  // drops: the hangup reaches the supervisor and its replacement alike.
+  const daemon = await startRestarted();
+  try {
+    process.kill(-daemon.supervisor, 'SIGHUP');
+    assert.deepEqual(await daemon.exited, { code: 0, signal: null }, daemon.output());
+    assert.equal(daemon.output().split('stratusd stopped').length - 1, 2, daemon.output());
+  } finally {
+    daemon.end();
+  }
+});
+
+test('a hangup ends a foreground stratus serve the way Ctrl+C does: drained, stopped, status 0', {
+  skip: process.platform === 'win32' && 'POSIX signals',
+}, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-hangup-'));
+  const daemon = spawn(
+    process.execPath,
+    ['--experimental-strip-types', entrypoint, 'serve', '--no-events', '--api-port', '0', '--no-log-file'],
+    { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let output = '';
+  daemon.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  daemon.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    daemon.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  try {
+    for (const deadline = Date.now() + 30_000; !output.includes('Press Ctrl+C to stop.') && Date.now() < deadline;) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(output.includes('Press Ctrl+C to stop.'), `serve never finished starting:\n${output}`);
+
+    daemon.kill('SIGHUP');
+    assert.deepEqual(await exited, { code: 0, signal: null }, output);
+    assert.match(output, /stratusd stopped/);
+    // Stopped, not crashed: it took down the pointer clients find it by.
+    await assert.rejects(readFile(path.join(home, '.stratus', 'gateway.json'), 'utf8'), { code: 'ENOENT' });
+  } finally {
+    daemon.kill('SIGKILL');
   }
 });
 

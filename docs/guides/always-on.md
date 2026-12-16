@@ -3,10 +3,11 @@
 `stratus serve` runs the gateway in the foreground: every agent in your
 roster live at once on its own provider and model, sessions in SQLite so
 they survive restarts, delegation between agents, a watchdog for stalled
-turns, and any installed channels connected. Ctrl+C or SIGTERM drains
-cleanly: new turns are refused, in-flight ones get up to 30 seconds to
-finish, and any still running after that are aborted, which also kills
-the shell commands they started. A turn whose message carried an
+turns, and any installed channels connected. Ctrl+C, SIGTERM, or a hangup
+(the terminal closing, an SSH session dropping) drains cleanly: new turns
+are refused, in-flight ones get up to 30 seconds to finish, and any still
+running after that are aborted, which also kills the shell commands they
+started. A turn whose message carried an
 idempotency key (a Slack message, an event firing, an API request that sent
 one) is then left for the next start, which continues it once, as it would
 after a crash, and its sender is told it will be answered after the

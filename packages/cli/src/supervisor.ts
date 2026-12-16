@@ -11,6 +11,7 @@ import type {
   RespawnResult,
 } from './environment.ts';
 import { writeLine } from './io.ts';
+import { STOP_SIGNALS } from './interrupt.ts';
 import type { ParsedServeCommand } from './parse.ts';
 
 /**
@@ -196,15 +197,16 @@ const defaultServeRespawn = (env: CliEnvironment) => (argv: string[], handoff: R
       passedOn.add(signal);
       child.kill(signal);
     };
-    const onTerm = forward('SIGTERM');
-    const onInt = forward('SIGINT');
+    const forwards = STOP_SIGNALS.map((signal) => [signal, forward(signal)] as const);
     const onAbort = forward('SIGTERM');
-    process.on('SIGTERM', onTerm);
-    process.on('SIGINT', onInt);
+    for (const [signal, onSignal] of forwards) {
+      process.on(signal, onSignal);
+    }
     env.shutdownSignal?.addEventListener('abort', onAbort, { once: true });
     const done = (): void => {
-      process.off('SIGTERM', onTerm);
-      process.off('SIGINT', onInt);
+      for (const [signal, onSignal] of forwards) {
+        process.off(signal, onSignal);
+      }
       env.shutdownSignal?.removeEventListener('abort', onAbort);
     };
     let reportedPort: number | undefined;
