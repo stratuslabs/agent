@@ -405,7 +405,9 @@ server:
 
    `stratus update` rewrites the *user* unit it installs, not this one, so
    it is not the tool here. A node upgrade moves the interpreter; check
-   `ExecStart` afterwards.
+   `ExecStart` afterwards. Compare your unit with the release's
+   `deploy/systemd/stratusd.service` too: a copy without `KillMode=mixed`
+   lets every stop kill the child processes of the turns it is draining.
 
 ## Hardening checklist
 
@@ -516,6 +518,10 @@ What the recipe sets, and what it leaves to you.
   `kill_timeout` as best effort and can stop a machine sooner. The next
   start then settles a turn cut off that way as it would after a crash: a
   turn parked on an approval asks again, a turn whose message carried an
-  idempotency key is continued once, and any other is marked failed.
+  idempotency key is continued once, and any other is marked failed. The
+  system unit also sets `KillMode=mixed`, so the stop's SIGTERM reaches
+  stratusd alone: under systemd's default every process in the unit gets
+  it at once, and a turn's provider harness, shell command, MCP server or
+  browser dies as the drain begins.
 - [ ] **Rebuilt.** The image carries Node and Debian; rebuild it for their
   security releases, not only for Stratus ones.

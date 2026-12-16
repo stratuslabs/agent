@@ -9460,6 +9460,8 @@ test('the systemd unit restarts on failure and enables at login', async () => {
   assert.match(unit, /RestartPreventExitStatus=78/);
   // serve drains on SIGTERM, so systemd must send it and wait.
   assert.match(unit, /KillSignal=SIGTERM/);
+  // To stratusd alone: the default signals a running turn's children too.
+  assert.match(unit, /^KillMode=mixed$/m);
   assert.match(unit, /WantedBy=default\.target/);
   // The restart is not redundant: `enable --now` no-ops on an already
   // active unit, so a rerun would leave the old process — and its old

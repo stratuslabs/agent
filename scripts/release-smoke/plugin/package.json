@@ -2,7 +2,7 @@
   "name": "stratus-plugin-release-smoke",
   "version": "0.0.0",
   "private": true,
-  "description": "Test-only plugin for scripts/release-smoke: a scripted provider that makes exactly the tool call its prompt names, and a tool that reports whether a named credential reached it.",
+  "description": "Test-only plugin for scripts/release-smoke: a scripted provider that makes exactly the tool call its prompt names, a tool that reports whether a named credential reached it, and one that runs a child process for a few seconds.",
   "type": "module",
   "exports": "./index.js",
   "stratus": {
@@ -12,7 +12,8 @@
         { "name": "smoke" }
       ],
       "tools": [
-        { "name": "smoke.credential", "risk": "safe" }
+        { "name": "smoke.credential", "risk": "safe" },
+        { "name": "smoke.child", "risk": "safe" }
       ]
     },
     "credentials": [

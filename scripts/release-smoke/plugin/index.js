@@ -17,12 +17,24 @@
 // `smoke.credential` reports whether the named credential `smoke.token`
 // reached it through the agent's allowlist, as a SHA-256 of the value so
 // the value itself never lands in a transcript or a log.
+//
+// `smoke.child` runs a child process for `ms` milliseconds (at most 20
+// seconds) and reports how it ended: `finished` when it ran to the end,
+// `SIGTERM` when it was asked to stop first. A provider's harness, an MCP
+// server and a browser are the daemon's children the same way, so a
+// service manager that signals every child as a stop begins shows up here.
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const CREDENTIAL = 'smoke.token';
 const WAIT = /^SMOKE_WAIT (\d+)\b/;
 const WHO = 'SMOKE_WHO';
+const CHILD_MAX_MS = 20_000;
+const CHILD_NAME = 'stratus-smoke-child';
+// The child says how it ended on stdout: the stop signal, or the end of its time.
+const CHILD = "process.on('SIGTERM', () => { process.stdout.write('SIGTERM'); process.exit(143); });"
+  + " setTimeout(() => process.stdout.write('finished'), Number(process.argv[1]));";
 
 const lastUserText = (session) => {
   const message = [...session.messages].reverse().find((entry) => entry.role === 'user');
@@ -115,6 +127,37 @@ export const createPlugin = () => ({
         return value === undefined
           ? { present: false }
           : { present: true, sha256: createHash('sha256').update(value).digest('hex') };
+      },
+    });
+    context.tools.register({
+      name: 'smoke.child',
+      description: 'Release smoke check: run a child process for ms milliseconds and report how it ended.',
+      parameters: {
+        type: 'object',
+        properties: { ms: { type: 'number', description: `How long the child runs, at most ${CHILD_MAX_MS}.` } },
+        additionalProperties: false,
+      },
+      risk: 'safe',
+      async execute(input, _session, toolContext) {
+        const ms = Math.min(Math.max(Number(input?.ms) || 0, 0), CHILD_MAX_MS);
+        // The last argument is only a name a test can find the child by (pgrep -f).
+        const child = spawn(process.execPath, ['-e', CHILD, String(ms), CHILD_NAME], { stdio: ['ignore', 'pipe', 'ignore'] });
+        // The turn's stop ends the child, as a tool must.
+        const stop = () => child.kill('SIGKILL');
+        toolContext?.signal?.addEventListener('abort', stop, { once: true });
+        let output = '';
+        child.stdout.on('data', (chunk) => {
+          output += String(chunk);
+        });
+        try {
+          const [code, signal] = await new Promise((resolve, reject) => {
+            child.once('error', reject);
+            child.once('close', (exitCode, exitSignal) => resolve([exitCode, exitSignal]));
+          });
+          return { ms, code, signal, output };
+        } finally {
+          toolContext?.signal?.removeEventListener('abort', stop);
+        }
       },
     });
   },
