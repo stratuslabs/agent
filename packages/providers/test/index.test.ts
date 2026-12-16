@@ -14,6 +14,7 @@ import {
   type ToolResult,
 } from '@stratusagent/core';
 import {
+  bridgedToolNames,
   createOpenAICompatibleProvider,
   createProviderRegistry,
   createProviderResponseBuilder,
@@ -737,6 +738,36 @@ test('createOpenAICompatibleProvider sanitizes tool names and resolves collision
   assert.deepEqual(response.parts, [
     { type: 'tool-call', call: { id: 'call-1', toolName: 'demo/echo', input: {} } },
   ]);
+});
+
+test('the harness bridge names each tool as the OpenAI-compatible request does', async () => {
+  // One rule for both: a model reached through Claude Code or Codex and one
+  // reached over the API see the same tool under the same name. Names that
+  // flatten alike, a name already shaped like a suffixed one, an empty name,
+  // names cut at 64 characters, and a name listed twice.
+  const names = ['a.b', 'a_b', 'a/b', 'a_b_2', '', 'x'.repeat(70), `${'x'.repeat(64)}.y`, 'demo.echo', 'demo.echo'];
+  let sent: string[] = [];
+  const provider = createOpenAICompatibleProvider({
+    model: 'gpt-4.1-mini',
+    apiKey: 'test-key',
+    fetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tools?: Array<{ function: { name: string } }> };
+      sent = body.tools?.map((tool) => tool.function.name) ?? [];
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ choices: [{ message: { content: 'ok' } }] }),
+      } as Response;
+    },
+  });
+  // The adapter sends tools sorted by name; the bridge is handed them in
+  // that order too, so the collision suffixes land on the same tools.
+  const tools = [...names].sort().map((name) => ({ name }));
+  await provider.generate({ ...createRequest(), tools });
+
+  assert.equal(sent.length, tools.length);
+  const onTheWire = new Map(tools.map((tool, index) => [tool.name, sent[index]!]));
+  assert.deepEqual([...bridgedToolNames(tools)], [...onTheWire]);
 });
 
 test('createOpenAICompatibleProvider sends the same tools as the same bytes, whatever order the registry lists them in', async () => {

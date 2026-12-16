@@ -24,8 +24,8 @@ export type {
 export {
   TOOL_CALL_EXTRAS_METADATA_KEY,
   createOpenAICompatibleProvider,
-  sanitizeOpenAICompatibleToolName,
 } from './chat-completions.ts';
+export { sanitizeOpenAICompatibleToolName } from './tool-names.ts';
 export type {
   OpenAICompatibleProviderConfig,
 } from './chat-completions.ts';

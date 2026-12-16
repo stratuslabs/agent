@@ -28,6 +28,7 @@ import {
   toWellFormedDeep,
 } from '@stratusagent/core';
 import { createProviderResponseBuilder, defineProvider } from './provider.ts';
+import { createOpenAICompatibleToolNameMapping, toWireToolName, type OpenAICompatibleToolNameMapping } from './tool-names.ts';
 import { describeImageAttachments, latestUserMessageOf, userMessageText } from './harness.ts';
 import { sendRidingOutBlips } from './retry.ts';
 
@@ -620,46 +621,6 @@ const extractOpenAICompatibleUsage = (
  */
 export const inFixedToolOrder = (tools: readonly ToolDescriptor[] | undefined): ToolDescriptor[] =>
   [...(tools ?? [])].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
-
-export interface OpenAICompatibleToolNameMapping {
-  toWire: Map<string, string>;
-  fromWire: Map<string, string>;
-}
-
-// OpenAI only accepts function names matching ^[a-zA-Z0-9_-]{1,64}$, so
-// registry names like "demo.echo" must be sanitized for the wire and
-// translated back when the model calls them.
-export const sanitizeOpenAICompatibleToolName = (name: string): string => {
-  const sanitized = name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-  return sanitized.length > 0 ? sanitized : 'tool';
-};
-
-export const createOpenAICompatibleToolNameMapping = (
-  tools: ToolDescriptor[] | undefined,
-): OpenAICompatibleToolNameMapping => {
-  const toWire = new Map<string, string>();
-  const fromWire = new Map<string, string>();
-
-  for (const tool of tools ?? []) {
-    if (toWire.has(tool.name)) {
-      continue;
-    }
-
-    const base = sanitizeOpenAICompatibleToolName(tool.name);
-    let wireName = base;
-    for (let suffix = 2; fromWire.has(wireName); suffix += 1) {
-      wireName = `${base.slice(0, 60)}_${suffix}`;
-    }
-
-    toWire.set(tool.name, wireName);
-    fromWire.set(wireName, tool.name);
-  }
-
-  return { toWire, fromWire };
-};
-
-export const toWireToolName = (name: string, mapping: OpenAICompatibleToolNameMapping): string =>
-  mapping.toWire.get(name) ?? sanitizeOpenAICompatibleToolName(name);
 
 const createOpenAICompatibleTools = (
   tools: ToolDescriptor[] | undefined,
