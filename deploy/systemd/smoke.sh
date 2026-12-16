@@ -263,7 +263,7 @@ outcome=$(call GET "/sessions/${origin}" | node -e '
     console.log(result.ok ? JSON.parse(result.text).output?.output ?? "no output" : `not ok: ${result.text}`);
   });') || fail "could not read the smoke.child turn"
 [ "$outcome" = finished ] \
-  || fail "the turn's child process did not finish during the drain: $outcome (SIGTERM means the stop signalled it directly: check KillMode=)"
+  || fail "the turn's child process did not finish during the drain: $outcome (SIGTERM means the stop signaled it directly: check KillMode=)"
 echo "the turn's child finished during the drain"
 
 echo "--- a clean stop inside TimeoutStopSec"
