@@ -3058,6 +3058,113 @@ test('a command missing from the granted path leaves the daemon serving, not the
   }
 });
 
+test('a working directory that is not there is named as the problem, not the command', async () => {
+  // Node reports a missing `cwd` as a missing executable (`spawn <node
+  // path> ENOENT`), so the warning used to send the operator looking for a
+  // `node` that is installed. The directory can still turn up later (a
+  // checkout not cloned yet), so this is not a config failure: the server
+  // is retried, and starts once the directory exists.
+  const parent = await mkdtemp(path.join(os.tmpdir(), 'stratus-mcp-nocwd-'));
+  const missing = path.join(parent, 'not-yet');
+  const fixture = path.join(packageRoot, 'fixtures', 'env-echo-server.mjs');
+  const warnings: string[] = [];
+  let signalConnected = () => {};
+  const connected = new Promise<void>((resolve) => {
+    signalConnected = resolve;
+  });
+  const plugin = createMcpPlugin(
+    { servers: { here: { command: process.execPath, args: [fixture], cwd: missing, passEnv: [] } } },
+    { warn: (message) => warnings.push(message), log: () => {}, reconnectDelayMs: () => 1, onConnected: () => signalConnected() },
+  );
+  const target = new ToolRegistry();
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    await loadThroughView(plugin, target);
+    assert.equal(target.get('mcp.here.read_env'), undefined, 'nothing registered from a server that never started');
+    const warning = warnings.join('\n');
+    assert.match(warning, /servers\.here\.cwd/, `the warning names the setting; got ${JSON.stringify(warnings)}`);
+    assert.ok(warning.includes(missing), 'and the directory it looked for');
+    assert.doesNotMatch(warning, /ENOENT/, 'not the spawn error that blames the program');
+
+    await mkdir(missing);
+    await connected;
+    assert.ok(target.get('mcp.here.read_env'), 'the server starts once the directory exists, without a restart');
+  } finally {
+    clearInterval(keepAlive);
+    await plugin.dispose?.();
+  }
+});
+
+test('a file given as the working directory is named as one', async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), 'stratus-mcp-filecwd-'));
+  const file = path.join(parent, 'server.json');
+  await writeFile(file, '{}');
+  const warnings: string[] = [];
+  const plugin = createMcpPlugin(
+    { servers: { here: { command: process.execPath, args: ['-e', '1'], cwd: file, passEnv: [] } } },
+    { warn: (message) => warnings.push(message), log: () => {}, reconnectDelayMs: () => 3_600_000 },
+  );
+  try {
+    await loadThroughView(plugin, new ToolRegistry());
+    assert.match(warnings.join('\n'), /servers\.here\.cwd .*is not a directory/, JSON.stringify(warnings));
+  } finally {
+    await plugin.dispose?.();
+  }
+
+  // A relative one is spawned under the daemon's directory, so the message
+  // says where that put it.
+  const { buildTransport } = await import('../src/transport.ts');
+  const { resolveServerSpec } = await import('../src/config.ts');
+  const relative = resolveServerSpec('here', { command: process.execPath, cwd: 'no-such-server-dir', passEnv: [] }, {});
+  assert.throws(
+    () => buildTransport(relative),
+    (error: Error) => error.message.startsWith('servers.here.cwd "no-such-server-dir" resolves to ')
+      && error.message.includes(`${path.resolve('no-such-server-dir')}, which does not exist`),
+  );
+});
+
+test('~ in a server\'s cwd is the home folder, as it is for tool-shell and tool-fs', async () => {
+  const { resolveServerSpec } = await import('../src/config.ts');
+  const block = (cwd: string) => ({ command: '/usr/bin/true', cwd, passEnv: [] });
+  assert.equal(resolveServerSpec('srv', block('~/servers/foo'), {}, '/home/ava').cwd, path.join('/home/ava', 'servers/foo'));
+  assert.equal(resolveServerSpec('srv', block('~'), {}, '/home/ava').cwd, '/home/ava');
+  // Only `~` and `~/…`, as a shell reads them: anything else is a name.
+  assert.equal(resolveServerSpec('srv', block('~ava/x'), {}, '/home/ava').cwd, '~ava/x');
+  assert.equal(resolveServerSpec('srv', block('/srv/~/x'), {}, '/home/ava').cwd, '/srv/~/x');
+
+  // End to end with the default home, which is the daemon's: the server
+  // really runs in <home>/proj, and nothing named `~` appears anywhere.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-mcp-home-'));
+  await mkdir(path.join(home, 'proj'));
+  const bin = await mkdtemp(path.join(os.tmpdir(), 'stratus-mcp-bin-'));
+  const shim = path.join(bin, 'srv');
+  await writeFile(
+    shim,
+    `#!/bin/sh\nprintf here > ran\nexec ${JSON.stringify(process.execPath)} `
+      + `${JSON.stringify(path.join(packageRoot, 'fixtures', 'env-echo-server.mjs'))}\n`,
+  );
+  await chmod(shim, 0o755);
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  let plugin: Plugin;
+  try {
+    plugin = createMcpPlugin(
+      { servers: { proj: { command: shim, cwd: '~/proj', passEnv: [] } } },
+      { warn: () => {}, log: () => {}, reconnectDelayMs: () => 3_600_000 },
+    );
+  } finally {
+    process.env.HOME = before;
+  }
+  const target = new ToolRegistry();
+  try {
+    await loadThroughView(plugin, target);
+    assert.ok(target.get('mcp.proj.read_env'), 'the server started');
+    assert.equal(await readFile(path.join(home, 'proj', 'ran'), 'utf8'), 'here', 'in <home>/proj');
+  } finally {
+    await plugin.dispose?.();
+  }
+});
+
 test('a relative search-path entry is the server\'s working directory, not the daemon\'s', async () => {
   // The mismatch a self-written resolver introduces if it forgets which
   // directory it is standing in: cross-spawn chdirs to the server's `cwd`

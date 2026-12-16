@@ -111,7 +111,7 @@ this package's code:
 
 | Setting | Applies to | Meaning |
 | --- | --- | --- |
-| `command`, `args`, `cwd` | stdio | The subprocess to spawn. Exactly one of `command` / `url` per server. |
+| `command`, `args`, `cwd` | stdio | The subprocess to spawn. Exactly one of `command` / `url` per server. `cwd` is the directory it runs in: `~` and `~/…` are the home folder, as in tool-shell's and tool-fs's settings, and a relative one is under the daemon's directory. A `cwd` that doesn't exist yet is named in the warning, and the server starts once it does. |
 | `env` | stdio | Variables set outright, name to value — where a server's API key goes. |
 | `passEnv` | stdio | Names forwarded from the daemon's environment. Defaults to `PATH`, `HOME`, `LANG`, `LC_ALL`, `TZ`. |
 | `url` | HTTP | The Streamable HTTP endpoint. Redirects are followed only within the same origin (scheme, host and port), plus the upgrade from `http://host` to `https://host` with both on default ports, so `headers` are never sent to another host. Point `url` at the final endpoint if the server redirects elsewhere; a redirect that leaves the origin fails the connection with an error naming it. |

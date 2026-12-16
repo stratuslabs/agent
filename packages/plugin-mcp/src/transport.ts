@@ -12,7 +12,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { wholeCharactersUpTo } from '@stratusagent/core';
 
 import { accessSync, constants, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 import { grantedEntry, type McpServerSpec, pathGrant } from './config.ts';
 
@@ -356,8 +356,40 @@ const stdioCommand = (
   return resolved;
 };
 
+/**
+ * Why a stdio server's working directory can't be used, or undefined when
+ * it can. Checked before the spawn because Node reports a missing `cwd` as
+ * a missing executable (`spawn <command> ENOENT`), which sends the operator
+ * after a program that is installed. A plain `Error` for the same reason
+ * as a command not on PATH yet: the directory can appear later (a checkout
+ * not cloned yet), and the reconnect loop then starts the server.
+ */
+const workingDirectoryProblem = (spec: McpServerSpec): string | undefined => {
+  if (spec.cwd === undefined) {
+    return undefined;
+  }
+  let problem: string | undefined;
+  try {
+    problem = statSync(spec.cwd).isDirectory() ? undefined : 'is not a directory';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    problem = code === 'ENOENT' || code === 'ENOTDIR' ? 'does not exist' : `can't be opened (${code ?? 'unknown error'})`;
+  }
+  if (problem === undefined) {
+    return undefined;
+  }
+  // Short, since the warning keeps 200 characters of it: the setting and
+  // the path first, then where a relative one landed.
+  const where = isAbsolute(spec.cwd) ? '' : ` resolves to ${resolve(spec.cwd)}, which`;
+  return `servers.${spec.name}.cwd ${JSON.stringify(spec.cwd)}${where} ${problem}, so the server can't start. Create it or fix cwd.`;
+};
+
 export const buildTransport = (spec: McpServerSpec): Transport => {
   if (spec.command !== undefined) {
+    const problem = workingDirectoryProblem(spec);
+    if (problem !== undefined) {
+      throw new Error(problem);
+    }
     return new StdioClientTransport({
       command: stdioCommand(spec.command, spec.env, spec.cwd),
       args: spec.args,
