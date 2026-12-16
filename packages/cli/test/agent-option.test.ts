@@ -8,9 +8,9 @@ import path from 'node:path';
 import { parseCommand, runCli } from '../src/index.ts';
 
 /**
- * Every `--agent` the CLI takes, with the arguments it needs around it and
- * where the id lands. Each read the next word as the id whatever it was, so
- * `--agent` left without one took the next option as the agent.
+ * Every command that takes `--agent`, with the arguments it needs before
+ * it. Each read the next word as the id whatever it was, so `--agent` left
+ * without one took the next option as the agent.
  */
 const SITES: Array<{ before: string[] }> = [
   { before: ['credential', 'set', 'foo.key'] },
