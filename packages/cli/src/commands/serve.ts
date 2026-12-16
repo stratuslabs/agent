@@ -58,6 +58,7 @@ import { HomeHeldError, legacyDaemonServing, describeHeldHome, exposedApiWarning
 import type { CliStreams, CliEnvironment, DashboardSession } from '../environment.ts';
 import { createTurnClock, formatEvent, eventDetail } from '../events.ts';
 import { writeError, writeLine } from '../io.ts';
+import { STOP_SIGNALS } from '../interrupt.ts';
 import { hostChannelClaimsFor, loadSlackAdapter, type GatewayFactory, loadControlApi, loadEventListener } from '../loaders.ts';
 import { companionsBehindMessage, readCompanions } from '../companions.ts';
 import { providerPackagesMissingMessage, missingProviderPackages } from '../provider-packages.ts';
@@ -1190,8 +1191,9 @@ const serveHeldHome = async (
       // three: the replacement died and the supervisor exited 1 on a
       // `stratus service stop` after a restart. SIGKILL still ends the
       // process at once.
-      process.on('SIGTERM', stopSignal);
-      process.on('SIGINT', stopSignal);
+      for (const signal of STOP_SIGNALS) {
+        process.on(signal, stopSignal);
+      }
       void shutdownRequested.then(shutdown);
       if (env.shutdownSignal?.aborted) {
         shutdown();
@@ -1252,8 +1254,9 @@ const serveHeldHome = async (
       // log line can throw through an injected stream), a settled handler
       // would swallow the host's next signal.
       if (stopSignal) {
-        process.off('SIGTERM', stopSignal);
-        process.off('SIGINT', stopSignal);
+        for (const signal of STOP_SIGNALS) {
+          process.off(signal, stopSignal);
+        }
       }
       if (redirectTimer) {
         clearInterval(redirectTimer);
