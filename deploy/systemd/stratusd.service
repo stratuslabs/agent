@@ -54,6 +54,11 @@ RestartSec=5
 # record that. The stop timeout has to be longer than both, or SIGKILL
 # lands mid-stop and those turns are left unrecorded.
 KillSignal=SIGTERM
+# The SIGTERM goes to stratusd alone, and SIGKILL to whatever is left once
+# it has exited. The default, control-group, signals every process in the
+# unit at once, so a running turn's children (a provider's harness, a shell
+# command, an MCP server, the browser) would die as the drain began.
+KillMode=mixed
 TimeoutStopSec=75
 UMask=0077
 

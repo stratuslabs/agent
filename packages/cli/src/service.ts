@@ -178,6 +178,14 @@ const systemdValue = (value: string): string => value.replace(/%/g, '%%');
  */
 const systemdArgument = (value: string): string => systemdValue(value).replace(/\$/g, '$$$$');
 
+/**
+ * `KillMode=mixed` because the drain needs a stop's SIGTERM to reach
+ * stratusd alone. systemd's default, `control-group`, sends it to every
+ * process in the unit at once, so a running turn's children (a provider's
+ * harness, a shell command, an MCP server, the browser) died as the drain
+ * began and the turn failed instead of finishing. With `mixed`, whatever
+ * is still in the unit once stratusd has exited gets SIGKILL.
+ */
 export const systemdUnit = (definition: ServiceDefinition): string => `[Unit]
 Description=Stratus Agent daemon (stratusd)
 After=network-online.target
@@ -190,6 +198,7 @@ ${definition.path !== undefined ? `Environment=${systemdValue(JSON.stringify(`PA
 RestartPreventExitStatus=${CONFIG_INVALID_EXIT_CODE}
 RestartSec=5
 KillSignal=SIGTERM
+KillMode=mixed
 TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}
 
 [Install]

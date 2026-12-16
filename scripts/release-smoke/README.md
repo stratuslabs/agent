@@ -32,10 +32,13 @@ like a real host. Then it checks:
 
 The turns are driven over the control API by a test-only plugin in
 `plugin/`: a scripted `smoke` provider that makes exactly the tool call a
-message names, and a `smoke.credential` tool that reports a hash of the
-credential, never its value. No model, no network beyond the npm registry
-for the install, and no real secrets. Every command runs with `HOME` set to
-the scratch home, so the real `~/.stratus` is not read or written.
+message names, a `smoke.credential` tool that reports a hash of the
+credential, never its value, and a `smoke.child` tool that runs a child
+process for a few seconds and says whether it finished or was sent SIGTERM
+(the systemd smoke test stops its unit while one runs). No model, no
+network beyond the npm registry for the install, and no real secrets.
+Every command runs with `HOME` set to the scratch home, so the real
+`~/.stratus` is not read or written.
 
 ## Reading the result
 
