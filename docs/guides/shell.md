@@ -310,6 +310,15 @@ afterwards is dropped. A command that means to leave something running
 should still redirect that thing's output (`… > /dev/null 2>&1 &`), because
 until the timeout an open pipe looks exactly like a command still working.
 
+A command that was killed rather than exiting comes back with `signal`
+naming what ended it (`SIGKILL`, `SIGSEGV`) beside `exitCode: -1`, and the
+error says so: `Command was killed by SIGKILL, …`. SIGKILL can't be caught,
+so the command prints nothing about it; the error adds that it is usually
+the system running out of memory or another process stopping it, which
+running the same command again won't fix. A shell that saw its own child
+killed exits instead, with 128 plus the signal's number (137 for SIGKILL),
+and that is reported as the exit code it is.
+
 ## macOS app tests
 
 `xcodebuild test` for a Mac app can't run in the sandbox. It hangs, then
