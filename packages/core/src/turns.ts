@@ -17,6 +17,7 @@ import {
   type SessionStore,
   type ToolPost,
 } from './index.ts';
+import { wholeCharactersUpTo } from './context.ts';
 
 /**
  * The text a session's latest turn produced, or undefined when the turn
@@ -277,8 +278,19 @@ export const redactedError = (error: unknown, secrets: Iterable<string | undefin
     return error;
   }
   const values = [...secrets];
-  const message = redactSecrets(error.message, values);
-  const stack = typeof error.stack === 'string' ? redactSecrets(error.stack, values) : undefined;
+  return withText(error, redactSecrets(error.message, values), redactedStack(error, values));
+};
+
+const redactedStack = (error: Error, secrets: ReadonlyArray<string | undefined>): string | undefined =>
+  typeof error.stack === 'string' ? redactSecrets(error.stack, secrets) : undefined;
+
+/**
+ * `error` saying `message` (and `stack`, when given): the same error,
+ * written in place, so its class and identity survive. Some errors (a
+ * DOMException's message) cannot be written, and those are replaced by a
+ * plain Error with the new text rather than thrown as they are.
+ */
+const withText = (error: Error, message: string, stack: string | undefined): Error => {
   if (message === error.message && stack === error.stack) {
     return error;
   }
@@ -293,6 +305,114 @@ export const redactedError = (error: unknown, secrets: Iterable<string | undefin
     replacement.name = error.name;
     return replacement;
   }
+};
+
+/**
+ * The most of a turn's failure text a person is shown. The text is posted
+ * to the conversation as the failure, stored on the turn and logged, and
+ * nothing bounds what a provider or harness puts in an error: a proxy's
+ * whole error page, a harness's whole stderr. Long enough for any
+ * sentence a provider writes, short enough to stay one chat message.
+ */
+const FAILURE_TEXT_MAX_CHARS = 2_000;
+
+/** How much of an over-long failure's end is kept: a harness's fatal line is usually its last. */
+const FAILURE_TEXT_TAIL_CHARS = 400;
+
+/** Room for the note that says how much was cut. */
+const FAILURE_TEXT_CUT_NOTE_CHARS = 40;
+
+const HTML_PAGE_START = /<!doctype\s+html\b|<html[\s>]/i;
+const HTML_PAGE_END = /<\/html\s*>/i;
+const HTML_TITLE = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i;
+const NAMED_ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+const decodedEntities = (text: string): string =>
+  text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, name: string) => {
+    if (name.startsWith('#')) {
+      const code = name[1] === 'x' || name[1] === 'X' ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
+      return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : entity;
+    }
+    return NAMED_ENTITIES[name.toLowerCase()] ?? entity;
+  });
+
+/**
+ * `text` with each HTML page in it replaced by its title. A gateway, tunnel
+ * or CDN in front of a model endpoint answers a failure with a whole page,
+ * and an adapter that shows a body it cannot read as the endpoint's error
+ * puts all of it in the failure; the page's title is the part that says
+ * what happened ("example.com | 502: Bad gateway"). A page is a doctype or
+ * `<html>` tag up to its closing `</html>`, or, for a page cut off before
+ * it closes, up to the end when a title is there. Markup short of that (a
+ * parser's "Unexpected token '<', "<html><hea"... is not valid JSON")
+ * stays as it is.
+ */
+const withoutHtmlPages = (text: string): string => {
+  let shown = '';
+  let rest = text;
+  for (let start = rest.search(HTML_PAGE_START); start !== -1; start = rest.search(HTML_PAGE_START)) {
+    const after = rest.slice(start);
+    const end = HTML_PAGE_END.exec(after);
+    const page = end ? after.slice(0, end.index + end[0].length) : after;
+    const title = HTML_TITLE.exec(page);
+    if (!end && !title) {
+      break;
+    }
+    const named = title ? decodedEntities(title[1] ?? '').replace(/\s+/g, ' ').trim() : '';
+    shown += `${rest.slice(0, start)}[an HTML page${named ? ` titled "${named}"` : ''}]`;
+    // The page's own line breaks are not the failure's: what follows it
+    // (an SDK's " (path: /v1/messages)") goes on after one space.
+    rest = after.slice(page.length).replace(/^\s+/, ' ');
+  }
+  return shown !== '' && rest.trim() === '' ? shown : shown + rest;
+};
+
+/**
+ * The failure text a person is shown for `text`: each HTML page in it
+ * named by its title (`withoutHtmlPages`), and the whole cut to
+ * `FAILURE_TEXT_MAX_CHARS` in the middle, keeping how it starts and how it
+ * ends, on whole characters, with a note of how much went. Text that fits
+ * and holds no page is returned as it is.
+ */
+export const presentableFailureText = (text: string): string => {
+  const shown = withoutHtmlPages(text);
+  if (shown.length <= FAILURE_TEXT_MAX_CHARS) {
+    return shown;
+  }
+  const head = wholeCharactersUpTo(shown, FAILURE_TEXT_MAX_CHARS - FAILURE_TEXT_TAIL_CHARS - FAILURE_TEXT_CUT_NOTE_CHARS);
+  let tailStart = shown.length - FAILURE_TEXT_TAIL_CHARS;
+  const first = shown.charCodeAt(tailStart);
+  if (first >= 0xdc00 && first <= 0xdfff) {
+    tailStart += 1;
+  }
+  const cut = tailStart - head.length;
+  return `${head} … [${cut.toLocaleString('en-US')} characters cut] … ${shown.slice(tailStart)}`;
+};
+
+/**
+ * A failed turn's error and the text a person is shown for it: every one
+ * of `secrets` masked (`redactSecrets`), then made presentable
+ * (`presentableFailureText`), masked first so a cut can never leave part
+ * of a secret showing. An Error is changed in place where it can be
+ * (`withText`), so its class and identity survive: a refusal still reads
+ * as refused, an abort as the caller's abort. Its stack is masked but not
+ * cut, for the log. Anything else is shown by its text (a channel
+ * stringifies what a dispatch rejected with), so a value whose text
+ * changed is replaced by that text; one that did not stays itself.
+ */
+export const presentedFailure = (
+  error: unknown,
+  secrets: Iterable<string | undefined>,
+): { error: unknown; text: string } => {
+  const values = [...secrets];
+  const shown = (text: string): string => presentableFailureText(redactSecrets(text, values));
+  if (error instanceof Error) {
+    const presented = withText(error, shown(error.message), redactedStack(error, values));
+    return { error: presented, text: presented.message };
+  }
+  const text = String(error);
+  const presentable = shown(text);
+  return { error: presentable === text ? error : presentable, text: presentable };
 };
 
 /**

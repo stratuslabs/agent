@@ -165,6 +165,13 @@ malformed prompt can still end up inside an error message. Skim a log before
 sharing it, and prefer `--agent` or `--session` to narrow it to the run you
 actually mean.
 
+The same error text is what the conversation is told when a turn fails, so
+it is kept readable. An HTML page in it, such as a proxy's or gateway's
+error page standing in for the model's answer, shows as the page's title
+(`[an HTML page titled "example.com | 502: Bad gateway"]`), and text longer
+than 2,000 characters, such as a harness's whole stderr, is cut in the
+middle with its start and end kept.
+
 ## When the log is empty
 
 A daemon that fails *before* it starts serving — a broken install, an

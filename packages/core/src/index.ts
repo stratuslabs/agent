@@ -1075,6 +1075,8 @@ export {
   NO_REPLY_MARKER,
   noReplyAnswerOf,
   OVERHEARD_IMAGES_NOTE,
+  presentableFailureText,
+  presentedFailure,
   promptTextOf,
   type PromptTextOptions,
   promptWasDelivered,
