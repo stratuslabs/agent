@@ -5,7 +5,8 @@
 # account, the state directory is that account's and private, no capability
 # or new privilege, the filesystem read-only outside the state directory,
 # /home hidden and /tmp private, JSON logs in the journal, state kept across
-# a restart, a clean stop inside TimeoutStopSec, a shell command running
+# a restart, a turn in flight finishing while the unit stops, a clean stop
+# inside TimeoutStopSec, a shell command running
 # in the shell tool's sandbox (bubblewrap) under the unit's settings, one
 # background task, and an agent with a front: block on its own model.
 #
@@ -197,6 +198,7 @@ provider: smoke
 tools:
   - agent.delegate
   - agent.tasks
+  - smoke.child
 ---
 
 Background task smoke agent. Its provider is a script, not a model.
@@ -227,6 +229,42 @@ echo "--- an agent with a front answers as the front, on its own model"
 # build's smoke-front. scripts/release-smoke/front-agent.mjs says what has to hold.
 SMOKE_TOKEN="$TOKEN" node "$ROOT/scripts/release-smoke/front-agent.mjs" "$API" front-smoke \
   || fail "the front agent check failed"
+
+echo "--- a turn in flight finishes while the unit stops"
+# The stop's SIGTERM is stratusd's alone (KillMode=mixed): it drains its
+# turns, and only what is left once it has exited is killed. Under systemd's
+# default, control-group, every process in the unit got SIGTERM at once, so
+# a turn's children (a provider's harness, a shell command, an MCP server,
+# the browser) died as the drain began. smoke.child runs a child for six
+# seconds, and the stop comes while it runs.
+origin="web:smoke:stop-smoke-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+call POST "/sessions/${origin}/messages" \
+  '{"agentId":"smoke","message":"{\"tool\":\"smoke.child\",\"input\":{\"ms\":6000}}"}' >/dev/null \
+  || fail "the smoke.child message was refused"
+deadline=$((SECONDS + 30))
+until pgrep -u stratus -f stratus-smoke-child >/dev/null; do
+  [ "$SECONDS" -lt "$deadline" ] || fail "smoke.child's child process did not start within 30 seconds"
+  sleep 0.2
+done
+started=$SECONDS
+sudo systemctl stop "$UNIT"
+echo "stopped in $((SECONDS - started))s with a turn in flight"
+! pgrep -u stratus -f stratus-smoke-child >/dev/null || fail "smoke.child's child outlived the stop"
+sudo systemctl start "$UNIT"
+wait_healthy
+# The provider answers a tool's result with one `SMOKE_RESULT <json>` line.
+outcome=$(call GET "/sessions/${origin}" | node -e '
+  let raw = "";
+  process.stdin.on("data", (chunk) => { raw += chunk; }).on("end", () => {
+    const messages = JSON.parse(raw).session?.messages ?? [];
+    const line = messages.map((m) => (typeof m.content === "string" ? m.content : "")).find((t) => t.startsWith("SMOKE_RESULT "));
+    if (line === undefined) { console.log(`no result among ${messages.length} message(s)`); return; }
+    const result = JSON.parse(line.slice("SMOKE_RESULT ".length));
+    console.log(result.ok ? JSON.parse(result.text).output?.output ?? "no output" : `not ok: ${result.text}`);
+  });') || fail "could not read the smoke.child turn"
+[ "$outcome" = finished ] \
+  || fail "the turn's child process did not finish during the drain: $outcome (SIGTERM means the stop signalled it directly: check KillMode=)"
+echo "the turn's child finished during the drain"
 
 echo "--- a clean stop inside TimeoutStopSec"
 started=$SECONDS
