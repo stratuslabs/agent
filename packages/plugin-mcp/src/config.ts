@@ -6,6 +6,7 @@
  * wrong.
  */
 import { DEFAULT_SUBPROCESS_PASS_ENV, MAX_TIMER_DELAY_MS, type TrustLevel } from '@stratusagent/core';
+import { expandHome } from '@stratusagent/plugins';
 
 import { SERVER_NAME_PATTERN } from './descriptors.ts';
 import { boundedResultLimit, BRIDGED_RESULT_MAX_LENGTH, isObject } from './result-budget.ts';
@@ -20,6 +21,11 @@ export interface McpServerSpec {
   /** stdio: the executable to spawn. Exactly one of `command` and `url`. */
   command?: string;
   args: string[];
+  /**
+   * The server's working directory. `~` and `~/…` are the home folder, as
+   * in tool-shell's and tool-fs's path settings; anything else is spawned
+   * as written, so a relative one is under the daemon's directory.
+   */
   cwd?: string;
   /**
    * The subprocess environment, already resolved: the scrubbed default
@@ -195,6 +201,7 @@ export const resolveServerSpec = (
   name: string,
   block: unknown,
   processEnv: NodeJS.ProcessEnv,
+  home?: string,
 ): McpServerSpec => {
   const where = `servers.${name}`;
   if (!SERVER_NAME_PATTERN.test(name)) {
@@ -270,7 +277,7 @@ export const resolveServerSpec = (
     name,
     ...(command !== undefined ? { command } : {}),
     args: asStringArray(block.args, `${where}.args`) ?? [],
-    ...(typeof block.cwd === 'string' && block.cwd.length > 0 ? { cwd: block.cwd } : {}),
+    ...(typeof block.cwd === 'string' && block.cwd.length > 0 ? { cwd: expandHome(block.cwd, home) } : {}),
     env,
     ...(url !== undefined ? { url } : {}),
     headers: asStringRecord(block.headers, `${where}.headers`),
