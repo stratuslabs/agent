@@ -231,8 +231,11 @@ export const createApprovalPolicy = (
   if (ask) {
     return {
       async approve(context) {
+        if (context.signal?.aborted) {
+          return false;
+        }
         const approved = approvalOrigin(context);
-        const answer = await ask(`Approve tool call ${describeApprovalCall(context)}? [y/N] `);
+        const answer = await answerUnlessStopped(ask(`Approve tool call ${describeApprovalCall(context)}? [y/N] `), context.signal);
         return /^y(es)?$/i.test(answer.trim()) && stillOnApprovedPage(context, approved, streams);
       },
     };
@@ -240,6 +243,9 @@ export const createApprovalPolicy = (
 
   return {
     async approve(context) {
+      if (context.signal?.aborted) {
+        return false;
+      }
       const input = env.approvalInput ?? process.stdin;
       const readline = createInterface({ input, terminal: false });
       const approved = approvalOrigin(context);
@@ -248,10 +254,10 @@ export const createApprovalPolicy = (
       streams.stderr.write(`Approve tool call ${describeApprovalCall(context)}? [y/N] `);
 
       try {
-        const answer = await new Promise<string>((resolve) => {
+        const answer = await answerUnlessStopped(new Promise<string>((resolve) => {
           readline.once('line', resolve);
           readline.once('close', () => resolve(''));
-        });
+        }), context.signal);
         writeLine(streams.stderr);
         return /^y(es)?$/i.test(answer.trim()) && stillOnApprovedPage(context, approved, streams);
       } finally {
@@ -259,6 +265,28 @@ export const createApprovalPolicy = (
       }
     },
   };
+};
+
+/**
+ * The answer to a question at the terminal, or none (a no) once the turn
+ * is stopped: a policy waiting on a person must not outlive the turn it
+ * asks for (`ApprovalContext.signal`), or a Ctrl+C at the question would
+ * stop nothing until someone typed an answer.
+ */
+const answerUnlessStopped = (asked: Promise<string>, signal: AbortSignal | undefined): Promise<string> => {
+  if (signal === undefined) {
+    return asked;
+  }
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<string>((resolve) => {
+    onAbort = () => resolve('');
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([asked, stopped]).finally(() => {
+    if (onAbort !== undefined) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  });
 };
 
 /**

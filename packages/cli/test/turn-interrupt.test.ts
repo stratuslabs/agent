@@ -73,9 +73,10 @@ const waitFor = async (check: () => Promise<boolean>, ms: number): Promise<boole
  * Starts the source CLI (`args`) against the fake model with an agent
  * allowed shell.run, unsandboxed so the test runs where no sandbox can,
  * writes `line` to its stdin (left open, as a person's terminal is), and
- * resolves once the agent's command is running.
+ * resolves once the agent's command is running, or once the output
+ * matches `until` when given.
  */
-const startWithCommandRunning = async (args: (soulPath: string) => string[], line?: string) => {
+const startWithCommandRunning = async (args: (soulPath: string) => string[], line?: string, until?: RegExp) => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-interrupt-'));
   const pidFile = path.join(home, 'command.pid');
   const { server, baseUrl } = await fakeModel(pidFile);
@@ -102,11 +103,14 @@ const startWithCommandRunning = async (args: (soulPath: string) => string[], lin
     child.stdin.write(line);
   }
 
-  const started = await waitFor(async () => (await readFile(pidFile, 'utf8').catch(() => '')).trim().length > 0, 20_000);
-  const commandPid = started ? Number((await readFile(pidFile, 'utf8')).trim()) : undefined;
+  const started = until !== undefined
+    ? await waitFor(async () => until.test(output), 20_000)
+    : await waitFor(async () => (await readFile(pidFile, 'utf8').catch(() => '')).trim().length > 0, 20_000);
+  const commandPid = started && until === undefined ? Number((await readFile(pidFile, 'utf8')).trim()) : undefined;
   return {
     child,
     closed,
+    started,
     commandPid,
     output: () => output,
     cleanUp: () => {
@@ -162,5 +166,26 @@ test('Ctrl+C during a stratus chat turn stops the agent\'s shell command before 
     assert.deepEqual(ended, [130, null], `exit 130, not a death by the signal:\n${chat.output()}`);
   } finally {
     chat.cleanUp();
+  }
+});
+
+test('Ctrl+C while stratus run asks to approve the command ends the run instead of waiting for an answer', { skip: process.platform === 'win32' }, async () => {
+  // Nobody answers: stdin stays open and silent, as a person who pressed
+  // Ctrl+C instead of typing y or n leaves it.
+  const run = await startWithCommandRunning(
+    (soul) => ['run', '--prompt', 'run the command', '--soul', soul, '--approvals', 'ask'],
+    undefined,
+    /Approve tool call/,
+  );
+  try {
+    assert.ok(run.started, `the approval question never came:\n${run.output()}`);
+
+    run.child.kill('SIGINT');
+    const ended = await settledWithin(run.closed, 10_000);
+
+    assert.notEqual(ended, 'still running', `stratus run waited on the question after Ctrl+C:\n${run.output()}`);
+    assert.deepEqual(ended, [130, null], run.output());
+  } finally {
+    run.cleanUp();
   }
 });
