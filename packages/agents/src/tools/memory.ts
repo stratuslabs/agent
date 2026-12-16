@@ -13,6 +13,7 @@ import {
   type AgentMemoryStore,
   type JsonObject,
   type MemoryAppendOptions,
+  type MemoryEntry,
   type MemoryOrigin,
   type Session,
   type Tool,
@@ -123,7 +124,7 @@ export const MEMORY_TOOL_NAME = 'memory.remember';
  * which older belief it replaces. Extraction would be a knowledge graph
  * arriving through a side door.
  */
-export const createRememberTool = (store: AgentMemoryStore): Tool => ({
+export const createRememberTool = (store: AgentMemoryStore, toolOptions: MemoryToolOptions = {}): Tool => ({
   name: MEMORY_TOOL_NAME,
   activity: 'making a note',
   description: 'Save a fact to your long-term memory so you can recall it in future conversations on any channel. Never save a key, token, or password. When a fact you saved has changed, save the new one with supersedes rather than leaving two that disagree.',
@@ -172,14 +173,41 @@ export const createRememberTool = (store: AgentMemoryStore): Tool => ({
     // and throws before appending anything, so naming a stranger's id is a
     // failed call rather than a retirement.
     const entry = await store.append(session.agent.id, fact, options);
+    // Saved outside its own window, a fact is out of the prompt and retires
+    // nothing it supersedes until it is current (`supersededMemoryIdsAt`).
+    // Both are right for a window the agent meant, and silent for one it
+    // did not: a wrong year reads as a save that replaced the old fact.
+    const validity = effectiveMemoryValidityAt(entry, clockOf(toolOptions)());
     return {
       remembered: true,
       id: entry.id,
       trust: memoryEntryTrust(entry),
       ...(supersedes !== undefined ? { supersedes } : {}),
+      ...(validity === 'current' ? {} : { validity, note: notCurrentNote(entry, validity, supersedes) }),
     };
   },
 });
+
+/** What a fact saved outside its window means for the prompt and for what it supersedes, and how to undo a wrong date. */
+const notCurrentNote = (
+  entry: Pick<MemoryEntry, 'id' | 'validFrom' | 'validUntil'>,
+  validity: 'expired' | 'not-yet-valid',
+  supersedes: string | readonly string[] | undefined,
+): string => {
+  // What this write does not do, and no more: whether the fact it names is
+  // itself current is that fact's own window, which it may not be.
+  const named = supersedes === undefined ? [] : [supersedes].flat();
+  const retires = named.length === 0 ? '' : `does not retire ${named.join(', ')}`;
+  const redo = `save it again with that date and memory.forget ${entry.id}.`;
+  if (validity === 'expired') {
+    const ended = entry.validUntil !== undefined ? `validUntil ${entry.validUntil} has already passed` : 'its window has already closed';
+    return `Saved, but ${ended}, so the fact is stored as expired: it is not in your prompt, memory.recall shows it marked expired`
+      + `${retires === '' ? '' : `, and it ${retires}`}. If you meant a later date, ${redo}`;
+  }
+  const starts = entry.validFrom !== undefined ? `validFrom ${entry.validFrom}` : 'a later date';
+  return `Saved, but it takes effect at ${starts}, so it is not in your prompt${retires === '' ? '' : ` and ${retires}`} until then.`
+    + ` If you meant an earlier date, ${redo}`;
+};
 
 /** The kernel owns the name — the prompt's topic index points the agent at it. */
 export const RECALL_TOOL_NAME = MEMORY_RECALL_TOOL_NAME;

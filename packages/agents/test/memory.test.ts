@@ -79,6 +79,58 @@ test('memory.remember refuses an over-cap fact and stores nothing', async () => 
   assert.deepEqual((await store.list('ava')).entries, []);
 });
 
+test('memory.remember says when what it saved is not true now, instead of answering like any save', async () => {
+  // A wrong year is the likely way in: "until Jan 5" written in late
+  // December as the January that has already gone by. The save stands (a
+  // closed window is a legitimate record), but the answer has to say the
+  // fact is out of the prompt and replaced nothing, or the agent goes on
+  // believing it saved a fact and retired the old one.
+  const at = new Date('2026-12-16T03:00:00Z');
+  const store = new InMemoryAgentMemoryStore({ now: () => at });
+  const remember = createRememberTool(store, { now: () => at });
+  const old = await store.append('ava', 'The office is closed until Jan 5.');
+
+  const expired = await remember.execute({
+    fact: 'The office is closed until Jan 5, 2027.',
+    validUntil: '2026-01-05',
+    supersedes: old.id,
+  }, sessionFor('ava')) as Record<string, unknown>;
+  assert.equal(expired.remembered, true);
+  assert.equal(expired.validity, 'expired');
+  assert.match(String(expired.note), /2026-01-05T00:00:00\.000Z has already passed/);
+  assert.match(String(expired.note), /not in your prompt/);
+  assert.match(String(expired.note), new RegExp(`does not retire ${old.id}`));
+  assert.match(String(expired.note), new RegExp(`memory\\.forget ${String(expired.id)}`));
+  // What the note claims: the save retired nothing, so the fact it named is
+  // still the current one here.
+  assert.deepEqual((await store.list('ava')).entries.map((entry) => entry.id), [old.id]);
+
+  const early = await remember.execute({
+    fact: 'The office reopens on Jan 5.',
+    validFrom: '2027-12-01',
+  }, sessionFor('ava')) as Record<string, unknown>;
+  assert.equal(early.validity, 'not-yet-valid');
+  assert.match(String(early.note), /2027-12-01T00:00:00\.000Z/);
+  assert.match(String(early.note), /not in your prompt until then/);
+
+  // Naming a fact this one supersedes adds only what the save does not do,
+  // never a claim about that fact's own window.
+  const later = await remember.execute({
+    fact: 'The office reopens on Jan 5.',
+    validFrom: '2027-12-01',
+    supersedes: old.id,
+  }, sessionFor('ava')) as Record<string, unknown>;
+  assert.match(String(later.note), new RegExp(`not in your prompt and does not retire ${old.id} until then\\.`));
+  assert.doesNotMatch(String(later.note), /in force/);
+
+  // A fact true now answers exactly as it always has.
+  const current = await remember.execute({
+    fact: 'The office reopens Jan 5, 2027.',
+    validUntil: '2027-01-06',
+  }, sessionFor('ava')) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(current).sort(), ['id', 'remembered', 'trust']);
+});
+
 test('the recency tail is bounded, and a forgotten entry never reaches the prompt', async () => {
   // A ticking clock: appends in one loop share a real millisecond, and the
   // point here is recency selection, not the tie-break.
