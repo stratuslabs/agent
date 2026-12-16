@@ -167,10 +167,11 @@ test('the default model keeps the replayed history unedited: memory in the syste
 });
 
 test('a model that binds thinking refuses disabled thinking up front, and an older one still sends neither', async () => {
-  for (const model of ['claude-opus-5-5', 'claude-fable-5-1', 'claude-sonnet-5-5']) {
+  for (const model of ['claude-opus-5-5', 'claude-fable-5-1', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-mythos-5-2', 'claude-mythos-5-1']) {
     assert.throws(
       () => createAnthropicProvider({ apiKey: 'test-key', model, thinking: 'disabled' }),
       /always thinks and rejects disabled thinking/,
+      model,
     );
   }
   const { fetchImpl, requests } = createMockFetch([apiMessage([{ type: 'text', text: 'Hi!' }])]);
@@ -178,6 +179,79 @@ test('a model that binds thinking refuses disabled thinking up front, and an old
   await provider.generate({ session: createSession() });
   assert.equal(requests[0]!.body.thinking, undefined);
   assert.equal(requests[0]!.headers['anthropic-beta'], undefined);
+});
+
+const DROP_BLOCK_THINKING = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } };
+
+// Every model the API runs the prefix check for. On Claude Fable 5.2, Mythos
+// 5.2 and Mythos 5.1 a block that fails it is a 400 on every account, and
+// stays failing on every later request; on the rest it can be.
+const PRESERVED_THINKING_MODELS = [
+  'claude-fable-5-2',
+  'claude-mythos-5-2',
+  'claude-mythos-5-1',
+  'claude-fable-5-1',
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+];
+
+test('on every model with preserved thinking, what came before a replayed thinking block is what the model saw', async () => {
+  const thinkingTurn = [
+    { type: 'thinking', thinking: '', signature: 'sig_abc' },
+    { type: 'tool_use', id: 'toolu_1', name: 'demo_echo', input: { text: 'hi' } },
+  ];
+  const memory: MemoryEntry[] = [
+    { id: 'ava:memory:1', agentId: 'ava', content: 'The user prefers short answers.', createdAt: SENT, trust: 'agent' },
+  ];
+  const tools: ProviderRequest['tools'] = [{ name: 'demo.echo', parameters: { type: 'object', properties: {} } }];
+  for (const model of PRESERVED_THINKING_MODELS) {
+    const { fetchImpl, requests } = createMockFetch([
+      apiMessage(thinkingTurn, 'tool_use'),
+      apiMessage([{ type: 'text', text: 'All done: HI' }]),
+    ]);
+    const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, model });
+    const session = createSession();
+    const first = await provider.generate({ session, tools, memory });
+    const call = first.parts.find((part) => part.type === 'tool-call');
+    assert.ok(call && call.type === 'tool-call', model);
+    session.messages.push(
+      { id: 'session-1:assistant:2', role: 'assistant', content: '', createdAt: SENT, toolCalls: [call.call] },
+      {
+        id: 'session-1:tool:toolu_1',
+        role: 'tool',
+        name: 'demo.echo',
+        content: '{}',
+        createdAt: SENT,
+        toolResult: { callId: 'toolu_1', toolName: 'demo.echo', ok: true, output: { uppercase: 'HI' } },
+      },
+    );
+    await provider.generate({ session, tools, memory });
+
+    const [made, replayed] = requests.map((request) => request.body);
+    // The prefix check compares system, tools and every message before the
+    // block with the request that produced it. A memory section at the tail
+    // of the first request is gone from in front of the block in the second.
+    assert.deepEqual(replayed!.system, made!.system, model);
+    assert.deepEqual(replayed!.tools, made!.tools, model);
+    assert.deepEqual(replayed!.messages.slice(0, made!.messages.length), made!.messages, model);
+    assert.deepEqual(replayed!.messages[made!.messages.length], { role: 'assistant', content: thinkingTurn }, model);
+    // And a block the provider still edits in front of (a memory written
+    // mid-conversation) is dropped rather than refused.
+    for (const { body, headers } of requests) {
+      assert.deepEqual(body.thinking, DROP_BLOCK_THINKING, model);
+      assert.match(headers['anthropic-beta'] ?? '', /thinking-binding-controls-2026-08-01/, model);
+    }
+  }
+});
+
+test('Claude Haiku 5.5 still takes disabled thinking at high effort, and is then sent no block binding', async () => {
+  const { fetchImpl, requests } = createMockFetch([apiMessage([{ type: 'text', text: 'ok' }])]);
+  const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, model: 'claude-haiku-5-5', thinking: 'disabled', effort: 'high' });
+  await provider.generate({ session: createSession() });
+  // With thinking off, block_binding is a 400 on every model.
+  assert.deepEqual(requests[0]!.body.thinking, { type: 'disabled' });
+  assert.doesNotMatch(requests[0]!.headers['anthropic-beta'] ?? '', /thinking-binding-controls/);
 });
 
 test('generate advertises tools with sanitized wire names and maps calls back', async () => {
@@ -2059,8 +2133,6 @@ test('the max_tokens refusal names the cap that was sent on the streamed xhigh p
   );
 });
 
-const DROP_BLOCK_THINKING = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } };
-
 test('Bedrock and Vertex names of the prefix-bound models get the drop-mismatched-thinking handling', async () => {
   for (const model of [
     'anthropic.claude-opus-5-5',
@@ -2068,6 +2140,7 @@ test('Bedrock and Vertex names of the prefix-bound models get the drop-mismatche
     'us.anthropic.claude-sonnet-5-5-v1:0',
     'eu.anthropic.claude-fable-5-1',
     'claude-opus-5-5@20260901',
+    'global.anthropic.claude-fable-5-2',
   ]) {
     const { fetchImpl, requests } = createMockFetch([apiMessage([{ type: 'text', text: 'ok' }])]);
     const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, model });
