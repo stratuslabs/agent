@@ -4,7 +4,7 @@
  * file's path.
  */
 import { constants } from 'node:fs';
-import { mkdir, stat } from 'node:fs/promises';
+import { type FileHandle, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { isTaintedTrust, type JsonObject, sessionTrustOf, type Tool } from '@stratusagent/core';
@@ -86,9 +86,24 @@ export const createWriteTool = (
       );
     }
 
-    const flags = input.append === true
+    // An overwrite opens read/write and empties the file itself (see
+    // replaceContents), so the original can be put back if the write fails.
+    const append = input.append === true;
+    const flags = append
       ? constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND
-      : constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC;
+      : constants.O_RDWR | constants.O_CREAT;
+    // A file the agent may write but not read (a drop box, mode 0200) is
+    // still overwritten, only without a copy to put back.
+    const openForWrite = async (target: typeof resolved): Promise<{ handle: FileHandle; readable: boolean }> => {
+      try {
+        return { handle: await openContained(target, flags | (constants.O_NONBLOCK ?? 0), 0o644), readable: !append };
+      } catch (error) {
+        if (append || !target.exists || (error as NodeJS.ErrnoException).code !== 'EACCES') {
+          throw error;
+        }
+        return { handle: await openContained(target, constants.O_WRONLY | (constants.O_NONBLOCK ?? 0), 0o644), readable: false };
+      }
+    };
 
     const trust = sessionTrustOf(session);
     // One step per path, ledger and bytes together — see the serializer.
@@ -122,9 +137,10 @@ export const createWriteTool = (
       // destination must fail rather than write through to its target,
       // which is the write half of the escape a read-only check would miss.
       // A destination resolved as empty is opened exclusively there too.
-      let handle;
+      let opened;
+      let existed = resolved.exists;
       try {
-        handle = await openContained(resolved, flags | (constants.O_NONBLOCK ?? 0), 0o644);
+        opened = await openForWrite(resolved);
       } catch (error) {
         if (resolved.exists || (error as NodeJS.ErrnoException).code !== 'EEXIST') {
           throw error;
@@ -152,10 +168,16 @@ export const createWriteTool = (
         if (await (await isLedger())(present.path, present.identity)) {
           throw ledgerRefusal(present.path);
         }
-        handle = await openContained(present, flags | (constants.O_NONBLOCK ?? 0), 0o644);
+        opened = await openForWrite(present);
+        existed = true;
       }
+      const { handle, readable } = opened;
       try {
-        await handle.writeFile(content, 'utf8');
+        if (append) {
+          await handle.writeFile(content, 'utf8');
+        } else {
+          await replaceContents(handle, Buffer.from(content, 'utf8'), { path: resolved.path, existed, readable });
+        }
       } finally {
         await handle.close();
       }
@@ -169,3 +191,107 @@ export const createWriteTool = (
     };
   },
 });
+
+/**
+ * The most of a file's original content an overwrite keeps, in memory, to
+ * put back if the write fails. Far above any text a model writes in one
+ * call; an original past it is overwritten without a copy.
+ */
+const RESTORE_LIMIT_BYTES = 16 * 1024 * 1024;
+
+const readWhole = async (handle: FileHandle, size: number): Promise<Buffer> => {
+  const buffer = Buffer.alloc(size);
+  let filled = 0;
+  while (filled < size) {
+    // Positional, so the descriptor's offset stays at 0 for the write.
+    const { bytesRead } = await handle.read(buffer, filled, size - filled, filled);
+    if (bytesRead === 0) {
+      break;
+    }
+    filled += bytesRead;
+  }
+  return buffer.subarray(0, filled);
+};
+
+const writeWhole = async (handle: FileHandle, bytes: Buffer): Promise<void> => {
+  let written = 0;
+  while (written < bytes.length) {
+    const { bytesWritten } = await handle.write(bytes, written, bytes.length - written, written);
+    if (bytesWritten === 0) {
+      // Not a regular file's answer, but a loop must not spin on it.
+      throw new Error('the system accepted no bytes');
+    }
+    written += bytesWritten;
+  }
+};
+
+const sizeNow = async (handle: FileHandle): Promise<number | undefined> => {
+  try {
+    return (await handle.stat()).size;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Replace a verified, open file's content. The file is emptied before the
+ * write, and a write the system refuses partway (a full disk, a file-size
+ * limit) would otherwise leave the person's file half replaced with nothing
+ * to say so. So the original is kept first, put back through the same
+ * descriptor when the write fails, and the error says which happened. The
+ * file stays the same file throughout: same inode, mode, owner and links,
+ * so every check made about it before the open still holds. A crash in the
+ * middle of the write is not covered; only a copy on disk could cover that.
+ */
+const replaceContents = async (
+  handle: FileHandle,
+  bytes: Buffer,
+  target: { path: string; existed: boolean; readable: boolean },
+): Promise<void> => {
+  let original: Buffer | undefined;
+  let notKept = '';
+  if (!target.existed) {
+    original = Buffer.alloc(0);
+  } else if (!target.readable) {
+    notKept = 'it could not be read to keep a copy';
+  } else {
+    const { size } = await handle.stat();
+    if (size > RESTORE_LIMIT_BYTES) {
+      notKept = `it is larger than ${RESTORE_LIMIT_BYTES / (1024 * 1024)} MiB, too large to keep a copy`;
+    } else {
+      original = await readWhole(handle, size);
+    }
+  }
+  await handle.truncate(0);
+  try {
+    await writeWhole(handle, bytes);
+  } catch (error) {
+    const cause = (error as Error).message;
+    if (original === undefined) {
+      const held = await sizeNow(handle);
+      throw new Error(
+        `Could not write ${target.path}: ${cause}. The file was emptied before the write and ${notKept}, `
+        + `so its original content is lost${held === undefined ? '' : `; it now holds the first ${held} bytes of the new content`}.`,
+        { cause: error },
+      );
+    }
+    try {
+      await handle.truncate(0);
+      await writeWhole(handle, original);
+    } catch (restoreError) {
+      const held = await sizeNow(handle);
+      throw new Error(
+        `Could not write ${target.path}: ${cause}. Putting its original content back failed too `
+        + `(${(restoreError as Error).message}), so the file may hold neither version in full`
+        + `${held === undefined ? '' : `; it now holds ${held} bytes`}.`,
+        { cause: error },
+      );
+    }
+    throw new Error(
+      target.existed
+        ? `Could not write ${target.path}: ${cause}. Its original content (${original.length} bytes) was put back, so the file is as it was.`
+        : `Could not write ${target.path}: ${cause}. It was a new file and is left empty.`,
+      { cause: error },
+    );
+  }
+};
