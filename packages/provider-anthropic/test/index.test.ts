@@ -2176,3 +2176,176 @@ test('the newest message carries the time it was sent, so the cached system bloc
   assert.equal(morning!.messages[0].content[0].text, `${MARK}\nHello there`);
   assert.equal(evening!.messages[0].content[0].text, '(sent Friday 2026-12-11 22:40 UTC)\nHello there');
 });
+
+// The 400 a model with preserved thinking answers when a replayed thinking
+// block fails its prefix check, worded as the API's docs show it.
+const BOUND_ELSEWHERE_MESSAGE = 'messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to "drop_block".';
+
+/** A model with preserved thinking that the provider's list does not name yet. */
+const UNLISTED_BINDING_MODEL = 'claude-opus-6';
+
+/**
+ * A fetch that records each request and answers it with `answer`'s 400
+ * message, or with a short reply when that returns undefined. Streams the
+ * reply when the request asked for a stream.
+ */
+const refusingFetch = (answer: (request: RecordedRequest, index: number) => string | undefined) => {
+  const requests: RecordedRequest[] = [];
+  const fetchImpl = (async (input: any, init?: any) => {
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers ?? {}).forEach((value, key) => {
+      headers[key] = value;
+    });
+    const request = { url: typeof input === 'string' ? input : input.url, body: JSON.parse(init?.body ?? '{}'), headers };
+    requests.push(request);
+    const refusal = answer(request, requests.length - 1);
+    if (refusal !== undefined) {
+      return new Response(
+        JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: refusal } }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (!request.body.stream) {
+      return new Response(JSON.stringify(apiMessage([{ type: 'text', text: 'Back.' }])), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    const frames: SseEvent[] = [
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg_1', type: 'message', role: 'assistant', model: UNLISTED_BINDING_MODEL,
+          content: [], stop_reason: null, stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Back.' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
+      { type: 'message_stop' },
+    ];
+    return new Response(
+      frames.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  }) as typeof fetch;
+  return { fetchImpl, requests };
+};
+
+const sendsDropBlock = (request: RecordedRequest): boolean =>
+  request.body.thinking?.block_binding?.prefix_mismatch_behavior === 'drop_block'
+  && /thinking-binding-controls-2026-08-01/.test(request.headers['anthropic-beta'] ?? '');
+
+test('a model not on the list yet recovers from a thinking block bound to a different conversation, and keeps the fix', async () => {
+  for (const streamed of [false, true]) {
+    const label = streamed ? 'streamed' : 'not streamed';
+    // Refused until the request drops a mismatched block instead.
+    const { fetchImpl, requests } = refusingFetch((request) => (sendsDropBlock(request) ? undefined : BOUND_ELSEWHERE_MESSAGE));
+    const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, model: UNLISTED_BINDING_MODEL });
+    const memory: MemoryEntry[] = [
+      { id: 'ava:memory:1', agentId: 'ava', content: 'The user prefers short answers.', createdAt: SENT, trust: 'agent' },
+    ];
+    const turn = (): ProviderRequest => ({ session: createSession(), memory, ...(streamed ? { onDelta: async () => {} } : {}) });
+
+    const first = await provider.generate(turn());
+    assert.deepEqual(first.parts, [{ type: 'text', text: 'Back.' }], label);
+    assert.equal(requests.length, 2, label);
+    // Sent the way a model off the list is: memory at the tail, no binding.
+    assert.equal(requests[0]!.body.messages.at(-1).role, 'system', label);
+    assert.equal(requests[0]!.body.thinking, undefined, label);
+    // Sent again once, as the list's models are: mismatched thinking
+    // dropped, and memory in the system block, so the provider stops
+    // editing the history in front of each reply's thinking.
+    assert.ok(sendsDropBlock(requests[1]!), label);
+    assert.match(requests[1]!.body.system[0].text, /The user prefers short answers\./, label);
+    assert.notEqual(requests[1]!.body.messages.at(-1).role, 'system', label);
+
+    // Every later request keeps both, and costs one request.
+    await provider.generate(turn());
+    assert.equal(requests.length, 3, label);
+    assert.ok(sendsDropBlock(requests[2]!), label);
+    assert.match(requests[2]!.body.system[0].text, /The user prefers short answers\./, label);
+    assert.notEqual(requests[2]!.body.messages.at(-1).role, 'system', label);
+  }
+});
+
+test('the bound-to-a-different-conversation recovery is tried once, and never with thinking off', async () => {
+  // Still refused with drop_block sent: the setting did not reach the API
+  // (a proxy stripped the header), and sending it again would not either.
+  // Each fetch gives way after three refusals, so a provider that kept
+  // retrying would end up answered, not hung.
+  const refusedThrice = (_request: RecordedRequest, index: number) => (index < 3 ? BOUND_ELSEWHERE_MESSAGE : undefined);
+  const always = refusingFetch(refusedThrice);
+  await assert.rejects(
+    createAnthropicProvider({ apiKey: 'test-key', fetch: always.fetchImpl, model: UNLISTED_BINDING_MODEL }).generate({ session: createSession() }),
+    /bound to a different conversation/,
+  );
+  assert.equal(always.requests.length, 2);
+
+  // A model on the list already sends it, so there is nothing to retry.
+  const listed = refusingFetch(refusedThrice);
+  await assert.rejects(
+    createAnthropicProvider({ apiKey: 'test-key', fetch: listed.fetchImpl }).generate({ session: createSession() }),
+    /bound to a different conversation/,
+  );
+  assert.equal(listed.requests.length, 1);
+
+  // With thinking off, block_binding is itself a 400: the API's way out
+  // there is removing the thinking, which is not this provider's to do.
+  const disabled = refusingFetch(refusedThrice);
+  await assert.rejects(
+    createAnthropicProvider({ apiKey: 'test-key', fetch: disabled.fetchImpl, model: UNLISTED_BINDING_MODEL, thinking: 'disabled' }).generate({ session: createSession() }),
+    /bound to a different conversation/,
+  );
+  assert.equal(disabled.requests.length, 1);
+  assert.deepEqual(disabled.requests[0]!.body.thinking, { type: 'disabled' });
+});
+
+test('a 400 that only looks like the bound-thinking one is not recovered from', async () => {
+  // The docs' look-alikes: a bad signature that stops there, or a block
+  // that "cannot be modified". drop_block does not clear them, so they stay
+  // the caller's, and the provider does not take up the setting for them.
+  for (const message of [
+    'messages.1.content.0: Invalid `signature` in `thinking` block',
+    'messages.1.content.0: `thinking` or `redacted_thinking` blocks in the latest assistant message cannot be modified.',
+  ]) {
+    let refused = true;
+    const { fetchImpl, requests } = refusingFetch(() => (refused ? message : undefined));
+    const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, model: UNLISTED_BINDING_MODEL });
+    await assert.rejects(provider.generate({ session: createSession() }), (error: Error) => error.message.includes(message.slice(0, 40)), message);
+    assert.equal(requests.length, 1, message);
+    refused = false;
+    await provider.generate({ session: createSession() });
+    assert.equal(requests[1]!.body.thinking, undefined, message);
+  }
+});
+
+test('turns already under way when the provider takes up drop_block each recover too', async () => {
+  // Two conversations on one provider, both sent before either refusal
+  // came back. The second refusal arrives after the first turned the
+  // setting on, but its own request never carried it.
+  let release!: () => void;
+  const bothSent = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { fetchImpl: answer, requests } = refusingFetch((request) => (sendsDropBlock(request) ? undefined : BOUND_ELSEWHERE_MESSAGE));
+  const fetchImpl = (async (input: any, init?: any) => {
+    const response = answer(input, init);
+    if (requests.length >= 2) {
+      release();
+    }
+    await bothSent;
+    return response;
+  }) as typeof fetch;
+  const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, model: UNLISTED_BINDING_MODEL });
+  const [first, second] = await Promise.all([
+    provider.generate({ session: createSession() }),
+    provider.generate({ session: createSession({ id: 'session-2' }) }),
+  ]);
+  assert.deepEqual(first.parts, [{ type: 'text', text: 'Back.' }]);
+  assert.deepEqual(second.parts, [{ type: 'text', text: 'Back.' }]);
+  assert.equal(requests.length, 4);
+  assert.ok(sendsDropBlock(requests[2]!) && sendsDropBlock(requests[3]!));
+});

@@ -47,7 +47,10 @@ export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
  * mismatch is always a 400, and the block stays refused on every later
  * request; on the others it can be. The list is the API's, from its
  * prefix-check docs: a model missing here gets memory at the tail, which the
- * next request removes from in front of the reply's thinking.
+ * next request removes from in front of the reply's thinking. One that
+ * answers that with the 400 is moved onto this handling then (see
+ * `boundToAnotherConversation`), so a model newer than the list costs a
+ * refused request rather than the conversation.
  */
 const PREFIX_BOUND_THINKING_MODEL = /^claude-(?:fable-5-[12]|mythos-5-[12]|opus-5-5|sonnet-5-5|haiku-5-5)(?:$|[-@])/;
 
@@ -81,6 +84,9 @@ const DROP_MISMATCHED_THINKING = {
   type: 'adaptive',
   block_binding: { prefix_mismatch_behavior: 'drop_block' },
 } as const;
+/** Whether a request body asks for the binding setting, and so needs the beta. */
+const sendsBlockBinding = (params: { thinking?: object }): boolean =>
+  params.thinking !== undefined && 'block_binding' in params.thinking;
 /**
  * The per-turn output cap the API requires, when nothing else names one.
  *
@@ -350,6 +356,18 @@ const rejectsSystemMessages = (error: unknown): boolean =>
 const overflowedContext = (error: unknown): boolean =>
   error instanceof Anthropic.BadRequestError
   && /prompt is too long|exceeds? the maximum.*context|context.*too (?:long|large)/i.test(error.message);
+
+/**
+ * The 400 a model with preserved thinking answers when a replayed thinking
+ * block fails its prefix check: something in front of it changed since the
+ * model produced it. Matched on the one sentence the API's docs say to
+ * match on — the rest of that message names what changed, and its wording
+ * can change — because the error has no code of its own. Look-alikes (a
+ * bad signature with no such sentence, a block that "cannot be modified")
+ * are not this, and `drop_block` would not clear them.
+ */
+const boundToAnotherConversation = (error: unknown): boolean =>
+  error instanceof Anthropic.BadRequestError && /the block is bound to a different conversation/i.test(error.message);
 
 /**
  * The image block a 400 names, when it names one. The API spells the
@@ -747,7 +765,9 @@ export const createAnthropicProvider = ({
   }
   const prefixBound = bindsThinkingToConversation(model);
   // Off, there is no thinking to bind, and `block_binding` is itself a 400.
-  const dropsMismatchedThinking = prefixBound && thinking !== 'disabled';
+  // Turned on for good, too, by a model off the list that turns out to bind
+  // its thinking; see the recovery in `generate`.
+  let dropsMismatchedThinking = prefixBound && thinking !== 'disabled';
   const effort = requestedEffort ? resolveEffort(model, requestedEffort).effort : undefined;
   if (prefixBound && thinking === 'disabled' && !takesDisabledThinking(model)) {
     throw new Error(`${model} always thinks and rejects disabled thinking. Leave thinking at its default for this model.`);
@@ -854,12 +874,17 @@ export const createAnthropicProvider = ({
       }
       // The turn's abort signal cancels the underlying HTTP request — the
       // kernel contract is that aborting stops the work, not just the wait.
-      const requestOptions = request.signal || dropsMismatchedThinking
-        ? {
-            ...(request.signal ? { signal: request.signal } : {}),
-            ...(dropsMismatchedThinking ? { headers: { 'anthropic-beta': THINKING_BINDING_BETA } } : {}),
-          }
-        : undefined;
+      // The beta goes with each attempt whose body binds thinking, since a
+      // recovery below can start binding it mid-turn.
+      const requestOptions = (attempt: typeof params) => {
+        const binds = sendsBlockBinding(attempt);
+        return request.signal || binds
+          ? {
+              ...(request.signal ? { signal: request.signal } : {}),
+              ...(binds ? { headers: { 'anthropic-beta': THINKING_BINDING_BETA } } : {}),
+            }
+          : undefined;
+      };
 
       const send = async (attempt: typeof params) => {
         // What the SDK serializes, with no half character in it for the
@@ -872,7 +897,7 @@ export const createAnthropicProvider = ({
           // fragment — the kernel contract's backpressure. A slow consumer
           // (a throttled Slack edit) pauses this consumer loop instead of
           // piling every remaining delta into an unbounded queue.
-          const stream = client.messages.stream(body, requestOptions);
+          const stream = client.messages.stream(body, requestOptions(attempt));
           // The running message as the SDK accumulates it, taken from its
           // own event hook rather than read back after a failure: a body
           // that ends cleanly before `message_stop` (a proxy closing a
@@ -935,12 +960,13 @@ export const createAnthropicProvider = ({
             throw error;
           }
         }
-        return client.messages.create(body, requestOptions);
+        return client.messages.create(body, requestOptions(attempt));
       };
 
       let response;
       // Each pass through this loop removes one thing the API refused, so
-      // it ends: the system message once, and each image at most once.
+      // it ends: the system message once, the thinking binding once, and
+      // each image at most once.
       for (;;) {
         try {
           response = await send(params);
@@ -971,7 +997,25 @@ export const createAnthropicProvider = ({
             params = buildParams(false);
             continue;
           }
-          // The other: an image the API could not process. The channel
+          // Another: a model the list above does not name yet binds its
+          // thinking to the conversation, and a replayed block failed the
+          // check. Sending the same request again cannot pass — the history
+          // still holds the change — so from here on this provider treats
+          // the model as the list's are: mismatched thinking dropped rather
+          // than refused, and memory in the system block so that the
+          // history stops changing in front of each reply's thinking. Once,
+          // judged by what this attempt sent rather than by the provider's
+          // setting, which another turn may have changed since: refused
+          // with the setting sent, it did not reach the API, and sending it
+          // again would not either. Not with thinking off, where the
+          // binding setting is itself a 400.
+          if (!sendsBlockBinding(params) && thinking !== 'disabled' && boundToAnotherConversation(error)) {
+            dropsMismatchedThinking = true;
+            memoryAtTailSupported = false;
+            params = buildParams(false);
+            continue;
+          }
+          // The last: an image the API could not process. The channel
           // checked its header and trailer, but that is not a decode. The
           // image is emptied on the session itself — it is stored already,
           // and left alone it would fail every later turn the same way —
