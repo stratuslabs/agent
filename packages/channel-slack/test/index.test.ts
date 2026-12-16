@@ -12319,6 +12319,19 @@ test('a users.info Slack is slow to answer gives way at the read deadline, and t
   assert.deepEqual(gateway.dispatches.map((dispatch) => dispatch.userMessage), ['U-DYLAN: hello there']);
 });
 
+test('a slow page of a thread spends the read budget before the next page is asked for', async () => {
+  // Two pages, each slower than half the budget: the second must start with
+  // what the first left, not the whole budget again.
+  const { socket, gateway, adapter, reads, warnings } = threadAdapter(EARLIER_THREAD, {}, { pageSize: 3, slowMs: 200, readTimeoutMs: 300 });
+  await adapter.start(gateway);
+  await socket.deliver('app_mention', mention('<@B-AVA> can you implement this now', { ts: '500.5', thread_ts: '500.1' }));
+  await adapter.stop();
+
+  assert.equal(reads.length, 2);
+  assert.equal(gateway.dispatches[0]?.earlier, undefined);
+  assert.equal(warnings.filter((line) => line.includes('could not read the earlier messages') && line.includes('took longer than 300ms')).length, 1);
+});
+
 test('one message\'s Slack reads share a single deadline: once it is spent, the rest are not made', async () => {
   // The sender's name is slow; the room and the thread would answer at once.
   const { socket, web, gateway, adapter, reads, warnings } = threadAdapter(EARLIER_THREAD, { principals: ['U-DYLAN'] }, { readTimeoutMs: 50 });

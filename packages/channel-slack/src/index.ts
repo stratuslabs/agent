@@ -1124,10 +1124,22 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
         reads.leftMs = 0;
         reject(new SlackReadLate(readTimeoutMs));
       }, reads.leftMs);
-      void Promise.resolve().then(read).then(resolve, reject).finally(() => {
+      // Spent before the caller hears back, so a next read it starts at
+      // once (a thread's next page) gets only what this one left.
+      const spend = (): void => {
         clearTimeout(timer);
         reads.leftMs = Math.max(0, reads.leftMs - (performance.now() - started));
-      });
+      };
+      void Promise.resolve().then(read).then(
+        (value) => {
+          spend();
+          resolve(value);
+        },
+        (error: unknown) => {
+          spend();
+          reject(error);
+        },
+      );
     });
   };
 
