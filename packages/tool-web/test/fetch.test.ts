@@ -1367,3 +1367,81 @@ test('maxRedirects 0 follows no redirect, and a call\'s maxBytes under one count
   assert.equal(cut.text, body.slice(0, 10));
   assert.equal(cut.truncated, true);
 });
+
+test('a binary response is named, not returned as text', async (t) => {
+  // A compressed PDF stream, a PNG header, and bytes a server only calls
+  // a stream: read as text, each is a page of replacement characters.
+  const noise = Buffer.from(Array.from({ length: 4_000 }, (_, i) => (i * 37 + 11) % 256));
+  const bodies: Record<string, { type: string; body: Buffer | string }> = {
+    '/paper.pdf': {
+      type: 'application/pdf',
+      body: Buffer.concat([Buffer.from('%PDF-1.7\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n'), noise, Buffer.from('\nendstream\n%%EOF\n')]),
+    },
+    // A PDF with no NUL in it is still a PDF: its type says so.
+    '/plain.pdf': { type: 'application/pdf', body: '%PDF-1.1\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n' },
+    '/logo.png': {
+      type: 'image/png',
+      body: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]), Buffer.from('IHDR'), noise]),
+    },
+    '/talk.mp3': { type: 'audio/mpeg; charset=utf-8', body: Buffer.concat([Buffer.from('ID3'), noise]) },
+    '/blob': { type: 'application/octet-stream', body: noise },
+    '/untyped': { type: '', body: noise },
+  };
+  const server = http.createServer((request, response) => {
+    const served = bodies[request.url ?? ''];
+    if (served === undefined) {
+      response.writeHead(404);
+      response.end();
+      return;
+    }
+    response.writeHead(200, served.type ? { 'content-type': served.type } : {});
+    response.end(served.body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as AddressInfo).port;
+  const tool = await fetchTool({ allowedHosts: ['localhost'], maxChars: 1_000 });
+
+  for (const [path, served] of Object.entries(bodies)) {
+    for (const raw of [false, true]) {
+      const result = await tool.execute({ url: `http://localhost:${port}${path}`, ...(raw ? { raw } : {}) }, session) as JsonObject;
+      const text = String(result.text);
+      assert.equal(result.binary, true, `${path}${raw ? ' (raw)' : ''} is binary`);
+      assert.equal(result.status, 200);
+      assert.equal(result.contentType, served.type);
+      assert.ok(!text.includes('\u0000') && !text.includes('�') && !text.includes('%PDF'), `${path}: none of the body is in the text`);
+      assert.match(text, /web\.fetch returns text only/);
+      assert.match(text, served.type ? new RegExp(served.type.split(';')[0]!.replace('/', '\\/')) : /no content type/);
+      assert.equal(result.nextOffset, undefined, `${path}: nothing to page through`);
+      assert.equal(result.offset, undefined);
+    }
+  }
+});
+
+test('text with a binary-sounding type or none is still text', async (t) => {
+  const bodies: Record<string, { type: string; body: string }> = {
+    // An image that is XML, and JSON that names itself +json.
+    '/icon.svg': { type: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"><title>Icon</title></svg>' },
+    '/data': { type: 'application/vnd.api+json', body: '{"data":{"id":"1"}}' },
+    // Servers label plenty of text files a stream (an S3 default).
+    '/notes.md': { type: 'application/octet-stream', body: '# Notes\n\nPlain text, labeled a stream.' },
+    '/readme': { type: '', body: 'No type at all, but text.' },
+    // A type the server declares as text is taken at its word.
+    '/page': { type: 'text/html; charset=utf-8', body: '<p>A stray \u0000 in a page</p>' },
+  };
+  const server = http.createServer((request, response) => {
+    const served = bodies[request.url ?? '']!;
+    response.writeHead(200, served.type ? { 'content-type': served.type } : {});
+    response.end(served.body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as AddressInfo).port;
+  const tool = await fetchTool({ allowedHosts: ['localhost'] });
+
+  for (const [path, served] of Object.entries(bodies)) {
+    const result = await tool.execute({ url: `http://localhost:${port}${path}`, raw: true }, session) as JsonObject;
+    assert.equal(result.binary, undefined, `${path} is text`);
+    assert.equal(result.text, served.body);
+  }
+});

@@ -276,10 +276,37 @@ const pageOf = (whole: string, requested: unknown, maxChars: number): {
   };
 };
 
+/** Media types that are never text, whatever their first bytes hold. */
+const NEVER_TEXT = /^(?:application\/pdf|(?:image|audio|video|font)\/.+)$/;
+/** Media types a server declares as text: any `text/`, and any `+xml` or `+json` (an SVG is an image). */
+const DECLARED_TEXT = /^text\/|\+(?:xml|json)$/;
+
+/**
+ * The media type of a response that is not text (empty when the server
+ * sent none), or `undefined` when it is text.
+ *
+ * Every body arrives decoded as text, so a PDF or an image read that way is
+ * a page of replacement characters. Handed to a model with a `nextOffset`
+ * to read on, it costs a page of tokens a call, and the model may describe
+ * what it never read. Judged by the type of a document that is never text,
+ * even when no NUL happens to show (a small PDF), and otherwise as `fs.read`
+ * judges a file, by a NUL in it. Servers label plenty of text files
+ * `application/octet-stream` or send no type, so those go by the bytes. A
+ * type the server declares as text is taken at its word, as it always has
+ * been: a page with a stray NUL is still a page.
+ */
+const binaryMediaType = (contentType: string, body: string): string | undefined => {
+  const mediaType = contentType.split(';')[0]!.trim();
+  if (DECLARED_TEXT.test(mediaType)) {
+    return undefined;
+  }
+  return NEVER_TEXT.test(mediaType) || body.includes('\u0000') ? mediaType : undefined;
+};
+
 const createFetchTool = (config: JsonObject): Tool => ({
   name: 'web.fetch',
   activity: 'reading a web page',
-  description: 'Retrieve a URL and return its readable text. No browser, no JavaScript.',
+  description: 'Retrieve a URL and return its readable text. No browser, no JavaScript. A binary response (a PDF, an image) is named, not returned.',
   // Gated: it reaches a service outside Stratus, on an address an agent
   // chose. The address policy decides *where*; approval decides *whether*.
   risk: 'gated',
@@ -335,6 +362,23 @@ const createFetchTool = (config: JsonObject): Tool => ({
         text: `Redirected to ${response.leftSite}, a different site from the one this call was approved for, `
           + 'so it was not followed. Call web.fetch on that URL to fetch it.',
         truncated: false,
+      };
+    }
+
+    // Before `raw` and before paging: a JSON string cannot carry the bytes
+    // as received, so raw has nothing truer to give, and there is no page
+    // of them worth reading on to.
+    const binary = binaryMediaType(response.contentType, response.body);
+    if (binary !== undefined) {
+      return {
+        url: response.url,
+        status: response.status,
+        contentType: response.contentType,
+        ...(response.hops.length > 1 ? { redirects: response.hops } : {}),
+        binary: true,
+        text: `${binary ? `The response is ${binary}, which is not text.` : 'The response is binary and has no content type.'} `
+          + 'web.fetch returns text only, so none of it is shown.',
+        truncated: response.truncated,
       };
     }
 
