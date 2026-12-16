@@ -17257,6 +17257,54 @@ test('stratus memory export tightens an existing file before the corpus lands in
   assert.match(await readFile(dump, 'utf8'), /Likes jazz/);
 });
 
+test('stratus memory export with nothing to export leaves an existing file as it was', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-memory-empty-'));
+  await mkdir(path.join(home, '.stratus'), { recursive: true });
+  const fact = `${JSON.stringify({ id: 'ava:memory:1', agentId: 'ava', content: 'Likes jazz.', createdAt: '2026-01-01T00:00:00.000Z' })}\n`;
+  await writeFile(path.join(home, '.stratus', 'memory.jsonl'), fact);
+  const env = { cwd: home, homeDir: home, processEnv: {} };
+
+  // Last week's backup, re-exported with a typo in the agent's id. The
+  // export used to empty the file first, write nothing, and report
+  // "Wrote 0 entries": the one good copy gone, and a success to show for it.
+  const backup = path.join(home, 'ava-memory.jsonl');
+  await writeFile(backup, fact);
+  const typo = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'export', 'avaa', '--file', backup], streams: typo.streams, env }), 1);
+  assert.equal(await readFile(backup, 'utf8'), fact);
+  assert.equal(typo.output.stdout, '');
+  assert.match(typo.output.stderr, /avaa has no memory entries to export/);
+  assert.ok(typo.output.stderr.includes(`${backup} already holds ${Buffer.byteLength(fact)} bytes`), typo.output.stderr);
+  assert.match(typo.output.stderr, /Nothing was written/);
+  assert.match(typo.output.stderr, /No agent avaa is on the roster/);
+
+  // A new path still gets the empty file a script may read next, and an
+  // empty file is still rewritten: there is nothing in either to lose.
+  for (const target of [path.join(home, 'new.jsonl'), path.join(home, 'empty.jsonl')]) {
+    if (target.endsWith('empty.jsonl')) {
+      await writeFile(target, '');
+    }
+    const empty = createStreams();
+    assert.equal(await runCli({ argv: ['memory', 'export', 'avaa', '--file', target], streams: empty.streams, env }), 0, empty.output.stderr);
+    assert.equal(await readFile(target, 'utf8'), '');
+    assert.match(empty.output.stdout, /Wrote 0 entries of avaa/);
+    assert.match(empty.output.stderr, /No agent avaa is on the roster/);
+  }
+
+  // To stdout, nothing to export is still an empty stream, with the same note.
+  const piped = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'export', 'avaa'], streams: piped.streams, env }), 0);
+  assert.equal(piped.output.stdout, '');
+  assert.match(piped.output.stderr, /No agent avaa is on the roster/);
+
+  // An agent with entries still replaces the file, as an export always has.
+  await writeFile(backup, 'older\n');
+  const real = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'export', 'ava', '--file', backup], streams: real.streams, env }), 0, real.output.stderr);
+  assert.match(await readFile(backup, 'utf8'), /Likes jazz/);
+  assert.doesNotMatch(await readFile(backup, 'utf8'), /older/);
+});
+
 test('stratus schedules refuses a symlinked fleet.db rather than opening it', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-sched-link-'));
   const env = { cwd: home, homeDir: home, processEnv: {} };

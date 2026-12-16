@@ -451,6 +451,13 @@ stratus memory import blair --file blair-memory.jsonl  # on the other machine
 The exported file is owner-only (`0600`), and an existing path is tightened
 before the corpus lands in it.
 
+**An export with nothing in it leaves an existing file alone.** No entries
+usually means a mistyped id, and the file at that path is usually the last
+export. So when there is nothing to export and the file already holds
+something, export exits 1 and writes nothing, saying so. When no agent has
+that id, it adds the same "No agent … is on the roster" note the other
+memory reads give. A new or empty file is still written, empty.
+
 Export writes the entries the agent still holds, oldest first — superseded
 ones included, because the successor carries its own retirement and the
 revision travels with it. Forgotten entries stay behind: a tombstone is a

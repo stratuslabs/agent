@@ -1,4 +1,4 @@
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { chmod, readFile, stat, writeFile } from 'node:fs/promises';
 
 import {
   BUILTIN_MEMORY_STORE_NAME,
@@ -462,6 +462,23 @@ export const runMemory = async (
       );
       return 1;
     }
+    // Nothing to export is most often the wrong id, and the export it was
+    // meant to repeat is usually sitting at that path. Emptying it would
+    // swap the last good copy for nothing and call that a success, so a
+    // file that holds bytes is left alone. A new or empty file is still
+    // written, since a script may read it next and it has nothing to lose.
+    if (entries.length === 0 && command.file !== undefined) {
+      const existing = await stat(command.file).catch(() => undefined);
+      if (existing !== undefined && existing.isFile() && existing.size > 0) {
+        writeLine(
+          streams.stderr,
+          `Error: ${command.agentId} has no memory entries to export, and ${command.file} already holds ${existing.size} bytes. `
+          + 'Nothing was written, so the file is as it was. To empty it, delete it and export again.',
+        );
+        await noteIfOffRoster();
+        return 1;
+      }
+    }
     const jsonl = entries.map((entry) => JSON.stringify(entry)).join('\n');
     if (command.file !== undefined) {
       // Owner-only, like everything else holding conversation content —
@@ -474,10 +491,15 @@ export const runMemory = async (
       await chmod(command.file, 0o600);
       await writeFile(command.file, entries.length > 0 ? `${jsonl}\n` : '', { mode: 0o600 });
       writeLine(streams.stdout, `Wrote ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} of ${command.agentId} to ${command.file}.`);
+      if (entries.length === 0) {
+        await noteIfOffRoster();
+      }
       return 0;
     }
     if (entries.length > 0) {
       writeLine(streams.stdout, jsonl);
+    } else {
+      await noteIfOffRoster();
     }
     return 0;
   }
