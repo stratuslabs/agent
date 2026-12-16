@@ -1,4 +1,4 @@
-import { wholeCharactersUpTo } from '@stratusagent/core';
+import { messageWithCause, wholeCharactersUpTo } from '@stratusagent/core';
 
 import type { CredentialsFile } from './credentials.ts';
 import { type StateEnvironment, readProcessEnv, readNonEmptyString } from './environment.ts';
@@ -107,7 +107,8 @@ export const verifyProviderKey = async (
     }
     return { status: 'unreachable', detail: `the endpoint did not support a key check (HTTP ${response.status})` };
   } catch (error) {
-    return { status: 'unreachable', detail: error instanceof Error ? error.message : String(error) };
+    // Why fetch failed (refused, unknown host, bad certificate) is on its cause.
+    return { status: 'unreachable', detail: messageWithCause(error) };
   }
 };
 
@@ -232,7 +233,7 @@ export const probeProviderModel = async (
     }
     return { status: 'refused', detail };
   } catch (error) {
-    return { status: 'no answer', detail: error instanceof Error ? error.message : String(error) };
+    return { status: 'no answer', detail: messageWithCause(error) };
   }
 };
 

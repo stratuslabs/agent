@@ -170,7 +170,10 @@ it is kept readable. An HTML page in it, such as a proxy's or gateway's
 error page standing in for the model's answer, shows as the page's title
 (`[an HTML page titled "example.com | 502: Bad gateway"]`), and text longer
 than 2,000 characters, such as a harness's whole stderr, is cut in the
-middle with its start and end kept.
+middle with its start and end kept. A model endpoint that can't be reached
+says why: `fetch failed (connect ECONNREFUSED 127.0.0.1:11434)` for a local
+server that isn't running, `getaddrinfo ENOTFOUND` for a host name that
+doesn't resolve, or the certificate problem, rather than `fetch failed` alone.
 
 ## When the log is empty
 
