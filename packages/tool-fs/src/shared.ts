@@ -162,10 +162,13 @@ const withinGitDirectory = (target: string): boolean => {
  * XDG directory, and a `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` the daemon
  * was given. Checked on the
  * path as asked and as resolved, root included, because a link resolves to
- * a name that doesn't say so.
+ * a name that doesn't say so. Compared in any letter case: macOS and Windows
+ * volumes ignore it by default, so before `~/.config/git` exists,
+ * `.config/GIT/config` creates the file git reads as its global config.
  */
 export const refuseGitConfig = (resolved: ResolvedPath, requested: string, home: string, options: { receivesTree?: boolean } = {}): void => {
-  const segments = (target: string): string[] => target.split(/[\\/]/).map((segment) => segment.normalize('NFC').toLowerCase());
+  const folded = (target: string): string => target.normalize('NFC').toLowerCase();
+  const segments = (target: string): string[] => folded(target).split(/[\\/]/);
   const named = (target: string): boolean => {
     const parts = segments(target);
     return parts.includes('.git') || parts.at(-1) === '.gitconfig';
@@ -179,7 +182,7 @@ export const refuseGitConfig = (resolved: ResolvedPath, requested: string, home:
     .filter((file): file is string => typeof file === 'string' && path.isAbsolute(file))
     .flatMap((file) => [file, canonicalOrSelf(file)]);
   const inside = (dir: string, target: string): boolean => {
-    const relative = path.relative(dir, target);
+    const relative = path.relative(folded(dir), folded(target));
     return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
   };
   const asked = path.resolve(resolved.root, requested.startsWith('~/') ? path.join(home, requested.slice(2)) : requested);
@@ -190,7 +193,7 @@ export const refuseGitConfig = (resolved: ResolvedPath, requested: string, home:
   const hits = [asked, resolved.path].some((target) => named(target)
     || withinGitDirectory(canonicalOrSelf(target))
     || configDirs.some((dir) => inside(dir, target) || (options.receivesTree === true && inside(target, dir)))
-    || configFiles.some((file) => file === target || (options.receivesTree === true && inside(target, file))));
+    || configFiles.some((file) => folded(file) === folded(target) || (options.receivesTree === true && inside(target, file))));
   if (named(requested) || hits) {
     throw new Error(
       `Refusing ${requested}: it is git configuration (a .git or other git directory, a .gitconfig, git's config directory or a GIT_CONFIG_GLOBAL/GIT_CONFIG_SYSTEM file), which the fs tools don't change. `

@@ -210,8 +210,9 @@ daemon's `GIT_CONFIG_GLOBAL`. Git runs programs its config names
 (`core.fsmonitor`, diff and filter drivers) even for `git status`, so
 writing it would turn an approved git command into any command. Reading
 is unaffected. A link is caught by the path as asked, not only as
-resolved. A file your git config includes by some other path isn't
-recognized.
+resolved, and every name in any letter case, since macOS and Windows
+volumes ignore case: `.config/GIT/config` is refused too. A file your git
+config includes by some other path isn't recognized.
 
 ## The containment rule
 

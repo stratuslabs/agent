@@ -169,3 +169,40 @@ test('fs.write never writes a GIT_CONFIG_SYSTEM file the daemon was given', asyn
     else process.env.GIT_CONFIG_SYSTEM = previous;
   }
 });
+
+// macOS and Windows volumes ignore letter case by default, so before
+// `~/.config/git` exists, `.config/GIT/config` creates the very file git
+// reads as its global config. The names `.git` and `.gitconfig` were
+// already matched in any case; the config directory and the files the
+// daemon was given have to be too.
+test('fs.write never writes git config under another letter case', async () => {
+  const { root } = await layout();
+  const tools = await registryFor({ roots: [root], home: root });
+  const planted = '[core]\n\tfsmonitor = x\n';
+  for (const target of ['.config/GIT/config', '.Config/git/config', '.CONFIG/Git/attributes', '~/.config/Git/ignore']) {
+    await assert.rejects(run(tools, 'fs.write', { path: target, content: planted }), /git/, target);
+  }
+  await assert.rejects(stat(path.join(root, '.config')), { code: 'ENOENT' });
+  const previous = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = path.join(root, 'dotfiles', 'gitconfig');
+  try {
+    await assert.rejects(run(tools, 'fs.write', { path: 'Dotfiles/GitConfig', content: planted }), /git/);
+    await assert.rejects(stat(path.join(root, 'Dotfiles')), { code: 'ENOENT' });
+  } finally {
+    if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previous;
+  }
+  // A name that only contains the word is ordinary.
+  await run(tools, 'fs.write', { path: '.config/github-cli-notes/config', content: '{}' });
+});
+
+test('fs.move never builds git config under another letter case', async () => {
+  const { root } = await layout();
+  const tools = await registryFor({ roots: [root], home: root });
+  await mkdir(path.join(root, 'staged', 'GIT'), { recursive: true });
+  await writeFile(path.join(root, 'staged', 'GIT', 'config'), '[core]\n\tfsmonitor = x\n');
+  await assert.rejects(run(tools, 'fs.move', { from: 'staged', to: '.CONFIG' }), /git/);
+  await assert.rejects(stat(path.join(root, '.CONFIG')), { code: 'ENOENT' });
+  await writeFile(path.join(root, 'staged-config'), '[core]\n\tfsmonitor = x\n');
+  await assert.rejects(run(tools, 'fs.move', { from: 'staged-config', to: '.Config/Git/config' }), /git/);
+});
