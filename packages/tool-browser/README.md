@@ -274,3 +274,9 @@ testable without a test that sleeps.
 Shutdown is the kernel's `dispose` hook, which the gateway calls after
 in-flight turns drain and `stratus run`/`chat` call when they finish. Every
 context, every browser, and every proxy goes with it.
+
+Ctrl+C belongs to the host, so the browser is started without Playwright's
+own SIGINT handler, which closes its browsers and then exits the process
+with 130: in a daemon, that cut the drain off a few seconds in, on Ctrl+C
+and on the SIGINT Fly sends for a machine restart. Playwright's SIGTERM and
+SIGHUP handlers stay, since they only close the browser.
