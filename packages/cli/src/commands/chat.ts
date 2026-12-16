@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import type { Session } from '@stratusagent/core';
+import { RunAbortedError, type Session } from '@stratusagent/core';
 import { defaultPosture, unflaggedApprovals } from '../trusted-config.ts';
 import type { CliStreams, CliEnvironment } from '../environment.ts';
 import { formatEvent } from '../events.ts';
+import { interruptedExitCode, stopTurnOnInterrupt } from '../interrupt.ts';
 import { writeError, writeLine } from '../io.ts';
 import { defaultApprovalMode, type ParsedChatCommand } from '../parse.ts';
 import { stratusHeaderLines } from '../prompter.ts';
@@ -174,15 +175,14 @@ export const runChat = async (
     writeLine(streams.stdout);
   }
 
-  // Ctrl+C between turns closes the chat gracefully; mid-turn there is
-  // nothing to cancel in the kernel yet, so leave immediately instead of
-  // silently waiting out a slow provider call.
-  let turnInFlight = false;
+  // Ctrl+C between turns closes the chat gracefully. Mid-turn it stops the
+  // turn, its tools included, and then leaves (`stopTurnOnInterrupt`).
+  let interruptTurn: ((signal: NodeJS.Signals) => void) | undefined;
+  let stoppedBy: NodeJS.Signals | undefined;
   rl.on('SIGINT', () => {
-    if (turnInFlight) {
-      writeLine(streams.stdout);
-      writeLine(streams.stdout, dim('Interrupted.'));
-      process.exit(130);
+    if (interruptTurn !== undefined) {
+      interruptTurn('SIGINT');
+      return;
     }
     rl.close();
   });
@@ -221,22 +221,40 @@ export const runChat = async (
     if (!interactive) {
       writeLine(streams.stdout, `you › ${line}`);
     }
+    const stop = new AbortController();
+    const watch = stopTurnOnInterrupt(stop, (signal) => {
+      stoppedBy = signal;
+      writeLine(streams.stdout);
+      writeLine(streams.stdout, dim('Interrupted. Stopping the turn… (Ctrl+C again quits now)'));
+      // A question waiting on a line would hold the stop: no answer is a no.
+      if (pendingApproval) {
+        const resolve = pendingApproval;
+        pendingApproval = undefined;
+        resolve('');
+      }
+    });
+    interruptTurn = watch.interrupt;
     try {
-      turnInFlight = true;
       let session: Session;
       if (sessionId === undefined) {
         const id = randomUUID();
         sessionId = id;
-        session = await runner.run({ sessionId: id, agent, userMessage: line, metadata, runtime: runtimeContext });
+        session = await runner.run({ sessionId: id, agent, userMessage: line, metadata, runtime: runtimeContext, signal: stop.signal });
       } else {
-        session = await runner.resume({ sessionId, userMessage: line, runtime: runtimeContext });
+        session = await runner.resume({ sessionId, userMessage: line, runtime: runtimeContext, signal: stop.signal });
       }
       writeLine(streams.stdout, `${bold(`${agent.name} ›`)} ${lastAssistantReply(session)}`);
     } catch (error) {
-      writeError(streams.stderr, error instanceof Error ? error.message : String(error));
-      writeLine(streams.stdout, dim('(that turn failed — the conversation is still here, try again)'));
+      if (!(stoppedBy !== undefined && error instanceof RunAbortedError)) {
+        writeError(streams.stderr, error instanceof Error ? error.message : String(error));
+        writeLine(streams.stdout, dim('(that turn failed — the conversation is still here, try again)'));
+      }
     } finally {
-      turnInFlight = false;
+      interruptTurn = undefined;
+      watch.release();
+    }
+    if (stoppedBy !== undefined) {
+      break;
     }
     writeLine(streams.stdout);
     if (interactive) {
@@ -247,6 +265,9 @@ export const runChat = async (
   // A chat that held a browser open for an hour still has to put it down.
   await disposePlugins();
 
+  if (stoppedBy !== undefined) {
+    return interruptedExitCode(stoppedBy);
+  }
   if (interactive) {
     writeLine(streams.stdout, dim(`Bye — ${agent.name} keeps what they remembered.`));
   }
