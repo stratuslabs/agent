@@ -889,6 +889,11 @@ export const createShellTool = (config: JsonObject = {}, options: ShellToolOptio
       return {
         command: run.command,
         args: run.args,
+        // Results name the shell, sandboxed or not, and leave the runner's
+        // arguments out: on macOS they are the whole profile, kilobytes
+        // that would be copied into the conversation on every non-zero
+        // exit. `sandbox` in the result says how the command ran.
+        shownAs: settings.shell,
         ...(settings.cwd ? { cwd: settings.cwd } : {}),
         env: settings.env,
         // Required, not preferred. The daemon's environment holds every key

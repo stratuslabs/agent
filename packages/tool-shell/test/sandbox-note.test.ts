@@ -60,8 +60,12 @@ for (const [program, denial] of DENIALS) {
   test(`a ${sandbox} command that fails with "${denial.split(': ').at(-1)}" says it ran sandboxed and what that may mean`, async () => {
     const result = await run(`echo "${denial}" >&2; exit 1`, program);
     assert.equal(result.ok, false);
-    assert.equal(result.error, `Command exited with code 1: ${program}`);
+    // Named by the shell it ran, as an unconfined failure is: the runner
+    // and its arguments (on macOS a whole sandbox profile) stay out.
+    assert.equal(result.error, 'Command exited with code 1: /bin/sh');
     const output = fields(result);
+    assert.equal(output.command, '/bin/sh');
+    assert.equal('args' in output, false);
     assert.equal(output.sandbox, sandbox);
     assert.equal(output.exitCode, 1);
     assert.equal(output.stderr, `${denial}\n`);
@@ -86,6 +90,8 @@ test('a sandboxed command that fails for another reason says it ran sandboxed, w
 test('an unconfined command that fails with a permission error gets sandbox "off" and no note', async () => {
   const result = await run('echo "touch: /etc/x: Permission denied" >&2; exit 1');
   assert.equal(result.ok, false);
+  assert.equal(result.error, 'Command exited with code 1: /bin/sh');
+  assert.equal('args' in fields(result), false);
   assert.equal(fields(result).sandbox, 'off');
   assert.equal('sandboxNote' in fields(result), false);
 });

@@ -26,6 +26,17 @@ import {
 export interface LocalCommandInvocation {
   command: string;
   args?: string[];
+  /**
+   * What results call this command, for a tool whose `command` only wraps
+   * the one it means (a sandbox runner around a shell). Its results then
+   * name this as their `command` and leave `args` out, the failed,
+   * timed-out and aborted ones included: a wrapper's arguments (a whole
+   * sandbox profile) say nothing about why the command failed, and would
+   * be copied into the conversation on every failure. The process runs as
+   * `command` and `args` all the same, and the execution a tool's own hooks
+   * are handed keeps both. Ignored unless a non-empty string.
+   */
+  shownAs?: string;
   cwd?: string;
   /**
    * Environment for the child. What this *means* depends on `envMode`:
@@ -301,6 +312,7 @@ export class LocalCommandExecutor implements Executor {
         return failureResult(call, `Command aborted before start: ${call.toolName}`, null, trust());
       }
       const timeoutMs = resolveTimeoutMs(invocation.timeoutMs, this.defaultTimeoutMs, this.maxTimeoutMs);
+      const shownAs = typeof invocation.shownAs === 'string' && invocation.shownAs.length > 0 ? invocation.shownAs : undefined;
       const execution = await runLocalCommand(invocation, {
         spawn: this.spawn,
         timeoutMs,
@@ -323,11 +335,16 @@ export class LocalCommandExecutor implements Executor {
         }
       }
 
+      // What results call the command and carry of its invocation; the
+      // execution itself, handed to the tool's hooks, stays as spawned.
+      const named = shownAs ?? execution.command;
+      const record = (): JsonObject => serializeExecution(execution, shownAs);
+
       if (execution.aborted) {
         return failureResult(
           call,
-          `Command aborted: ${execution.command}`,
-          serializeExecution(execution),
+          `Command aborted: ${named}`,
+          record(),
           trust(),
         );
       }
@@ -345,10 +362,10 @@ export class LocalCommandExecutor implements Executor {
         return failureResult(
           call,
           capped
-            ? `Command timed out after ${timeoutMs}ms, the most a command may run here (it asked for ${requested}ms): ${execution.command}. `
+            ? `Command timed out after ${timeoutMs}ms, the most a command may run here (it asked for ${requested}ms): ${named}. `
               + 'Start longer work in the background with its output redirected to a file, and check the file in a later call.'
-            : `Command timed out after ${timeoutMs}ms: ${execution.command}`,
-          serializeExecution(execution),
+            : `Command timed out after ${timeoutMs}ms: ${named}`,
+          record(),
           trust(),
         );
       }
@@ -357,9 +374,9 @@ export class LocalCommandExecutor implements Executor {
         return failureResult(
           call,
           execution.signal !== undefined
-            ? `Command was killed by ${execution.signal}${killedBecause(execution.signal)}: ${execution.command}`
-            : `Command exited with code ${execution.exitCode}: ${execution.command}`,
-          await annotatedFailure(execution, tool, { call, session, tool, ...(signal ? { signal } : {}) }),
+            ? `Command was killed by ${execution.signal}${killedBecause(execution.signal)}: ${named}`
+            : `Command exited with code ${execution.exitCode}: ${named}`,
+          await annotatedFailure(record(), execution, tool, { call, session, tool, ...(signal ? { signal } : {}) }),
           trust(),
         );
       }
@@ -380,10 +397,10 @@ export class LocalCommandExecutor implements Executor {
               signal,
               'Result parsing',
             )
-          : serializeExecution(execution);
+          : record();
         return successResult(call, output, trust());
       } catch (error) {
-        return failureResult(call, error, serializeExecution(execution), trust());
+        return failureResult(call, error, record(), trust());
       }
     } catch (error) {
       return failureResult(call, error, null, trust());
@@ -402,11 +419,11 @@ const ANNOTATE_FAILURE_TIMEOUT_MS = 2_000;
  * record has keeps the record's value.
  */
 const annotatedFailure = async (
+  record: JsonObject,
   execution: LocalCommandExecution,
   tool: LocalCommandTool,
   context: LocalCommandContext,
 ): Promise<JsonObject> => {
-  const record = serializeExecution(execution);
   if (!tool.annotateFailure) {
     return record;
   }
@@ -731,9 +748,9 @@ const unrefStream = (stream: NodeJS.ReadableStream): void => {
   }
 };
 
-const serializeExecution = (execution: LocalCommandExecution): JsonObject => ({
-  command: execution.command,
-  args: execution.args,
+/** The execution as a result carries it: under `shownAs`, when the invocation gave one, and then without the wrapper's `args`. */
+const serializeExecution = (execution: LocalCommandExecution, shownAs?: string): JsonObject => ({
+  ...(shownAs !== undefined ? { command: shownAs } : { command: execution.command, args: execution.args }),
   ...(execution.cwd ? { cwd: execution.cwd } : {}),
   stdout: execution.stdout,
   stderr: execution.stderr,
