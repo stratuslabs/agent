@@ -308,6 +308,57 @@ const within = (work: Promise<void>, ms: number): Promise<void> =>
   });
 
 /**
+ * How long closing a stopped action's context is waited for. Well inside
+ * the 2 seconds a stopped turn gives a tool to answer for itself, so the
+ * agent reads what happened here instead of "left behind". A close that
+ * takes longer carries on unwaited; the pool has already forgotten the
+ * context, so the next call opens a fresh one either way.
+ */
+const STOPPED_TEARDOWN_MS = 1_000;
+
+/**
+ * Waits for an action on the page unless the turn is stopped first.
+ *
+ * Playwright's click and fill wait for their element, up to the navigation
+ * timeout, and take no abort signal. Left running after a stop, the action
+ * lands whenever the element shows up: after the person said stop, and
+ * after the kernel has reported the call as left behind. Closing the
+ * conversation's context is the one thing that ends that wait, so a stop
+ * does that (bounded, like the busy-page teardown) and the call fails at
+ * once with `describe()`.
+ */
+const unlessStopped = async (
+  work: Promise<void>,
+  signal: AbortSignal | undefined,
+  giveUp: () => Promise<void>,
+  describe: () => string,
+): Promise<void> => {
+  if (signal === undefined) {
+    return work;
+  }
+  let onAbort = (): void => undefined;
+  const stopped = new Promise<'stopped'>((resolve) => {
+    onAbort = () => resolve('stopped');
+  });
+  signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) {
+    onAbort();
+  }
+  try {
+    if (await Promise.race([work, stopped]) !== 'stopped') {
+      return;
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+  // The abandoned action rejects when its context goes; nobody is
+  // listening for that, and it must not surface as unhandled.
+  work.catch(() => {});
+  await within(giveUp().catch(() => undefined), STOPPED_TEARDOWN_MS);
+  throw new Error(describe());
+};
+
+/**
  * How many judgements are kept at once. Generous next to `maxContexts`,
  * because a call that is judged and then *denied* never reaches the
  * `execute` that would consume its entry, and only the next call for that
@@ -588,7 +639,7 @@ const createTools = (
       rememberReportedOrigin(runtime.reportedOrigins, session.id, origin ?? null);
       return origin;
     },
-    async execute(input, session) {
+    async execute(input, session, context) {
       const settings = settingsFor(config, session, workspaces);
       const judgedOn = runtime.reportedOrigins.get(session.id);
       runtime.reportedOrigins.delete(session.id);
@@ -612,13 +663,26 @@ const createTools = (
       if (!selector) {
         throw new Error('selector is required.');
       }
-      if (input.action === 'type') {
-        await page.fill(selector, String(input.value ?? ''), { timeout: settings.navigationTimeoutMs });
-      } else if (input.action === 'click') {
-        await page.click(selector, { timeout: settings.navigationTimeoutMs });
-      } else {
+      if (input.action !== 'type' && input.action !== 'click') {
         throw new Error(`Unsupported action: ${String(input.action)}. Use click or type.`);
       }
+      const [doing, done] = input.action === 'type' ? [`type into ${selector}`, 'typed'] : [`click ${selector}`, 'clicked'];
+      // Opening the page can take seconds, and the turn may have been
+      // stopped in them. Nothing has been asked of the page yet, so the
+      // action just doesn't start.
+      if (context?.signal?.aborted) {
+        throw new Error(`The turn was stopped before browser.act could ${doing}, so nothing was ${done}.`);
+      }
+      await unlessStopped(
+        input.action === 'type'
+          ? page.fill(selector, String(input.value ?? ''), { timeout: settings.navigationTimeoutMs })
+          : page.click(selector, { timeout: settings.navigationTimeoutMs }),
+        context?.signal,
+        () => runtime.pool.release(session.id, page, 'stopped').then(() => undefined),
+        () => `The turn was stopped while browser.act was waiting to ${doing}, so this conversation's page was closed `
+          + `and the action can't land later. Unless it went through just as the stop arrived, nothing was ${done}. `
+          + 'The next browser call opens a fresh page.',
+      );
       const title = await runtime.ask(session, page, 'its title', () => page.title(), settings.navigationTimeoutMs);
       const blockedRequests = refusalsFor(runtime, session);
       return {

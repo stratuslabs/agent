@@ -21,7 +21,7 @@ export interface SessionPoolOptions {
   /** How many contexts may exist at once. The oldest goes when a new one would exceed it. */
   maxContexts?: number;
   /** Called when a page is dropped, so a caller can log it. */
-  onEvicted?: (event: { sessionId: string; reason: 'idle' | 'capacity' | 'shutdown' | 'policy' | 'unresponsive' | 'disconnected' }) => void;
+  onEvicted?: (event: { sessionId: string; reason: 'idle' | 'capacity' | 'shutdown' | 'policy' | 'unresponsive' | 'stopped' | 'disconnected' }) => void;
   /** Reported rather than thrown: a sweep runs on a timer with nobody waiting on it. */
   onError?: (error: unknown) => void;
 }
@@ -360,10 +360,12 @@ export class BrowserSessionPool {
   /**
    * Close one conversation's context because its page stopped answering —
    * a script that never yields holds `evaluate` and `title` forever, and
-   * the only way past it is a fresh page. Returns false when the session
-   * had no context to close.
+   * the only way past it is a fresh page — or, as `stopped`, because its
+   * turn was stopped while an action waited on the page, and closing the
+   * context is the only way to end that wait. Returns false when the
+   * session had no context to close.
    */
-  async release(sessionId: string, page?: PageLike): Promise<boolean> {
+  async release(sessionId: string, page?: PageLike, reason: 'unresponsive' | 'stopped' = 'unresponsive'): Promise<boolean> {
     // Not through the admission queue: the caller has already waited the
     // page's full timeout, and an admission ahead in the queue is bounded
     // by nothing — a launch or `newContext` that hangs would hold this
@@ -380,13 +382,13 @@ export class BrowserSessionPool {
     if (!entry || (page !== undefined && entry.page !== page)) {
       return false;
     }
-    await this.drop(entry, 'unresponsive');
+    await this.drop(entry, reason);
     return true;
   }
 
   private async drop(
     entry: PooledContext,
-    reason: 'idle' | 'capacity' | 'shutdown' | 'policy' | 'unresponsive' | 'disconnected',
+    reason: 'idle' | 'capacity' | 'shutdown' | 'policy' | 'unresponsive' | 'stopped' | 'disconnected',
   ): Promise<void> {
     // Only the context the pool still holds for this session. The idle
     // sweep and shutdown work from a snapshot and await each drop in turn,
