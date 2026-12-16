@@ -136,6 +136,71 @@ const hostZoneNote = (): string => {
 };
 
 /**
+ * What every creating tool takes besides its cadence, checked: the prompt,
+ * and where its reports go. Throws the refusal for input that can't be set.
+ */
+const creationInputOf = (input: JsonObject): { prompt: string; destination: ScheduleDestination | undefined } => {
+  const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+  if (!prompt) {
+    throw new Error('A schedule needs a non-empty "prompt" — the instruction each firing runs.');
+  }
+  if (input.destination !== undefined && parseScheduleDestinationInput(input.destination) === undefined) {
+    throw new Error('"destination" must be { channel, to } with non-empty strings, or omitted.');
+  }
+  if (input.topLevel !== undefined && typeof input.topLevel !== 'boolean') {
+    throw new Error('"topLevel" must be true or false.');
+  }
+  const destination = parseScheduleDestinationInput(input.destination);
+  if (destination?.thread !== undefined && input.topLevel === true) {
+    throw new Error('Pass either a destination "thread" or "topLevel": true, not both.');
+  }
+  return { prompt, destination };
+};
+
+/** An event trigger's cadence from `schedule.on`'s input, checked. */
+const eventCadenceOf = (input: JsonObject): ScheduleCadence => {
+  const source = typeof input.source === 'string' ? input.source.trim() : '';
+  if (!source) {
+    throw new Error('schedule.on needs a "source": the id of an event source the operator configured, like "github".');
+  }
+  if (input.filter === undefined) {
+    throw new Error('schedule.on needs a "filter": one expression such as { "exact": { "type": "com.github.pull_request_review.submitted" } }.');
+  }
+  const filter = parseEventFilter(input.filter);
+  const quietHours = input.quietHours !== undefined ? parseQuietHours(input.quietHours) : undefined;
+  const maxPerHour = input.maxPerHour;
+  if (maxPerHour !== undefined
+    && (typeof maxPerHour !== 'number' || !Number.isInteger(maxPerHour) || maxPerHour < 1 || maxPerHour > MAX_EVENT_TRIGGER_PER_HOUR)) {
+    throw new Error(`"maxPerHour" must be a whole number from 1 to ${MAX_EVENT_TRIGGER_PER_HOUR}.`);
+  }
+  return {
+    kind: 'event',
+    source,
+    filter,
+    ...(quietHours !== undefined ? { quietHours } : {}),
+    ...(maxPerHour !== undefined ? { maxPerHour: maxPerHour as number } : {}),
+  };
+};
+
+/**
+ * A creating tool's `refusalFor`: the refusal its `execute` would give
+ * this input, or nothing when the input can be set. Creating a schedule is
+ * gated, and a person asked about a call that is then refused has said yes
+ * for nothing, and is asked again for the fixed one. `check` makes the
+ * checks `execute` makes, in its order, so the text is the same. The
+ * scheduler's own checks (a destination the agent can't post to, a source
+ * nobody configured) still answer after the approval.
+ */
+const refusalOf = (check: (input: JsonObject) => unknown) => (input: JsonObject): string | undefined => {
+  try {
+    check(input);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+};
+
+/**
  * The six `schedule.*` tools over one handle.
  *
  * Risk is split per tool, not per toolset: creating a schedule spends
@@ -160,20 +225,7 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
     input: JsonObject,
     context: ExecutionContext | undefined,
   ): Promise<JsonObject> => {
-    const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
-    if (!prompt) {
-      throw new Error('A schedule needs a non-empty "prompt" — the instruction each firing runs.');
-    }
-    if (input.destination !== undefined && parseScheduleDestinationInput(input.destination) === undefined) {
-      throw new Error('"destination" must be { channel, to } with non-empty strings, or omitted.');
-    }
-    if (input.topLevel !== undefined && typeof input.topLevel !== 'boolean') {
-      throw new Error('"topLevel" must be true or false.');
-    }
-    const parsed = parseScheduleDestinationInput(input.destination);
-    if (parsed?.thread !== undefined && input.topLevel === true) {
-      throw new Error('Pass either a destination "thread" or "topLevel": true, not both.');
-    }
+    const { prompt, destination: parsed } = creationInputOf(input);
     let destination = parsed;
     if (parsed !== undefined && parsed.thread === undefined && input.topLevel !== true) {
       const thread = originThreadFor(session, parsed);
@@ -193,6 +245,25 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
     return { created: true, schedule: describeSchedule(record) };
   };
 
+  /** A one-shot's time, read as a person approves it typed; throws for one that can't be set. */
+  const atTimeOf = (input: JsonObject): { at: string; parsed: Date } => {
+    const at = typeof input.at === 'string' ? input.at.trim() : '';
+    const parsed = new Date(at);
+    if (!AT_TIMESTAMP.test(at) || Number.isNaN(parsed.getTime())) {
+      if (AT_DATE_ONLY.test(at) && !Number.isNaN(parsed.getTime())) {
+        throw new Error(`${at} names a day but no time. Add one, like 2026-09-01T09:00:00 for 9 AM on this host's clock${zone}, `
+          + 'or end it with Z or an offset for another zone.');
+      }
+      throw new Error(`Not a timestamp: "${at}". Use ISO-8601, e.g. 2026-09-01T07:00:00.`);
+    }
+    const missingDay = missingDayOf(at);
+    if (missingDay) {
+      throw new Error(missingDay);
+    }
+    return { at, parsed };
+  };
+  const pastRefusal = (at: string): Error => new Error(`${at} is in the past — a one-shot schedule must name a future time.`);
+
   return [
     {
       name: SCHEDULE_EVERY_TOOL_NAME,
@@ -210,6 +281,10 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
         },
         required: ['prompt'],
       },
+      refusalFor: refusalOf((input) => {
+        recurringCadence(input);
+        creationInputOf(input);
+      }),
       async execute(input: JsonObject, session: Session, context?: ExecutionContext) {
         return create(session, recurringCadence(input), input, context);
       },
@@ -229,22 +304,22 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
         },
         required: ['at', 'prompt'],
       },
-      async execute(input: JsonObject, session: Session, context?: ExecutionContext) {
-        const at = typeof input.at === 'string' ? input.at.trim() : '';
-        const parsed = new Date(at);
-        if (!AT_TIMESTAMP.test(at) || Number.isNaN(parsed.getTime())) {
-          if (AT_DATE_ONLY.test(at) && !Number.isNaN(parsed.getTime())) {
-            throw new Error(`${at} names a day but no time. Add one, like 2026-09-01T09:00:00 for 9 AM on this host's clock${zone}, `
-              + 'or end it with Z or an offset for another zone.');
-          }
-          throw new Error(`Not a timestamp: "${at}". Use ISO-8601, e.g. 2026-09-01T07:00:00.`);
-        }
-        const missingDay = missingDayOf(at);
-        if (missingDay) {
-          throw new Error(missingDay);
-        }
+      refusalFor: refusalOf((input) => {
+        const { at, parsed } = atTimeOf(input);
         if (parsed.getTime() <= Date.now()) {
-          throw new Error(`${at} is in the past — a one-shot schedule must name a future time.`);
+          throw pastRefusal(at);
+        }
+        creationInputOf(input);
+      }),
+      async execute(input: JsonObject, session: Session, context?: ExecutionContext) {
+        const { at, parsed } = atTimeOf(input);
+        if (parsed.getTime() <= Date.now()) {
+          // A person said yes, and the time was still ahead when they were
+          // asked (refusalFor answers a past one first), so it passed while
+          // they decided. Said as that, not as the agent naming the past.
+          throw context?.approvedBy !== undefined
+            ? new Error(`${at} passed while this call waited for approval. Nothing was scheduled; set it again for a time still ahead if it is still wanted.`)
+            : pastRefusal(at);
         }
         return create(session, { kind: 'at', at: parsed.toISOString() }, input, context);
       },
@@ -281,28 +356,12 @@ export const createScheduleTools = (scheduler: SchedulerHandle): Tool[] => {
         },
         required: ['source', 'filter', 'prompt'],
       },
+      refusalFor: refusalOf((input) => {
+        eventCadenceOf(input);
+        creationInputOf(input);
+      }),
       async execute(input: JsonObject, session: Session, context?: ExecutionContext) {
-        const source = typeof input.source === 'string' ? input.source.trim() : '';
-        if (!source) {
-          throw new Error('schedule.on needs a "source": the id of an event source the operator configured, like "github".');
-        }
-        if (input.filter === undefined) {
-          throw new Error('schedule.on needs a "filter": one expression such as { "exact": { "type": "com.github.pull_request_review.submitted" } }.');
-        }
-        const filter = parseEventFilter(input.filter);
-        const quietHours = input.quietHours !== undefined ? parseQuietHours(input.quietHours) : undefined;
-        const maxPerHour = input.maxPerHour;
-        if (maxPerHour !== undefined
-          && (typeof maxPerHour !== 'number' || !Number.isInteger(maxPerHour) || maxPerHour < 1 || maxPerHour > MAX_EVENT_TRIGGER_PER_HOUR)) {
-          throw new Error(`"maxPerHour" must be a whole number from 1 to ${MAX_EVENT_TRIGGER_PER_HOUR}.`);
-        }
-        return create(session, {
-          kind: 'event',
-          source,
-          filter,
-          ...(quietHours !== undefined ? { quietHours } : {}),
-          ...(maxPerHour !== undefined ? { maxPerHour: maxPerHour as number } : {}),
-        }, input, context);
+        return create(session, eventCadenceOf(input), input, context);
       },
     },
     {
