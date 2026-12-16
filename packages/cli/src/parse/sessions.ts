@@ -4,7 +4,7 @@
  */
 import type { SessionStatus } from '@stratusagent/core';
 
-import { type ParsedHelpCommand, pluralListRest, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, pluralListRest, readAgentOption, readFormatValue, readNumberOption, readOptionValue } from './shared.ts';
 
 export interface ParsedSessionCommand {
   command: 'session';
@@ -59,7 +59,7 @@ export const parseSessionsCommand = (command: 'sessions' | 'session', rest: stri
       return { command: 'help' };
     }
     if (token === '--agent') {
-      parsed.agentId = readOptionValue(sessionsRest, index, '--agent');
+      parsed.agentId = readAgentOption(sessionsRest, index);
       index += 1;
       continue;
     }

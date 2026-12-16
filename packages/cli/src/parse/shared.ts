@@ -26,6 +26,24 @@ export const readOptionValue = (tokens: string[], index: number, flag: string): 
 };
 
 /**
+ * The agent an `--agent` names: the next word, unless that word starts
+ * with a dash. Then it is the next option and the id was left out, and
+ * taking it as the id did harm quietly: `credential set foo.key --agent
+ * --shared` stored the secret for an agent called "--shared" and said so as
+ * a success, and `logs --agent --follow` filtered for an agent called
+ * "--follow" and did not follow. No id Stratus mints starts with a dash
+ * (`AGENT_ID_PATTERN`). A hand-written soul `id:` still may, and is the
+ * price: such an agent can't be named after --agent.
+ */
+export const readAgentOption = (tokens: string[], index: number): string => {
+  const value = readOptionValue(tokens, index, '--agent');
+  if (value.startsWith('-')) {
+    throw new Error(`Missing value for --agent: ${value} is an option, not an agent id. Put the agent's id right after --agent.`);
+  }
+  return value;
+};
+
+/**
  * An option's number, written as plain digits: a whole number within the
  * range given, or for an option in `seconds` (0 or more) a fraction too,
  * `2.5` or `.5`. `Number()` alone reads a lone space as 0, `0x10` as 16 and

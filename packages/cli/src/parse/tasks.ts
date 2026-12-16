@@ -1,7 +1,7 @@
 /*
  * `stratus tasks`: the running daemon's background tasks, and cancelling one.
  */
-import { type ParsedHelpCommand, readFormatValue, readOptionValue } from './shared.ts';
+import { type ParsedHelpCommand, readAgentOption, readFormatValue, readOptionValue } from './shared.ts';
 
 export interface ParsedTasksCommand {
   command: 'tasks';
@@ -30,7 +30,7 @@ export const parseTasksCommand = (rest: string[]): ParsedTasksCommand | ParsedHe
       return { command: 'help' };
     }
     if (token === '--agent' && action === 'list') {
-      parsed.agentId = readOptionValue(tokens, index, '--agent');
+      parsed.agentId = readAgentOption(tokens, index);
       index += 1;
       continue;
     }

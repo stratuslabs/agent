@@ -2,7 +2,7 @@
  * `stratus template`, `stratus skill`, `stratus skills` and `stratus plugins`:
  * what an agent is built from, added, checked and listed.
  */
-import { type ParsedHelpCommand, pluralListRest, readFormatValue, readOptionValue, unexpectedToken } from './shared.ts';
+import { type ParsedHelpCommand, pluralListRest, readAgentOption, readFormatValue, readOptionValue, unexpectedToken } from './shared.ts';
 
 export interface ParsedTemplateAddCommand {
   command: 'template-add';
@@ -209,7 +209,7 @@ export const parseSkillCommand = (rest: string[]): ParsedSkillAddCommand | Parse
       continue;
     }
     if (token === '--agent') {
-      agentId = readOptionValue(skillRest, index, '--agent');
+      agentId = readAgentOption(skillRest, index);
       index += 1;
       continue;
     }
