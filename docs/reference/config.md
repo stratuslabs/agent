@@ -62,7 +62,7 @@ every pass. See [Setup](../start/setup.md#where-everything-lands).
 | `baseUrl` | Override the provider API base URL (local models, proxies). For `anthropic`, a proxy there receives the key as `Authorization: Bearer <key>` and API version `2026-10-21` |
 | `apiKeyEnv` | Name of the environment variable holding the API key — trusted configs only, see below |
 | `systemPrompt` | System prompt for the run — trusted configs only, see below |
-| `soul` | Path to a soul file, resolved relative to the working directory — trusted configs only, see below |
+| `soul` | Path to a soul file: a leading `~/` is your home directory, and any other relative path is resolved against the working directory — trusted configs only, see below |
 | `fallbackModel` | Model to retry with when the default model errors mid-run |
 | `fallbackProvider` | Provider serving the fallback model — defaults to the main provider; a plugin provider's name works here too |
 | `fallbackBaseUrl` | Base URL for an OpenAI-compatible fallback (e.g. a local model) |

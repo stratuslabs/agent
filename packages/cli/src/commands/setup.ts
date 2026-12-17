@@ -16,6 +16,7 @@ import {
   readProcessEnv,
   readWorkingDirectory,
   resolveRuntimeConfig,
+  soulLocation,
   DEFAULT_CONFIG_FILENAME,
   loadConfigFile,
   loadRosterSouls,
@@ -356,7 +357,8 @@ export const runSetup = async (
       if (!soulAnswer) {
         return;
       }
-      const resolved = path.resolve(cwd, soulAnswer);
+      // Typed at a prompt, so no shell has read a `~` in it.
+      const resolved = soulLocation(env, soulAnswer);
       try {
         const soul = parseSoul(await readFile(resolved, 'utf8'), { seed: resolved });
         state.soulPath = resolved;

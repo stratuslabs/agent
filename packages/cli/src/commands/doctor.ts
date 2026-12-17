@@ -17,6 +17,7 @@ import {
   readNonEmptyString,
   readProcessEnv,
   readWorkingDirectory,
+  soulLocation,
   DEFAULT_CONFIG_FILENAME,
   ignoredConfigKeys,
   ConfigFileError,
@@ -800,7 +801,7 @@ export const collectDoctorReport = async (
   // does not name one, so doctor must not attribute one to it.
   const soulValue = envSoul?.value ?? (winner?.label === 'project' ? undefined : fileConfig.soul);
   const soulSource = envSoul ? envSoul.name : (winner ? winner.path : '');
-  const soulPath = typeof soulValue === 'string' ? path.resolve(cwd, soulValue) : undefined;
+  const soulPath = typeof soulValue === 'string' ? soulLocation(env, soulValue) : undefined;
   // Loaded here for ATTRIBUTION only — the soul's frontmatter is what
   // explains a provider nobody wrote in a config file. Whether a run works
   // is still the resolver's verdict below.

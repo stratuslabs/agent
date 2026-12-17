@@ -1,11 +1,13 @@
 import { readdir, readFile, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { formatSoul, parseSoul, type ParsedSoul } from '@stratusagent/agents';
+import { expandHome } from '@stratusagent/plugins';
 import { loadConfigFile } from './config-file.ts';
 import { resolveConfigLocation } from './config-location.ts';
 import type { StratusConfigFile, RuntimeSelection } from './config.ts';
 import {
   type StateEnvironment,
+  readHomeDirectory,
   readProcessEnv,
   readWorkingDirectory,
   readNonEmptyString,
@@ -69,8 +71,20 @@ export const resolveSoulPath = (
     return undefined;
   }
 
-  return path.resolve(readWorkingDirectory(env), String(soulPath));
+  return soulLocation(env, String(soulPath));
 };
+
+/**
+ * Where a soul path someone wrote points: a leading `~` or `~/` is the
+ * home directory, as a shell reads it, and anything else is relative to
+ * the working directory. The config file's `soul`, a `STRATUS_SOUL` set
+ * in a launchd plist or a systemd unit, and an answer typed at setup's
+ * prompt reach here with no shell in between, and every other path
+ * setting already reads `~` this way; without it `~/blair.md` named a
+ * folder called `~` and no run could start.
+ */
+export const soulLocation = (env: StateEnvironment, value: string): string =>
+  path.resolve(readWorkingDirectory(env), expandHome(value, readHomeDirectory(env)));
 
 export const resolveSoul = async (
   selection: RuntimeSelection,
