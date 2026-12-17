@@ -2225,6 +2225,20 @@ test('agent new mints an id that keeps the name\'s accented letters, in every fo
   assert.match(await run(), /^ {2}id {6}zoe-cafe$/m);
 });
 
+test('agent new --format soul refuses a name with a line break instead of printing a soul that reads back as other lines', async () => {
+  // Printed as it was, `name: "Ada` and `Lovelace"` were two lines of the
+  // soul a person saves with `> my-agent.md`, and it did not load.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-soul-home-'));
+  const { streams, output } = createStreams();
+  assert.equal(await runCli({
+    argv: ['agent', 'new', '--name', 'Ada\nLovelace', '--format', 'soul'],
+    streams,
+    env: { cwd: home, homeDir: home, processEnv: {} },
+  }), 1);
+  assert.equal(output.stdout, '');
+  assert.match(output.stderr, /soul's name can't hold a line break/);
+});
+
 test('agent new --format soul pins the provider this machine runs on, so the soul runs here', async () => {
   // A soul's pin outranks the config file's provider. Pinned to Claude on a
   // home set up for openai, the printed soul failed every run with "Missing

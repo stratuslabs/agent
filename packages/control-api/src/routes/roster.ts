@@ -38,6 +38,20 @@ const validateProvider = (value: string, field: string): void => {
 };
 
 /**
+ * A soul rendered with a request's fields in it. `formatSoul` refuses a
+ * value it can't write on one line (a name, model or list entry holding a
+ * line break), and a soul read from disk never holds one, so the refusal
+ * is about a value the caller sent: the client's error, like a bad provider.
+ */
+const renderRequestedSoul = (soul: ParsedSoul): string => {
+  try {
+    return formatSoul(soul);
+  } catch (error) {
+    throw new ApiError(400, 'invalid_body', error instanceof Error ? error.message : String(error));
+  }
+};
+
+/**
  * How strongly a summary claims its id, by the gateway's own rules.
  *
  * `listAgentSummaries` describes *files*, and two files can name one id: a
@@ -217,7 +231,7 @@ export const rosterRoutes: Route[] = [
       const claimed = await withSoulFileLock(() => claimSoulFile(
         context.env,
         { ...(name ? { name } : {}), instructions },
-        (agent) => formatSoul({
+        (agent) => renderRequestedSoul({
           agent,
           ...(provider ? { provider } : {}),
           ...(model ? { model } : {}),
@@ -350,7 +364,7 @@ export const rosterRoutes: Route[] = [
         if (raw !== undefined) {
           rendered = raw;
         } else {
-          rendered = formatSoul(next);
+          rendered = renderRequestedSoul(next);
           try {
             parseSoul(rendered, { seed: soulPath });
           } catch (error) {

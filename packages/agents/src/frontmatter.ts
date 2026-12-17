@@ -459,7 +459,16 @@ const isPlainYamlScalar = (value: string): boolean =>
  * reads alike; it keeps the wrapping this parser reads back, since that
  * one decides what the soul grants.
  */
-export const writeScalar = (value: string): string => {
+export const writeScalar = (value: string, field: string): string => {
+  // One value per line and no escapes, so a line break can't be written:
+  // the rest of the value would read back as lines of its own — another
+  // key, another list entry (a grant nobody listed), or a soul that no
+  // longer loads. JavaScript's line terminators, which also end the
+  // parser's `key: value` match. A soul read from disk never holds one; only
+  // a new value from outside can, and that is refused here, for every writer.
+  if (/[\n\r\u2028\u2029]/.test(value)) {
+    throw new Error(`A soul's ${field} can't hold a line break, since each value is one line of the file: ${JSON.stringify(value)}.`);
+  }
   if (unquote(value) === value && isPlainYamlScalar(value)) {
     return value;
   }

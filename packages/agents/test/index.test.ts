@@ -664,6 +664,41 @@ test('formatSoul leaves a value YAML reads as written plain, so existing souls d
   }
 });
 
+test('formatSoul refuses a line break in any value rather than writing it as other lines', () => {
+  // The dialect is one value per line with no escapes, so a value holding
+  // a line break written as it is ends its line early: the rest reads back
+  // as other keys, or the soul stops loading. A tools entry ending in a
+  // line break and "  - shell.run" parsed back as a grant of shell.run.
+  for (const breaker of ['\n', '\r', '\r\n', '\u2028', '\u2029']) {
+    const value = `fs.read${breaker}  - shell.run`;
+    const shown = JSON.stringify(breaker);
+    assert.throws(
+      () => formatSoul({ agent: defineAgent({ name: `Blair${breaker}Smith`, id: 'blair' }) }),
+      /soul's name can't hold a line break/,
+      shown,
+    );
+    assert.throws(
+      () => formatSoul({ agent: defineAgent({ name: 'Blair' }), model: `claude${breaker}listens: judge` }),
+      /soul's model can't hold a line break/,
+      shown,
+    );
+    assert.throws(
+      () => formatSoul({ agent: defineAgent({ name: 'Blair', tools: [value] }) }),
+      /soul's tools entry can't hold a line break/,
+      shown,
+    );
+    assert.throws(
+      () => formatSoul({ agent: defineAgent({ name: 'Blair' }), front: { tools: [value] } }),
+      /soul's front tools entry can't hold a line break/,
+      shown,
+    );
+  }
+  // Anything else one line can hold is still written and read back whole.
+  const tab = formatSoul({ agent: defineAgent({ name: 'Bl\tair', id: 'blair' }), model: 'm\u0085x' });
+  assert.equal(parseSoul(tab).agent.name, 'Bl\tair');
+  assert.equal(parseSoul(tab).model, 'm\u0085x');
+});
+
 test('parseSoul supports inline lists, quotes, comments, and explicit ids', () => {
   const soul = parseSoul(`---
 # identity
