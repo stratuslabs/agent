@@ -480,6 +480,27 @@ export const runMemory = async (
       }
     }
     const jsonl = entries.map((entry) => JSON.stringify(entry)).join('\n');
+    // A pin is a record of its own beside the entries, and this file holds
+    // entries only, so an import lands every fact unpinned and the moved
+    // agent's prompt is missing its pinned core. Said here, with the command
+    // that puts the pins back, rather than found out later. Pins on live
+    // entries only: a superseded fact cannot be pinned again.
+    const pinNote = async (): Promise<string | undefined> => {
+      if (!store.pinned || entries.length === 0) {
+        return undefined;
+      }
+      const live = new Set((await store.list(command.agentId, { validity: 'all' })).entries.map((entry) => entry.id));
+      const ids = (await store.pinned(command.agentId, { include: 'allocated' }))
+        .map((entry) => entry.id)
+        .filter((id) => live.has(id));
+      if (ids.length === 0) {
+        return undefined;
+      }
+      const one = ids.length === 1;
+      return `${ids.length} of them ${one ? 'is' : 'are'} pinned here, and a pin doesn't travel in the file. `
+        + `After the import, pin ${one ? 'it' : 'them'} again with: `
+        + `stratus memory pin ${escapeControlCharacters(command.agentId)} ${ids.map(escapeControlCharacters).join(' ')}`;
+    };
     if (command.file !== undefined) {
       // Owner-only, like everything else holding conversation content —
       // and tightened with an explicit `chmod`, because `writeFile`'s mode
@@ -491,6 +512,10 @@ export const runMemory = async (
       await chmod(command.file, 0o600);
       await writeFile(command.file, entries.length > 0 ? `${jsonl}\n` : '', { mode: 0o600 });
       writeLine(streams.stdout, `Wrote ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} of ${command.agentId} to ${command.file}.`);
+      const pins = await pinNote();
+      if (pins !== undefined) {
+        writeLine(streams.stdout, pins);
+      }
       if (entries.length === 0) {
         await noteIfOffRoster();
       }
@@ -498,6 +523,12 @@ export const runMemory = async (
     }
     if (entries.length > 0) {
       writeLine(streams.stdout, jsonl);
+      // stdout is the file here, so the note goes where a redirect leaves
+      // it on screen.
+      const pins = await pinNote();
+      if (pins !== undefined) {
+        writeLine(streams.stderr, pins);
+      }
     } else {
       await noteIfOffRoster();
     }
