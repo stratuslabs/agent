@@ -174,7 +174,7 @@ stratus dashboard                      # local browser dashboard
 | `--agent` | `stratus logs`: show only one agent's records. `sessions` / `tasks`: only that agent's. `skill add`: also enable the installed skills in that agent's soul. `credential set` / `credential remove`: that agent's own entry rather than the fleet's shared one. `credential env` (and `credential set --env`): the agent whose shell the binding is for (required). `signin set` / `signin remove`: the agent whose own sign-in it is (required). `channel set` / `channel remove`: the agent whose binding it is (required). `people add` / `people remove`: that agent's own list rather than the shared one |
 | `--approver` | `stratus people add`: as an approver as well as a teammate. `stratus people remove`: take away approving only |
 | `--session` | `stratus logs`: show only one session's records |
-| `--skill <id>` | `stratus skill add`: pick one skill from a multi-skill repo (repeatable) |
+| `--skill <id>` | `stratus skill add`: pick one skill from a multi-skill repo (repeatable). One it can't install makes the command exit 1 after the rest installs |
 | `--force` | `stratus skill add`: replace an already-installed skill id. `stratus template add`: replace an agent or skill already installed under the same name |
 | `--no-reload` | `stratus skill add`: install without telling a running daemon to reload |
 | `--yes`, `-y` | `stratus template add`: install without the review prompt |

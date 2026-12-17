@@ -108,6 +108,25 @@ export const runSkillAdd = async (
         : `Error: no skills found in ${command.source}. A skill is a directory with a SKILL.md.`);
       return 1;
     }
+    // A skill the operator named and didn't get fails the command, after
+    // the rest is installed, reloaded and enabled, the way `memory pin`
+    // and `update` treat part of a request that failed. A skill found in
+    // a whole source and refused does not: nobody asked for that one, and
+    // its warning above says why. Got means installed or already there,
+    // so a source offering the id twice (the second copy skipped) is fine.
+    const got = new Set([...result.installed, ...result.alreadyInstalled].map((skill) => skill.id));
+    const missed = [...new Set(command.skillIds ?? [])]
+      .filter((id) => !got.has(id) && result.skipped.some((skip) => skip.id === id));
+    const finish = (): number => {
+      if (missed.length === 0) {
+        return 0;
+      }
+      const names = missed.length === 1
+        ? missed[0]!
+        : `${missed.slice(0, -1).join(', ')} and ${missed.at(-1)!}`;
+      writeLine(streams.stderr, `Error: ${safe(names)}, named with --skill, ${missed.length === 1 ? 'was' : 'were'} not installed.`);
+      return 1;
+    };
 
     // The ordinary path needs no second step: a daemon that is running
     // serves what was just installed from its next turn. Only when
@@ -129,7 +148,7 @@ export const runSkillAdd = async (
         writeLine(streams.stdout, `    - ${id}`);
       }
       writeLine(streams.stdout, `(or rerun with --agent <id>, or list them: stratus skills)`);
-      return 0;
+      return finish();
     }
 
     const { entries: roster } = await rosterSoulsWithConfigured(env, (line) => writeWarning(streams.stderr, line));
@@ -142,7 +161,7 @@ export const runSkillAdd = async (
     const additions = ids.filter((id) => !matchesSkillAllowlist(id, existing));
     if (additions.length === 0) {
       writeLine(streams.stdout, `${entry.soul.agent.name} already has all of these enabled.`);
-      return 0;
+      return finish();
     }
     // A field edit renders through formatSoul, which canonicalizes the
     // file — same trade the control API's field edits make — and replaces
@@ -154,7 +173,7 @@ export const runSkillAdd = async (
     };
     await replaceSoulFile(entry.path, formatSoul(next));
     writeLine(streams.stdout, `enabled for ${next.agent.name} (${entry.path}): ${additions.join(', ')}`);
-    return 0;
+    return finish();
   } finally {
     await cleanup?.();
   }
