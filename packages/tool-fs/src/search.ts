@@ -337,7 +337,7 @@ export const createSearchTool = (
   parameters: {
     type: 'object',
     properties: {
-      query: { type: 'string', description: 'Literal text to find. Not a regular expression.' },
+      query: { type: 'string', description: 'Literal text to find, within one line. Not a regular expression.' },
       path: { type: 'string', description: 'Where to search. Defaults to the agent’s first root.' },
       wholeWord: { type: 'boolean', description: 'Match only whole words.' },
       caseSensitive: { type: 'boolean' },
@@ -352,6 +352,16 @@ export const createSearchTool = (
     }
     const settings = settingsFor(config, session);
     const query = requireString(input, 'query');
+    // Matched a line at a time, so text that spans a line break is never
+    // in any one line. Answered with an empty match list, that read as
+    // "not in these files" when it was there across two lines, and a
+    // model that searched before writing a snippet could take that as
+    // leave to write it again.
+    if (query.includes('\n')) {
+      throw new Error(
+        'fs.search matches within one line, and this query has a line break, so it could never match anything. Search for one line of it.',
+      );
+    }
     const requested = typeof input.path === 'string' && input.path.length > 0 ? input.path : '.';
     const resolved = await resolveWithinRoots(settings.roots, requested, { home: settings.home });
     await refuseProtected(isProtected, resolved, requested);
