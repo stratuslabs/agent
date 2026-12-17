@@ -195,6 +195,10 @@ having passed during the wait, and nothing is scheduled.
   a slot is consumed *before* its firing dispatches so a crash mid-firing
   never double-runs it, and a missed window gets at most one late
   catch-up — windows that passed entirely are skipped with a log line.
+  A firing that starts a minute or more after its slot, for this or any
+  other reason, is told so: after the prompt, its message says when it was
+  due and how late it started, so a 2pm reminder that runs at 5pm isn't
+  taken for an on-time one.
 - **Two limits hold unattended spend down**: an interval floor (default one
   minute) and a per-agent cap on concurrent scheduled turns (default one —
   a firing that would exceed it waits, tick by tick, for the running turn
