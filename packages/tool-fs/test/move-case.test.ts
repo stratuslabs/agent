@@ -88,7 +88,8 @@ test('a name with an accent is not respelled, since HFS+ would store it in anoth
   await writeFile(path.join(root, 'caf\u00e9.md'), 'menu');
 
   await assert.rejects(run(tools, 'fs.move', { from: 'caf\u00e9.md', to: 'Caf\u00e9.md' }), /already exists/);
-  assert.deepEqual(await readdir(root), ['caf\u00e9.md']);
+  // Compared composed: HFS+ lists the name decomposed.
+  assert.deepEqual((await readdir(root)).map((entry) => entry.normalize('NFC')), ['caf\u00e9.md']);
 });
 
 test('a link elsewhere to the file, under the new spelling, is an existing destination and not a respelling', async () => {
