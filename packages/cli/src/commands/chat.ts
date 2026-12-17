@@ -77,7 +77,8 @@ export const runChat = async (
   // waiting — the chat loop, or an approval question mid-turn — takes the
   // next one. A second readline would race for the same bytes, and
   // rl.question cannot be used while the interface is being iterated.
-  const lineQueue: string[] = [];
+  // A pasted message keeps that it was pasted, so no question takes it.
+  const lineQueue: Array<{ text: string; pasted?: true }> = [];
   let inputClosed = false;
   let pendingApproval: ((answer: string) => void) | undefined;
   let notifyLine: (() => void) | undefined;
@@ -116,7 +117,7 @@ export const runChat = async (
     }
     if (pasted !== undefined) {
       // Never an approval answer: what was pasted is a message.
-      lineQueue.push([...pasted, rawLine].join('\n'));
+      lineQueue.push({ text: [...pasted, rawLine].join('\n'), pasted: true });
       pasted = undefined;
       notifyLine?.();
       return;
@@ -127,7 +128,7 @@ export const runChat = async (
       resolve(rawLine);
       return;
     }
-    lineQueue.push(rawLine);
+    lineQueue.push({ text: rawLine });
     notifyLine?.();
   });
   rl.on('close', () => {
@@ -142,7 +143,7 @@ export const runChat = async (
 
   const nextLine = (): Promise<string | undefined> => {
     if (lineQueue.length > 0) {
-      return Promise.resolve(lineQueue.shift());
+      return Promise.resolve(lineQueue.shift()?.text);
     }
     if (inputClosed) {
       return Promise.resolve(undefined);
@@ -150,18 +151,19 @@ export const runChat = async (
     return new Promise((resolve) => {
       notifyLine = () => {
         notifyLine = undefined;
-        resolve(lineQueue.shift());
+        resolve(lineQueue.shift()?.text);
       };
     });
   };
 
   // An approval consumes the next unconsumed line (typed live, or already
-  // queued from piped input). A closed stream denies instead of hanging.
+  // queued from piped input), passing over a pasted message, which stays
+  // queued for its own turn. A closed stream denies instead of hanging.
   const askApproval = (prompt: string): Promise<string> => {
     streams.stderr.write(prompt);
-    const queued = lineQueue.shift();
-    if (queued !== undefined) {
-      return Promise.resolve(queued);
+    const at = lineQueue.findIndex((entry) => entry.pasted !== true);
+    if (at !== -1) {
+      return Promise.resolve(lineQueue.splice(at, 1)[0]!.text);
     }
     if (inputClosed) {
       return Promise.resolve('');

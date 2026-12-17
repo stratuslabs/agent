@@ -140,6 +140,25 @@ test('a pasted line never answers an approval question', async () => {
   assert.equal((plain(chat.stdout).match(/Stratus › /g) ?? []).length, 1, plain(chat.stdout));
 });
 
+test('a paste sent while a turn runs waits its turn instead of answering that turn\'s approval question', async () => {
+  const chat = await chatAtTerminal(['--approvals', 'ask']);
+  await chat.until('the prompt', () => chat.stdout.includes('you ›'));
+  // Typed, then a paste sent right behind it, before the first turn has
+  // asked anything: the paste is the next message, not the answer.
+  chat.type(`please use the echo tool\r${PASTE_START}note one\rnote two\r${PASTE_END}\r`);
+  await chat.until('the approval question', () => chat.stderr.includes('Approve tool call demo.echo'));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.doesNotMatch(plain(chat.stdout), /denied/);
+  chat.type('y\r');
+  await chat.until('the pasted message\'s own turn', () => /Prompt received: note one/.test(plain(chat.stdout)));
+  chat.type('/exit\r');
+  assert.equal(await chat.running, 0, chat.stderr);
+
+  assert.match(plain(chat.stdout), /· using demo\.echo/);
+  assert.doesNotMatch(plain(chat.stdout), /denied/);
+  assert.ok(plain(chat.stdout).includes('Prompt received: note one\nnote two'), plain(chat.stdout));
+});
+
 test('stratus chat turns bracketed paste on while it runs and off when it ends', async () => {
   const exitListeners = process.listenerCount('exit');
   const chat = await chatAtTerminal();
