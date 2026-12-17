@@ -81,6 +81,16 @@ export const runChat = async (
   let inputClosed = false;
   let pendingApproval: ((answer: string) => void) | undefined;
   let notifyLine: (() => void) | undefined;
+  // The prompt is drawn only at a terminal, and only while its input is
+  // open. Ctrl+D closes the input (at an approval question, mid-turn, or
+  // before the first prompt), and readline throws when asked to draw on a
+  // closed input. A closed input ends the chat instead, once the lines
+  // already sent have run, as the end of piped input does.
+  const promptAgain = (): void => {
+    if (interactive && !inputClosed) {
+      rl.prompt();
+    }
+  };
   // A paste is one message. readline ends a line at every newline, and a
   // terminal sends a pasted block as one burst with a newline between its
   // lines, so read line by line a paste became one turn per line, and a
@@ -102,7 +112,7 @@ export const runChat = async (
       if (pasted !== undefined && rl.line === '' && notifyLine !== undefined) {
         const count = pasted.length;
         writeLine(streams.stdout, dim(`  (${count} pasted line${count === 1 ? '' : 's'} · Enter sends ${count === 1 ? 'it' : 'them'}, or type more first)`));
-        rl.prompt();
+        promptAgain();
       }
     }
   };
@@ -268,9 +278,7 @@ export const runChat = async (
     // keep a thread alive.
     let sessionId: string | undefined;
 
-    if (interactive) {
-      rl.prompt();
-    }
+    promptAgain();
     for (;;) {
       const rawLine = await nextLine();
       // A stop between turns closed the input; lines already queued from
@@ -280,9 +288,7 @@ export const runChat = async (
       }
       const line = rawLine.trim();
       if (line.length === 0) {
-        if (interactive) {
-          rl.prompt();
-        }
+        promptAgain();
         continue;
       }
       if (line === '/exit' || line === '/quit' || line === 'exit' || line === 'quit') {
@@ -290,9 +296,7 @@ export const runChat = async (
       }
       if (line === '/help') {
         writeLine(streams.stdout, CHAT_HELP);
-        if (interactive) {
-          rl.prompt();
-        }
+        promptAgain();
         continue;
       }
 
@@ -335,9 +339,7 @@ export const runChat = async (
         break;
       }
       writeLine(streams.stdout);
-      if (interactive) {
-        rl.prompt();
-      }
+      promptAgain();
     }
     rl.close();
     // A chat that held a browser open for an hour still has to put it down.

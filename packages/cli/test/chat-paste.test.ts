@@ -213,3 +213,43 @@ test('a `y` typed while a turn runs approves nothing: it waits its turn as a mes
   assert.match(plain(chat.stdout), /· demo\.echo denied/);
   assert.doesNotMatch(plain(chat.stdout), /using demo\.echo/);
 });
+
+const CTRL_D = '\u0004';
+
+test('Ctrl+D at an approval question denies the call, and the chat ends cleanly once the turn does', async () => {
+  const chat = await chatAtTerminal(['--approvals', 'ask']);
+  await chat.until('the prompt', () => chat.stdout.includes('you ›'));
+  chat.type('please use the echo tool\r');
+  await chat.until('the approval question', () => chat.stderr.includes('Approve tool call demo.echo'));
+  chat.type(CTRL_D);
+  assert.equal(await chat.running, 0, chat.stderr);
+
+  assert.match(plain(chat.stdout), /· demo\.echo denied/);
+  // The turn's reply still shows, and the chat says goodbye rather than
+  // failing over a prompt it can no longer draw.
+  assert.match(plain(chat.stdout), /Stratus › /);
+  assert.match(plain(chat.stdout), /Bye — Stratus keeps what they remembered\./);
+  assert.doesNotMatch(chat.stderr, /readline was closed/);
+});
+
+test('Ctrl+D typed while a turn runs lets the turn finish, then ends the chat cleanly', async () => {
+  const chat = await chatAtTerminal(['--approvals', 'ask']);
+  await chat.until('the prompt', () => chat.stdout.includes('you ›'));
+  // Sent right behind the message, before the turn has asked anything.
+  chat.type(`please use the echo tool\r${CTRL_D}`);
+  assert.equal(await chat.running, 0, chat.stderr);
+
+  assert.match(plain(chat.stdout), /Stratus › /);
+  assert.match(plain(chat.stdout), /Bye — Stratus keeps what they remembered\./);
+  assert.doesNotMatch(chat.stderr, /readline was closed/);
+});
+
+test('Ctrl+D before the chat has drawn its prompt leaves it cleanly', async () => {
+  const chat = await chatAtTerminal();
+  // Pressed while the agent is still being set up.
+  chat.type(CTRL_D);
+  assert.equal(await chat.running, 0, chat.stderr);
+
+  assert.doesNotMatch(chat.stderr, /readline was closed/);
+  assert.match(plain(chat.stdout), /Bye — Stratus keeps what they remembered\./);
+});
