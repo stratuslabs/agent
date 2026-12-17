@@ -62,6 +62,10 @@ wrong, while the rest of the repo still installs:
 Warning: skipped pdf: name "pdf-processing" does not match the directory name "pdf". The spec requires the two to agree — rename one.
 ```
 
+A skill you name with `--skill` is different: if it isn't installed, because
+the source doesn't offer it or it was refused, `skill add` installs and
+enables the rest, then exits 1 naming it, so a script can tell.
+
 What the spec constrains is refused: no `name`, a `name` that is not an id
 or not the directory's, a `description` or `compatibility` past its
 ceiling. What the spec is silent on is installed with a warning next to
