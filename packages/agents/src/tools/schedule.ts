@@ -20,6 +20,7 @@ import {
   sameConversation,
 } from '../schedules.ts';
 import { DEFAULT_EVENT_MAX_PER_HOUR, parseEventFilter, parseQuietHours } from '../events.ts';
+import { refusalOf } from './refusal.ts';
 
 const TOP_LEVEL_PARAMETER = {
   type: 'boolean',
@@ -180,24 +181,6 @@ const eventCadenceOf = (input: JsonObject): ScheduleCadence => {
     ...(quietHours !== undefined ? { quietHours } : {}),
     ...(maxPerHour !== undefined ? { maxPerHour: maxPerHour as number } : {}),
   };
-};
-
-/**
- * A creating tool's `refusalFor`: the refusal its `execute` would give
- * this input, or nothing when the input can be set. Creating a schedule is
- * gated, and a person asked about a call that is then refused has said yes
- * for nothing, and is asked again for the fixed one. `check` makes the
- * checks `execute` makes, in its order, so the text is the same. The
- * scheduler's own checks (a destination the agent can't post to, a source
- * nobody configured) still answer after the approval.
- */
-const refusalOf = (check: (input: JsonObject) => unknown) => (input: JsonObject): string | undefined => {
-  try {
-    check(input);
-    return undefined;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
 };
 
 /**

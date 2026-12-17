@@ -9,6 +9,7 @@ import {
 } from '@stratusagent/core';
 
 import { isDelegatedSession, TASK_ID_METADATA_KEY } from './delegate.ts';
+import { refusalOf } from './refusal.ts';
 
 // An agent's own view of its background tasks: `agent.tasks`
 // lists them, `agent.cancelTask` stops one, and `agent.messageTask` passes
@@ -124,6 +125,25 @@ const ageOf = (startedAt: string, now: number): string => {
   return hours % 24 === 0 ? `${days}d` : `${days}d ${hours % 24}h`;
 };
 
+/**
+ * The task an `agent.cancelTask` call names, or the refusal of a call no
+ * approval could make work: no id, or a session that may not stop tasks.
+ * `execute` checks it first and `refusalFor` answers with it before anyone
+ * is asked. Whether the task exists is the host's to say when it runs.
+ */
+const cancelTaskOf = (input: JsonObject, session: Session): string => {
+  const taskId = typeof input.task === 'string' ? input.task.trim() : '';
+  if (taskId === '') {
+    throw new Error('agent.cancelTask needs "task": the id of one of your background tasks (t_…), from agent.tasks.');
+  }
+  // A worker can't start tasks in phase 1, and it can't stop them either:
+  // only the conversation that owns them, or a person, can.
+  if (isDelegatedSession(session) || session.metadata?.[TASK_ID_METADATA_KEY] !== undefined) {
+    throw new Error('A delegated session can\'t cancel background tasks. The agent that started them, or a person, can.');
+  }
+  return taskId;
+};
+
 export const createTaskTools = (host: TaskToolsHost, { now = Date.now }: { now?: () => number } = {}): Tool[] => [
   {
     name: TASKS_TOOL_NAME,
@@ -154,16 +174,9 @@ export const createTaskTools = (host: TaskToolsHost, { now = Date.now }: { now?:
       },
       required: ['task'],
     },
+    refusalFor: refusalOf(cancelTaskOf),
     async execute(input: JsonObject, session: Session) {
-      const taskId = typeof input.task === 'string' ? input.task.trim() : '';
-      if (taskId === '') {
-        throw new Error('agent.cancelTask needs "task": the id of one of your background tasks (t_…), from agent.tasks.');
-      }
-      // A worker can't start tasks in phase 1, and it can't stop them either:
-      // only the conversation that owns them, or a person, can.
-      if (isDelegatedSession(session) || session.metadata?.[TASK_ID_METADATA_KEY] !== undefined) {
-        throw new Error('A delegated session can\'t cancel background tasks. The agent that started them, or a person, can.');
-      }
+      const taskId = cancelTaskOf(input, session);
       const answer = await host.cancel(taskId, session.agent.id);
       switch (answer.kind) {
         case 'missing':

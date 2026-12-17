@@ -5,6 +5,7 @@ import {
   parseDestinationInput,
   DESTINATION_PARAMETER,
 } from '../schedules.ts';
+import { refusalOf } from './refusal.ts';
 
 export const MESSAGE_SEND_TOOL_NAME = 'message.send';
 
@@ -43,6 +44,30 @@ export type DefaultThreadResolver = (session: Session, destination: ScheduleDest
  * any other session. Bound by the host exactly as the default thread is.
  */
 export type ReportDestinationResolver = (session: Session) => ScheduleDestination | undefined;
+
+/**
+ * What a `message.send` call asks for, or the refusal of a call no
+ * approval could make work. `execute` checks it first and `refusalFor`
+ * answers with it before anyone is asked.
+ */
+const sendInputOf = (input: JsonObject) => {
+  const destination = parseDestinationInput(input.destination);
+  if (!destination) {
+    throw new Error('message.send requires "destination" as { channel, to } with non-empty strings.');
+  }
+  const text = typeof input.text === 'string' ? input.text.trim() : '';
+  if (!text) {
+    throw new Error('message.send requires a non-empty "text".');
+  }
+  if (input.topLevel !== undefined && typeof input.topLevel !== 'boolean') {
+    throw new Error('message.send "topLevel" must be true or false.');
+  }
+  const explicit = optionalId(input, 'thread', MESSAGE_SEND_TOOL_NAME);
+  if (explicit !== undefined && input.topLevel === true) {
+    throw new Error('message.send takes either "thread" or "topLevel": true, not both.');
+  }
+  return { destination, text, explicit };
+};
 
 /**
  * Post to a channel or DM outside the current conversation — what makes a
@@ -103,22 +128,9 @@ export const createMessageSendTool = (
     const destination = parseDestinationInput(input.destination);
     return destination ? canonicalDestination(destination) : undefined;
   },
+  refusalFor: refusalOf(sendInputOf),
   async execute(input: JsonObject, session: Session) {
-    const destination = parseDestinationInput(input.destination);
-    if (!destination) {
-      throw new Error('message.send requires "destination" as { channel, to } with non-empty strings.');
-    }
-    const text = typeof input.text === 'string' ? input.text.trim() : '';
-    if (!text) {
-      throw new Error('message.send requires a non-empty "text".');
-    }
-    if (input.topLevel !== undefined && typeof input.topLevel !== 'boolean') {
-      throw new Error('message.send "topLevel" must be true or false.');
-    }
-    const explicit = optionalId(input, 'thread', MESSAGE_SEND_TOOL_NAME);
-    if (explicit !== undefined && input.topLevel === true) {
-      throw new Error('message.send takes either "thread" or "topLevel": true, not both.');
-    }
+    const { destination, text, explicit } = sendInputOf(input);
     const thread = explicit ?? (input.topLevel === true ? undefined : options.defaultThread?.(session, destination));
     let posted: { id?: string } | void;
     try {
@@ -430,6 +442,23 @@ const boundedNotes = (notes: readonly string[]): string[] => {
   return kept.length === notes.length ? [...notes] : [...kept, `${notes.length - kept.length} more notes about images, not listed`];
 };
 
+/**
+ * What a `message.read` call asks for, or the refusal of a call no
+ * approval could make work, as `sendInputOf` is for `message.send`.
+ */
+const readInputOf = (input: JsonObject) => {
+  const source = parseDestinationInput(input.source);
+  if (!source) {
+    throw new Error('message.read requires "source" as { channel, to } with non-empty strings.');
+  }
+  const thread = optionalId(input, 'thread');
+  const after = optionalId(input, 'after');
+  const before = optionalId(input, 'before');
+  return { source, thread, after, before };
+};
+
+const readInputRefusal = refusalOf(readInputOf);
+
 export const createMessageReadTool = (
   read: ConversationReader,
   options: { refusalFor?: ConversationReadRefusal } = {},
@@ -468,25 +497,19 @@ export const createMessageReadTool = (
     const source = parseDestinationInput(input.source);
     return source ? canonicalDestination(source) : undefined;
   },
-  ...(options.refusalFor !== undefined
-    ? {
-        async refusalFor(input: JsonObject, session: Session) {
-          const source = parseDestinationInput(input.source);
-          return source ? options.refusalFor?.({ agentId: session.agent.id, sessionId: session.id, source }) : undefined;
-        },
-      }
-    : {}),
-  async execute(input: JsonObject, session: Session, context) {
-    const source = parseDestinationInput(input.source);
-    if (!source) {
-      throw new Error('message.read requires "source" as { channel, to } with non-empty strings.');
+  async refusalFor(input: JsonObject, session: Session) {
+    const refused = readInputRefusal(input, session);
+    if (refused !== undefined || options.refusalFor === undefined) {
+      return refused;
     }
+    const source = parseDestinationInput(input.source);
+    return source ? options.refusalFor({ agentId: session.agent.id, sessionId: session.id, source }) : undefined;
+  },
+  async execute(input: JsonObject, session: Session, context) {
+    const { source, thread, after, before } = readInputOf(input);
     // Images are asked for only when this host can show the model one; a
     // host that cannot gets names, as every read did before images.
     const attachImage = context?.attachImage;
-    const thread = optionalId(input, 'thread');
-    const after = optionalId(input, 'after');
-    const before = optionalId(input, 'before');
     const limit = typeof input.limit === 'number' && Number.isInteger(input.limit) && input.limit > 0
       ? Math.min(input.limit, MESSAGE_READ_MAX_LIMIT)
       : MESSAGE_READ_DEFAULT_LIMIT;

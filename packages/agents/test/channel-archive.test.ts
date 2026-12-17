@@ -70,8 +70,9 @@ test('channel.archive refuses a malformed request before the channel is asked', 
   assert.deepEqual(calls, []);
 });
 
-test('channel.archive has a refusal hook only when the host gives one, and hands it the trimmed request and the session', async () => {
-  assert.equal(archiving().tool.refusalFor, undefined);
+test('channel.archive asks the host\'s refusal hook, when it gives one, with the trimmed request and the session', async () => {
+  // Without a host hook, only the call's own input is judged early.
+  assert.equal(await archiving().tool.refusalFor!({ channel: 'slack', conversation: 'C1' }, sessionFor('blair')), undefined);
   const seen: Array<{ input: { agentId: string; channel: string; conversation: string }; session: Session }> = [];
   const tool = createChannelArchiveTool(async () => ({ conversation: 'C1', alreadyArchived: false }), {
     refusalFor: async (input, session) => {
@@ -82,7 +83,11 @@ test('channel.archive has a refusal hook only when the host gives one, and hands
   const session = sessionFor('blair');
   assert.equal(await tool.refusalFor!({ channel: ' slack ', conversation: ' C1 ' }, session), 'not that one');
   assert.equal(await tool.refusalFor!({ channel: 'slack', conversation: 'C2' }, session), undefined);
-  assert.equal(await tool.refusalFor!({ channel: 'slack', conversation: '  ' }, session), undefined, 'a malformed call is left to execute');
+  // A malformed call gets execute's own refusal, and never reaches the host.
+  assert.equal(
+    await tool.refusalFor!({ channel: 'slack', conversation: '  ' }, session),
+    'channel.archive requires "conversation", the id of the channel to archive.',
+  );
   assert.deepEqual(seen.map(({ input }) => input), [
     { agentId: 'blair', channel: 'slack', conversation: 'C1' },
     { agentId: 'blair', channel: 'slack', conversation: 'C2' },
