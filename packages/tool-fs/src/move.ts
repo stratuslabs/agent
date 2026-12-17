@@ -159,12 +159,12 @@ const resolveMoveSource = async (
 /**
  * Whether `target`, a name in the source's own folder, reaches the entry
  * at `source` only because the filesystem doesn't tell the two spellings
- * apart: a rename that changes the case of a name, or its Unicode form,
- * where case is folded, as macOS folds it by default. The new spelling
- * then looks like an existing destination, because it is the file being
- * renamed. The folder's listing settles it: an entry listed under exactly
- * that name is another name for the file (a hard link), which rename(2)
- * would leave in place and report as done, so that one still exists.
+ * apart: a rename that changes the case of a name where case is folded,
+ * as macOS folds it by default. The new spelling then looks like an
+ * existing destination, because it is the file being renamed. The
+ * folder's listing settles it: an entry listed under exactly that name is
+ * another name for the file (a hard link), which rename(2) would leave in
+ * place and report as done, so that one still exists.
  */
 const respells = async (source: ResolvedPath, target: string): Promise<boolean> => {
   try {
@@ -258,9 +258,17 @@ export const createMoveTool = (
     // Where the entry goes: the resolved destination, except for a new
     // spelling of the entry's own name on a filesystem that folds case,
     // which resolves to the entry as it is spelled now (see `respells`).
-    const spelled = path.join(path.dirname(source.path), path.basename(path.normalize(expandHome(toRequested, move.settings.home))));
+    // The destination's folder is resolved on its own, because the
+    // destination itself resolves through a link to wherever that points.
+    // Only a name with one Unicode form is respelled: HFS+ stores the
+    // other kind decomposed, so the labels carried under the name as
+    // asked would not be found under the name it reads back as.
+    const name = path.basename(path.normalize(expandHome(toRequested, move.settings.home)));
+    const spelled = path.join(path.dirname(source.path), name);
     const respelled = destination.exists
-      && path.dirname(destination.path) === path.dirname(source.path)
+      && name.normalize('NFC') === name.normalize('NFD')
+      && (await resolveWithinRoots(move.settings.roots, path.dirname(toRequested), { home: move.settings.home })
+        .then((folder) => folder.path === path.dirname(source.path), () => false))
       && (await respells(source, spelled));
     const target = respelled ? spelled : destination.path;
 
@@ -429,10 +437,8 @@ export const createMoveTool = (
       }
       // A filesystem that folds case may also take the respelling as a
       // rename of a name onto itself, which POSIX lets succeed while
-      // changing nothing. The listing says which spelling it kept, compared
-      // in one Unicode form because HFS+ lists every name decomposed.
-      const spelling = path.basename(target).normalize();
-      if (respelled && !(await readdir(destinationParent)).some((entry) => entry.normalize() === spelling)) {
+      // changing nothing. The listing says which spelling it kept.
+      if (respelled && !(await readdir(destinationParent)).includes(path.basename(target))) {
         throw new Error(
           `${source.path} was not renamed: this filesystem treats ${path.basename(target)} as the name it already has and kept the old spelling.`,
         );

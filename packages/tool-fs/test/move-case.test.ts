@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -79,21 +79,27 @@ test('a rename that changes only the case of a name renames it, where the filesy
   assert.deepEqual(await readdir(path.join(root, 'Drafts')), ['a.md']);
 });
 
-test('a name written decomposed is respelled with a capital in the composed form', async (t) => {
+test('a name with an accent is not respelled, since HFS+ would store it in another form than its labels', async (t) => {
   const { base, root, tools } = await home();
   if (!(await foldsCase(base))) {
     t.skip('this filesystem tells names apart by case');
     return;
   }
-  // As a Mac can store it (e + combining acute), renamed as a model writes it.
-  await writeFile(path.join(root, 'cafe\u0301.md'), 'menu');
+  await writeFile(path.join(root, 'caf\u00e9.md'), 'menu');
 
-  await run(tools, 'fs.move', { from: 'cafe\u0301.md', to: 'Caf\u00e9.md' });
+  await assert.rejects(run(tools, 'fs.move', { from: 'caf\u00e9.md', to: 'Caf\u00e9.md' }), /already exists/);
+  assert.deepEqual(await readdir(root), ['caf\u00e9.md']);
+});
 
-  const [only, ...rest] = await readdir(root);
-  assert.deepEqual(rest, []);
-  assert.equal(only?.normalize(), 'Caf\u00e9.md');
-  assert.equal(await readFile(path.join(root, 'Caf\u00e9.md'), 'utf8'), 'menu');
+test('a link elsewhere to the file, under the new spelling, is an existing destination and not a respelling', async () => {
+  const { root, tools } = await home();
+  await writeFile(path.join(root, 'readme.md'), 'hello');
+  await mkdir(path.join(root, 'other'));
+  await symlink('../readme.md', path.join(root, 'other', 'README.md'));
+
+  await assert.rejects(run(tools, 'fs.move', { from: 'readme.md', to: 'other/README.md' }), /already exists/);
+  assert.deepEqual((await readdir(root)).sort(), ['other', 'readme.md']);
+  assert.equal((await lstat(path.join(root, 'other', 'README.md'))).isSymbolicLink(), true);
 });
 
 test('a respelled file keeps its label under the new spelling', async (t) => {
