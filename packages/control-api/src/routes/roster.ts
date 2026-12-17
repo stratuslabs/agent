@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  chosenAgentName,
   formatSoul,
   isValidAgentId,
   parseSoul,
@@ -216,7 +217,8 @@ export const rosterRoutes: Route[] = [
     async handler(context) {
       const body = await readJsonObject(context.request);
       const instructions = requireString(body, 'instructions');
-      const name = optionalString(body, 'name');
+      // Spaces alone are no name, like an empty string: one is generated.
+      const name = optionalString(body, 'name')?.trim();
       const provider = optionalString(body, 'provider');
       const model = optionalString(body, 'model');
       if (provider !== undefined) {
@@ -290,6 +292,18 @@ export const rosterRoutes: Route[] = [
           if (provider !== undefined && provider.length > 0) {
             validateProvider(provider, 'provider');
           }
+          // A rename is written trimmed. A blank one is refused, not taken
+          // as "generate one": the soul would read back with a name nobody
+          // chose, and an absent key already keeps the current name.
+          const requestedName = optionalString(body, 'name');
+          let name: string | undefined;
+          if (requestedName !== undefined) {
+            try {
+              name = chosenAgentName(requestedName);
+            } catch (error) {
+              throw new ApiError(400, 'invalid_body', error instanceof Error ? error.message : String(error));
+            }
+          }
           // The same shape as a pin: absent keeps the soul's, an empty string
           // clears it back to the config's or the default, and only a tag is
           // written. Rebuilt from fields, a soul that lost this key would move
@@ -314,7 +328,7 @@ export const rosterRoutes: Route[] = [
             ...kept,
             agent: {
               ...(listens === undefined ? current.agent : currentAgent),
-              ...(optionalString(body, 'name') !== undefined ? { name: optionalString(body, 'name') as string } : {}),
+              ...(name !== undefined ? { name } : {}),
               ...(optionalString(body, 'instructions') !== undefined
                 ? { instructions: optionalString(body, 'instructions') as string }
                 : {}),

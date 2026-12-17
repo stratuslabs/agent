@@ -137,6 +137,70 @@ test('a line break in a name, model or list entry is the client\'s error, and no
   }
 });
 
+test('a chosen name is kept without the spaces around it, and a rename to a blank name is refused', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: anthropic\n---\n\nYou are Ava.\n');
+  const harness = await startApi({ home });
+  try {
+    const agentsDir = path.join(home, '.stratus', 'agents');
+    const created = await harness.call('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '  Scout  ', instructions: 'You research things.' }),
+    });
+    assert.equal(created.status, 201);
+    const { agent, soulPath } = await json<{ agent: { id: string; name: string }; soulPath: string }>(created);
+    assert.equal(agent.name, 'Scout');
+    assert.match(await readFile(soulPath, 'utf8'), /^---\nname: Scout\n/);
+    // The id is taken now, so this one is made on a second try, with the
+    // same name as written.
+    const again = await harness.call('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '  Scout  ', instructions: 'You research things too.' }),
+    });
+    assert.equal(again.status, 201);
+    const second = await json<{ agent: { id: string; name: string } }>(again);
+    assert.match(second.agent.id, /^scout-[a-z0-9]+$/);
+    assert.equal(second.agent.name, 'Scout');
+
+    // Like an empty one: no name, so one is generated, never a blank one.
+    const unnamed = await harness.call('/api/v1/agents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: '   ', instructions: 'You research things.' }),
+    });
+    assert.equal(unnamed.status, 201);
+    const generated = await json<{ agent: { id: string; name: string } }>(unnamed);
+    assert.notEqual(generated.agent.name.trim(), '');
+    assert.equal(generated.agent.name, generated.agent.name.trim());
+
+    const original = await readFile(path.join(agentsDir, 'ava.md'), 'utf8');
+    for (const name of ['', '   ', '\u3000']) {
+      const edited = await harness.call('/api/v1/agents/ava', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      assert.equal(edited.status, 400, JSON.stringify(name));
+      const { error } = await json<{ error: { code: string; message: string } }>(edited);
+      assert.equal(error.code, 'invalid_body');
+      assert.match(error.message, /name can't be blank/);
+      assert.equal(await readFile(path.join(agentsDir, 'ava.md'), 'utf8'), original, JSON.stringify(name));
+    }
+
+    const renamed = await harness.call('/api/v1/agents/ava', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: ' Ava Smith ' }),
+    });
+    assert.equal(renamed.status, 200);
+    assert.match(await readFile(path.join(agentsDir, 'ava.md'), 'utf8'), /^---\nname: Ava Smith\n/);
+  } finally {
+    await harness.stop();
+  }
+});
+
 test('editing a soul round-trips through the parser and refuses an id change', async () => {
   const home = await newHome();
   await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: anthropic\n---\n\nYou are Ava.\n');

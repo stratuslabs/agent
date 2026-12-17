@@ -8,6 +8,7 @@ import {
   isValidDelegateEntry,
   agentIdWithSuffix,
   generatedIdSuffix,
+  chosenAgentName,
 } from './identity.ts';
 
 export interface DefineAgentInput {
@@ -26,8 +27,9 @@ export interface DefineAgentInput {
   /**
    * This definition is being created, and its id will be written into the
    * soul, so an id derived from `name` keeps the name's accented letters
-   * (`Zoë` → `zoe`; see `mintedSlug`). Leave it off when loading: a soul
-   * without `id:` derives the same id it always has.
+   * (`Zoë` → `zoe`; see `mintedSlug`), and a chosen name is trimmed and
+   * may not be blank (see `chosenAgentName`). Leave it off when loading: a
+   * soul without `id:` derives the same id it always has.
    */
   mint?: boolean;
 }
@@ -39,7 +41,11 @@ export interface DefineAgentInput {
  */
 export const defineAgent = (input: DefineAgentInput = {}): AgentDefinition => {
   const nameWasGenerated = input.name === undefined;
-  const name = input.name ?? generateAgentName(input.seed);
+  // Trimmed, and refused when blank, only as the name is written: a loaded
+  // soul without `id:` keys its state by the id its name derives.
+  const name = input.name === undefined
+    ? generateAgentName(input.seed)
+    : input.mint === true ? chosenAgentName(input.name) : input.name;
   // Only an explicit id is checked: a derived one comes out of slugify,
   // which cannot produce anything unsafe.
   if (input.id === '*') {
