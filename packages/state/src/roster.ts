@@ -177,6 +177,8 @@ export const claimSoulFile = async (
     ...(input.name ? { name: input.name } : {}),
     instructions: input.instructions,
     tools: [...EVERY_TOOL],
+    // Written into the soul below, so minted: `Zoë` is `zoe`, not `zo`.
+    mint: true,
   });
   const baseId = agent.id;
   for (;;) {

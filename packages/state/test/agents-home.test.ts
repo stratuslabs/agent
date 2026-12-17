@@ -164,6 +164,19 @@ test('stratus agent new writes the soul into the agent\'s folder, and the roster
   assert.match((await loadRosterSouls(env))[0]?.soul.agent.instructions ?? '', /You remain/);
 });
 
+test('a new agent named with an accent gets an id that keeps the letter', async () => {
+  // Setup, `agent new` and the control API all mint through here, and the
+  // id names the soul file and every per-agent folder: `Zoë` used to be `zo`.
+  const home = await newHome();
+  const env = { homeDir: home, processEnv: {} };
+  const { agent, soulPath } = await claimSoulFile(env, { name: 'Zoë', instructions: 'Be useful.' }, (a) => soulText(a.id), () => {});
+
+  assert.equal(agent.id, 'zoe');
+  assert.equal(agent.name, 'Zoë');
+  assert.equal(soulPath, path.join(agentsDirPath(env), 'zoe.md'));
+  assert.deepEqual((await loadRosterSouls(env)).map((entry) => entry.soul.agent.id), ['zoe']);
+});
+
 test('a soul file already in the agent\'s folder is a taken name, not one to overwrite', async () => {
   const home = await newHome();
   const env = { homeDir: home, processEnv: {} };

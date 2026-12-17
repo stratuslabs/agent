@@ -3,6 +3,7 @@ import {
   generateAgentName,
   generateAvatarTheme,
   slugify,
+  mintedSlug,
   isValidAgentId,
   isValidDelegateEntry,
   agentIdWithSuffix,
@@ -22,6 +23,13 @@ export interface DefineAgentInput {
   avatar?: AvatarTheme;
   /** Seed for deterministic identity generation (used in tests). */
   seed?: string;
+  /**
+   * This definition is being created, and its id will be written into the
+   * soul, so an id derived from `name` keeps the name's accented letters
+   * (`Zoë` → `zoe`; see `mintedSlug`). Leave it off when loading: a soul
+   * without `id:` derives the same id it always has.
+   */
+  mint?: boolean;
 }
 
 /**
@@ -70,7 +78,7 @@ export const defineAgent = (input: DefineAgentInput = {}): AgentDefinition => {
   // not one roster-refusing collision.
   const derived = nameWasGenerated
     ? agentIdWithSuffix(slugify(name), generatedIdSuffix(input.seed))
-    : slugify(name);
+    : input.mint === true ? mintedSlug(name) : slugify(name);
   return {
     // Derived ids are safe by construction with one exception: `constructor`
     // is a perfectly ordinary slug and an Object.prototype key, so the name

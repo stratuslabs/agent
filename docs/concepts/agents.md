@@ -508,6 +508,12 @@ as a plain slug (`blair`); a generated agent's id is also capped at 64
 characters, but a slug derived from a name you chose is used whole, because
 shortening an id moves the agent it belongs to.
 
+Setup, `stratus agent new` and the control API write the id into the soul
+they create, and there a name's accented letters read as their base letters
+(`Zoë` is `zoe`, `Bjørn` is `bjorn`). A soul you write yourself without
+`id:` keeps the plain slug, which leaves those letters out (`zo`), because
+changing how it is derived would move an existing agent's state.
+
 Creating an agent checks the id against every id the served roster holds,
 not against the filenames on disk: what the roster files *declare* (a soul
 at `renamed.md` can declare `id: blair`), the configured default soul even
