@@ -131,12 +131,29 @@ export const createSetupPrompter = (
         };
       }
       return new Promise((resolve) => {
+        // Set once the question is answered or Ctrl+C has it, so the close
+        // that follows either one is not read as the input ending.
+        let settled = false;
         readline.on('SIGINT', () => {
+          settled = true;
           readline.close();
           streams.stdout.write('\n');
           process.exit(130);
         });
+        // Ctrl+D on an empty line (or the input ending) closes readline
+        // without an answer, and the question callback never runs. Leave
+        // the way Ctrl+C does rather than strand the command on a promise
+        // nothing will settle: exit 1, since the question went unanswered.
+        readline.once('close', () => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          streams.stdout.write('\n');
+          process.exit(1);
+        });
         readline.question(prompt, (answer) => {
+          settled = true;
           readline.close();
           if (secret) {
             streams.stdout.write('\n');
