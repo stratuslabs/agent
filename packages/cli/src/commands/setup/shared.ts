@@ -6,13 +6,12 @@
  * destructures what it returns.
  */
 
-import path from 'node:path';
 import {
   loadRosterSouls,
   loadSoulFile,
   readNonEmptyString,
   readProcessEnv,
-  readWorkingDirectory,
+  soulLocation,
   type RosterEntry,
 } from '@stratusagent/state';
 import { writeWarning } from '../../io.ts';
@@ -80,7 +79,7 @@ export const createSharedSetup = ({
     if (!effectiveSoul) {
       return { entries, loaded: rosterLoaded };
     }
-    const resolved = path.resolve(readWorkingDirectory(env), effectiveSoul);
+    const resolved = soulLocation(env, effectiveSoul);
     if (entries.some((entry) => entry.path === resolved)) {
       return { entries, loaded: rosterLoaded };
     }

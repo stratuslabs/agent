@@ -5,7 +5,7 @@ import { writeNewSoulFile } from '../agents-home.ts';
 import { ConfigFileError, parseConfigText, saveConfigFile } from '../config-file.ts';
 import { selectedConfigFile } from '../config-location.ts';
 import type { StratusConfigFile } from '../config.ts';
-import { type StateEnvironment, readWorkingDirectory } from '../environment.ts';
+import type { StateEnvironment } from '../environment.ts';
 import { LEGACY_DEFAULT_AGENT_IDS } from '../home-memory.ts';
 import { loadSqlite } from '../memory-index.ts';
 import {
@@ -16,7 +16,7 @@ import {
   foldedAgentId,
   globalConfigPath,
 } from '../paths.ts';
-import { EVERY_TOOL, LEGACY_DEFAULT_AGENT_ID, loadSoulFile, stratusPersona } from '../souls.ts';
+import { EVERY_TOOL, LEGACY_DEFAULT_AGENT_ID, loadSoulFile, soulLocation, stratusPersona } from '../souls.ts';
 
 const errnoOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 
@@ -250,7 +250,7 @@ const existingClaim = async (
   for (const configSoul of configSouls) {
     // Resolved as a run resolves it, and kept that way: it may be written
     // into the other config as that one's default.
-    const soulPath = path.resolve(readWorkingDirectory(env), configSoul);
+    const soulPath = soulLocation(env, configSoul);
     const id = await stratusIdOf(soulPath);
     if (id !== undefined) {
       return { path: soulPath, id };

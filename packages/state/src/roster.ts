@@ -10,7 +10,6 @@ import { discoverActiveConfig } from './config-location.ts';
 import {
   type StateEnvironment,
   readProcessEnv,
-  readWorkingDirectory,
   readNonEmptyString,
 } from './environment.ts';
 import { writeNewSoulFile } from './agents-home.ts';
@@ -23,7 +22,7 @@ import {
 } from './provider-names.ts';
 import { type SoulPinContext, applySoulPins } from './served.ts';
 import { signedInProviders } from './runtime.ts';
-import { EVERY_TOOL, resolveConfiguredSoul, loadRosterSouls, loadSoulFile, soulSkipReason } from './souls.ts';
+import { EVERY_TOOL, resolveConfiguredSoul, loadRosterSouls, loadSoulFile, soulLocation, soulSkipReason } from './souls.ts';
 
 // ---------------------------------------------------------------------------
 // Creating a soul under an id nothing else holds
@@ -338,7 +337,7 @@ export const listAgentSummaries = async (
   const defaultSoulPath = readNonEmptyString(processEnv.STRATUS_SOUL)
     ?? (activeConfigLocation?.trusted === false ? undefined : activeConfig.soul);
   const resolvedDefaultSoul = defaultSoulPath
-    ? path.resolve(readWorkingDirectory(env), defaultSoulPath)
+    ? soulLocation(env, defaultSoulPath)
     : undefined;
 
   const summaries: AgentSummary[] = [];

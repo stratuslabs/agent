@@ -313,6 +313,7 @@ export {
   resolveSoulPath,
   resolveSoul,
   resolveConfiguredSoul,
+  soulLocation,
   loadSoulFile,
   grantSoulCredential,
   replaceSoulFile,

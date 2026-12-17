@@ -392,7 +392,7 @@ export interface StratusConfigFile {
   baseUrl?: string;
   apiKeyEnv?: string;
   systemPrompt?: string;
-  /** Path to a soul file, resolved relative to the working directory. */
+  /** Path to a soul file: a leading `~` is the home directory, anything else relative is resolved against the working directory. */
   soul?: string;
   /** Model to retry with when the default model errors mid-run. */
   fallbackModel?: string;
