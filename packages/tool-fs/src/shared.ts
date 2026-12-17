@@ -1,7 +1,8 @@
 /*
  * What the fs tools share: the settings each call resolves from its session
  * (roots, caps, home), input checks, the refusals that hold whatever the
- * roots allow (paths the host protects, and git's configuration), and the
+ * roots allow (paths the host protects, and git's configuration), the
+ * gated tools' answer to a call they will refuse before anyone is asked, and the
  * per-key serializer that `fs.read`, `fs.write` and `fs.move` queue their
  * ledger work on.
  */
@@ -56,6 +57,30 @@ export const requireString = (input: JsonObject, key: string): string => {
     throw new Error(`${key} is required and must be a string.`);
   }
   return value;
+};
+
+/**
+ * A gated fs tool's `refusalFor`: the refusal its `execute` gives this
+ * call's paths, or nothing. `fs.write` and `fs.move` are asked about first,
+ * and a person asked about a path outside the roots, or one the host
+ * protects, has said yes for nothing and is asked again for the fixed
+ * call. `check` makes execute's own path checks, in its order, so the text
+ * is the same, and execute still makes them.
+ *
+ * Only the tool's own refusals answer. An error with a system code (a
+ * lookup that failed, a file not there yet) is not one: it may not hold by
+ * the time a person answers, so execute decides it then.
+ */
+export const pathRefusalOf = async (check: () => Promise<unknown>): Promise<string | undefined> => {
+  try {
+    await check();
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof Error) || typeof (error as NodeJS.ErrnoException).code === 'string') {
+      return undefined;
+    }
+    return error.message;
+  }
 };
 
 /**

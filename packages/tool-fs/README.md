@@ -57,6 +57,8 @@ Under the default `approvals.posture: "open"` a `gated` call runs without asking
 | `fs.write` | `gated` | `interactive` asks at the terminal, `remote` asks in Slack, `headless` refuses. Writing where other people read is the thing worth a person's attention. An overwrite the system refuses partway (a full disk, a file-size limit) puts the file's original content back, for a file up to 16 MiB, and the error says so; past that, or for a file it may write but not read, the error says the original is lost and how much of the new content the file holds. A new file is left empty. A crash in the middle of a write is not covered. |
 | `fs.move` | `gated` | Same as `fs.write`. Moves or renames a file or directory inside the roots (both ends checked), never overwrites, never moves a symlink, and carries provenance labels to the new path — see below. |
 
+A write or move that no approval could let through (a path outside the roots, one the host protects, git configuration, the provenance ledger) is refused before anyone is asked, with the same reason the tool gives after an approval. A file that isn't there yet is not one of those: it may be by the time someone answers, so that is still decided when the call runs.
+
 ## Settings
 
 | Key | Default | What |

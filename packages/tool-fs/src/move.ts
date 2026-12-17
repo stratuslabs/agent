@@ -10,6 +10,7 @@ import {
   isTaintedTrust,
   type JsonObject,
   leastTrusted,
+  type Session,
   sessionTrustOf,
   type Tool,
   type TrustLevel,
@@ -19,6 +20,7 @@ import type { LedgerGuard, ProtectedPathGuard, TaintedWriteLedger } from '@strat
 import { type ResolvedPath, resolveWithinRoots } from './paths.ts';
 import {
   type KeyedSerializer,
+  pathRefusalOf,
   refuseGitConfig,
   refuseProtected,
   relativeTo,
@@ -154,6 +156,57 @@ const resolveMoveSource = async (
   };
 };
 
+const refuseLedger = (target: string): Error =>
+  new Error(`${target} is or holds the filesystem provenance ledger, which fs.move does not move.`);
+
+/** The two entries a move names, resolved within the roots, in execute's order. */
+const resolveMove = async (config: JsonObject, input: JsonObject, session: Session) => {
+  const settings = settingsFor(config, session);
+  const fromRequested = requireString(input, 'from');
+  const toRequested = requireString(input, 'to');
+  const source = await resolveMoveSource(settings.roots, fromRequested, settings.home);
+  const destination = await resolveWithinRoots(settings.roots, toRequested, { home: settings.home, allowMissing: true });
+  return { settings, fromRequested, toRequested, source, destination };
+};
+
+/**
+ * What no approval changes about a resolved move. The ledger, and any
+ * directory holding one, never moves: the ledger is found by its place in
+ * the workspace, so a moved ledger is a lost one and every file it
+ * labelled would read as the agent's own. A directory holding something
+ * the host protects is refused for the same reason a read of it is.
+ */
+const refuseGuarded = async (
+  move: Awaited<ReturnType<typeof resolveMove>>,
+  ledgerView: () => Promise<LedgerView>,
+  isProtected: () => Promise<ProtectedPathGuard>,
+  protectedHolders: () => Promise<string[]>,
+): Promise<void> => {
+  const { settings, fromRequested, toRequested, source, destination } = move;
+  await refuseProtected(isProtected, source, fromRequested);
+  await refuseProtected(isProtected, destination, toRequested);
+  refuseGitConfig(source, fromRequested, settings.home);
+  refuseGitConfig(destination, toRequested, settings.home, { receivesTree: true });
+  const view = await ledgerView();
+  if (await view.guard(source.path, source.identity)) {
+    throw refuseLedger(source.path);
+  }
+  if (await view.guard(destination.path, destination.identity)) {
+    throw refuseLedger(destination.path);
+  }
+  if (source.kind === 'directory') {
+    if (view.holders.some((held) => isAtOrUnder(source.path, held))) {
+      throw refuseLedger(source.path);
+    }
+    const guarded = (await protectedHolders()).find((held) => isAtOrUnder(source.path, held));
+    if (guarded !== undefined) {
+      throw new Error(
+        `Refusing ${fromRequested}: it holds ${guarded}, which Stratus keeps from every agent whatever its roots allow.`,
+      );
+    }
+  }
+};
+
 export const createMoveTool = (
   config: JsonObject,
   ledger: TaintedWriteLedger,
@@ -175,44 +228,15 @@ export const createMoveTool = (
     },
     required: ['from', 'to'],
   },
+  refusalFor: (input, session) => pathRefusalOf(async () =>
+    refuseGuarded(await resolveMove(config, input, session), ledgerView, isProtected, protectedHolders)),
   async execute(input, session) {
-    const settings = settingsFor(config, session);
-    const fromRequested = requireString(input, 'from');
-    const toRequested = requireString(input, 'to');
-    const source = await resolveMoveSource(settings.roots, fromRequested, settings.home);
-    const destination = await resolveWithinRoots(settings.roots, toRequested, { home: settings.home, allowMissing: true });
+    const move = await resolveMove(config, input, session);
+    const { fromRequested, toRequested, source, destination } = move;
 
-    // Refused before anything is recorded or created. The ledger, and any
-    // directory holding one, never moves: the ledger is found by its place in
-    // the workspace, so a moved ledger is a lost one and every file it
-    // labelled would read as the agent's own. A directory holding something
-    // the host protects is refused for the same reason a read of it is.
-    const refuseLedger = (target: string): Error =>
-      new Error(`${target} is or holds the filesystem provenance ledger, which fs.move does not move.`);
-    const checkGuards = async (): Promise<void> => {
-      await refuseProtected(isProtected, source, fromRequested);
-      await refuseProtected(isProtected, destination, toRequested);
-      refuseGitConfig(source, fromRequested, settings.home);
-      refuseGitConfig(destination, toRequested, settings.home, { receivesTree: true });
-      const view = await ledgerView();
-      if (await view.guard(source.path, source.identity)) {
-        throw refuseLedger(source.path);
-      }
-      if (await view.guard(destination.path, destination.identity)) {
-        throw refuseLedger(destination.path);
-      }
-      if (source.kind === 'directory') {
-        if (view.holders.some((held) => isAtOrUnder(source.path, held))) {
-          throw refuseLedger(source.path);
-        }
-        const guarded = (await protectedHolders()).find((held) => isAtOrUnder(source.path, held));
-        if (guarded !== undefined) {
-          throw new Error(
-            `Refusing ${fromRequested}: it holds ${guarded}, which Stratus keeps from every agent whatever its roots allow.`,
-          );
-        }
-      }
-    };
+    // Refused before anything is recorded or created, and again just
+    // before the rename (see `refuseGuarded`).
+    const checkGuards = (): Promise<void> => refuseGuarded(move, ledgerView, isProtected, protectedHolders);
     // `exists` from the resolver misses a dangling symlink, which realpath
     // reports as missing and rename would silently replace.
     const refuseExisting = async (): Promise<void> => {

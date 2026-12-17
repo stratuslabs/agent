@@ -7,18 +7,53 @@ import { constants } from 'node:fs';
 import { type FileHandle, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
-import { isTaintedTrust, type JsonObject, sessionTrustOf, type Tool } from '@stratusagent/core';
+import { isTaintedTrust, type JsonObject, type Session, sessionTrustOf, type Tool } from '@stratusagent/core';
 import type { LedgerGuard, ProtectedPathGuard, TaintedWriteLedger } from '@stratusagent/plugins';
 
 import { openContained, resolveWithinRoots } from './paths.ts';
 import {
   type KeyedSerializer,
+  pathRefusalOf,
   refuseGitConfig,
   refuseProtected,
   relativeTo,
   requireString,
   settingsFor,
 } from './shared.ts';
+
+const ledgerRefusal = (target: string): Error =>
+  new Error(`${target} is the filesystem provenance ledger, which fs.write does not edit.`);
+
+/**
+ * The file a write lands on, refused when no approval could let it: a path
+ * outside the roots, one the host protects, git's configuration, or the
+ * provenance ledger. Execute's first step, and the whole of `refusalFor`.
+ */
+const writeTarget = async (
+  config: JsonObject,
+  input: JsonObject,
+  session: Session,
+  isLedger: () => Promise<LedgerGuard>,
+  isProtected: () => Promise<ProtectedPathGuard>,
+) => {
+  const settings = settingsFor(config, session);
+  const requested = requireString(input, 'path');
+  const resolved = await resolveWithinRoots(settings.roots, requested, {
+    home: settings.home,
+    allowMissing: true,
+  });
+  await refuseProtected(isProtected, resolved, requested);
+  refuseGitConfig(resolved, requested, settings.home);
+
+  // The ledger is the daemon's record of what this agent wrote while
+  // tainted. An agent whose roots cover its own workspace could otherwise
+  // rewrite that record through this very tool — the attack writing its
+  // own permission slip — so the one file the tool never writes is it.
+  if (await (await isLedger())(resolved.path, resolved.identity)) {
+    throw ledgerRefusal(resolved.path);
+  }
+  return { settings, requested, resolved };
+};
 
 export const createWriteTool = (
   config: JsonObject,
@@ -42,26 +77,10 @@ export const createWriteTool = (
     },
     required: ['path', 'content'],
   },
+  refusalFor: (input, session) => pathRefusalOf(() => writeTarget(config, input, session, isLedger, isProtected)),
   async execute(input, session) {
-    const settings = settingsFor(config, session);
-    const requested = requireString(input, 'path');
+    const { settings, requested, resolved } = await writeTarget(config, input, session, isLedger, isProtected);
     const content = typeof input.content === 'string' ? input.content : '';
-    const resolved = await resolveWithinRoots(settings.roots, requested, {
-      home: settings.home,
-      allowMissing: true,
-    });
-    await refuseProtected(isProtected, resolved, requested);
-    refuseGitConfig(resolved, requested, settings.home);
-
-    // The ledger is the daemon's record of what this agent wrote while
-    // tainted. An agent whose roots cover its own workspace could otherwise
-    // rewrite that record through this very tool — the attack writing its
-    // own permission slip — so the one file the tool never writes is it.
-    const ledgerRefusal = (target: string): Error =>
-      new Error(`${target} is the filesystem provenance ledger, which fs.write does not edit.`);
-    if (await (await isLedger())(resolved.path, resolved.identity)) {
-      throw ledgerRefusal(resolved.path);
-    }
 
     // The directories a write would create, deepest last. A directory's
     // name is text the writing session chose too, and a listing shows it,
