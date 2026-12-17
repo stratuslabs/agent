@@ -204,6 +204,8 @@ export const runAgentNew = async (
     ...(command.name ? { name: command.name } : {}),
     ...(command.instructions ? { instructions: command.instructions } : {}),
     tools: [...EVERY_TOOL],
+    // Each format prints the id the soul will carry as `id:`, so minted.
+    mint: true,
   });
 
   if (command.format === 'json') {

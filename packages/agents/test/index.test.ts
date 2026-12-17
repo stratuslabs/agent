@@ -915,6 +915,45 @@ test('the length bound applies to minted ids, never to keyed ones', async () => 
   assert.throws(() => defineAgent({ name: 'Ava', id: `../../${overLong}` }), /Invalid agent id/);
 });
 
+test('a minted id keeps a name\'s accented letters, while a soul without an id derives it as it always has', () => {
+  // Minting is the moment an id is created and written into the soul, so
+  // nothing is keyed to it yet: a letter with an accent is read as its
+  // base letter rather than cut out of the id.
+  const minted = (name: string): string => defineAgent({ name, mint: true }).id;
+  assert.equal(minted('Zoë'), 'zoe');
+  assert.equal(minted('Café Bot'), 'cafe-bot');
+  assert.equal(minted('José Núñez'), 'jose-nunez');
+  assert.equal(minted('Ünïcødé'), 'unicode');
+  // The Latin letters Unicode doesn't decompose.
+  assert.equal(minted('Bjørn'), 'bjorn');
+  assert.equal(minted('Straße'), 'strasse');
+  assert.equal(minted('Æsir Œuvre'), 'aesir-oeuvre');
+  assert.equal(minted('Łukasz Đorđe'), 'lukasz-dorde');
+  assert.equal(minted('Þór'), 'thor');
+  // Turkish İ lowercases to i plus a combining dot; folded first, it is i.
+  assert.equal(minted('İlker'), 'ilker');
+  // Compatibility forms read as what they show.
+  assert.equal(minted('Ｂｌａｉｒ ﬁx'), 'blair-fix');
+
+  // An ASCII name mints exactly what it always has.
+  for (const name of ['Blair', 'Ops Bot 2', 'blair/../x', '  Blair  ']) {
+    assert.equal(minted(name), defineAgent({ name }).id, name);
+  }
+  // A name with no Latin letters at all still falls back to `agent`.
+  assert.equal(minted('日本'), 'agent');
+  // The Object.prototype fallback still applies to a minted slug.
+  assert.match(minted('Cönstructor'), /^constructor-[a-z0-9]+$/);
+  assert.equal(isValidAgentId(minted('Cönstructor')), true);
+  // An explicit id is never re-derived.
+  assert.equal(defineAgent({ name: 'Zoë', id: 'zo', mint: true }).id, 'zo');
+
+  // Loading is not minting. A hand-written soul with no `id:` has had its
+  // id derived the old way in every release, and that id keys its
+  // sessions, memory and credentials, so folding it now would move them.
+  assert.equal(defineAgent({ name: 'Zoë' }).id, 'zo');
+  assert.equal(parseSoul('---\nname: Zoë\n---\nHi').agent.id, 'zo');
+});
+
 test('a session id may open a conversation only when it is a single addressable segment', () => {
   // The ids in circulation: colon-joined addresses from the dashboard, the
   // channel adapters, and the CLI. Every one of them has to stay valid, and

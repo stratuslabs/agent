@@ -82,6 +82,30 @@ export const slugify = (name: string): string =>
     // The line above leaves at most one hyphen in a row.
     .replace(/^-|-$/g, '') || 'agent';
 
+// The Latin letters Unicode gives no decomposition, so dropping marks alone
+// would still cut them out of an id.
+const UNDECOMPOSED_LATIN: Readonly<Record<string, string>> = {
+  ß: 'ss', ẞ: 'ss', æ: 'ae', Æ: 'ae', œ: 'oe', Œ: 'oe', ø: 'o', Ø: 'o',
+  đ: 'd', Đ: 'd', ð: 'd', Ð: 'd', ł: 'l', Ł: 'l', þ: 'th', Þ: 'th', ı: 'i',
+};
+const UNDECOMPOSED_LATIN_PATTERN = new RegExp(`[${Object.keys(UNDECOMPOSED_LATIN).join('')}]`, 'g');
+
+/**
+ * The slug an id is *minted* from: the name's letters read as their base
+ * letters first (`Zoë` → `zoe`, `Bjørn` → `bjorn`), where `slugify` alone
+ * cuts every accented letter (`zo`, `bj-rn`). An ASCII name slugs exactly
+ * as `slugify` does.
+ *
+ * Only for an id written into the soul as it is created. A soul without
+ * `id:` derives its id with `slugify` on every load, and that id already
+ * keys its sessions, memory and credentials, so it keeps the old rule.
+ */
+export const mintedSlug = (name: string): string =>
+  slugify(name
+    .normalize('NFKD')
+    .replace(/\p{M}+/gu, '')
+    .replace(UNDECOMPOSED_LATIN_PATTERN, (letter) => UNDECOMPOSED_LATIN[letter] ?? letter));
+
 /**
  * The shape an id is *minted* in: lowercase alphanumerics and internal
  * hyphens, starting with an alphanumeric. Everything `slugify` produces

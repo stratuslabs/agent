@@ -98,7 +98,7 @@ import {
   stateFilePath,
   validateSkillDirectory,
 } from '@stratusagent/state';
-import { loadStratusSkill, STRATUS_SKILL_PATH } from '@stratusagent/agents';
+import { loadStratusSkill, parseSoul, STRATUS_SKILL_PATH } from '@stratusagent/agents';
 import { SESSION_TAINTED_BY_METADATA_KEY, SESSION_TRUST_METADATA_KEY } from '@stratusagent/core';
 import type { Session, Tool } from '@stratusagent/core';
 import { BUNDLED_PLUGIN_INDEX } from '../src/plugin-index.ts';
@@ -2203,6 +2203,26 @@ test('runCli agent new renders a ready-to-run soul file', async () => {
   assert.match(output.stdout, /model: claude-opus-5-5\n/);
   assert.match(output.stdout, /Be kind\./);
   assert.equal(output.stderr, '');
+});
+
+test('agent new mints an id that keeps the name\'s accented letters, in every format', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-soul-home-'));
+  const run = async (...extra: string[]): Promise<string> => {
+    const { streams, output } = createStreams();
+    assert.equal(await runCli({
+      argv: ['agent', 'new', '--name', 'Zoë Café', ...extra],
+      streams,
+      env: { cwd: home, homeDir: home, processEnv: {} },
+    }), 0);
+    return output.stdout;
+  };
+
+  const soul = await run('--format', 'soul');
+  assert.match(soul, /^id: zoe-cafe$/m);
+  assert.match(soul, /^name: Zoë Café$/m);
+  assert.equal(parseSoul(soul).agent.id, 'zoe-cafe');
+  assert.equal((JSON.parse(await run('--format', 'json')) as { id: string }).id, 'zoe-cafe');
+  assert.match(await run(), /^ {2}id {6}zoe-cafe$/m);
 });
 
 test('agent new --format soul pins the provider this machine runs on, so the soul runs here', async () => {
