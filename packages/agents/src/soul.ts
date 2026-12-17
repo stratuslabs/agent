@@ -248,7 +248,7 @@ export const suggestedDelegatesEdit = (value: string): string => {
   if (!value.includes("'")) {
     return `delegates: ['${value}']`;
   }
-  return `a delegates: list with the line "- ${writeScalar(value)}"`;
+  return `a delegates: list with the line "- ${writeScalar(value, 'delegates entry')}"`;
 };
 
 /**
@@ -315,13 +315,13 @@ export const parseSoul = (source: string, options: ParseSoulOptions = {}): Parse
 };
 
 export const formatSoul = (soul: ParsedSoul): string => {
-  const lines: string[] = ['---', `name: ${writeScalar(soul.agent.name)}`, `id: ${writeScalar(soul.agent.id)}`];
+  const lines: string[] = ['---', `name: ${writeScalar(soul.agent.name, 'name')}`, `id: ${writeScalar(soul.agent.id, 'id')}`];
 
   if (soul.provider) {
-    lines.push(`provider: ${writeScalar(soul.provider)}`);
+    lines.push(`provider: ${writeScalar(soul.provider, 'provider')}`);
   }
   if (soul.model) {
-    lines.push(`model: ${writeScalar(soul.model)}`);
+    lines.push(`model: ${writeScalar(soul.model, 'model')}`);
   }
   if (soul.agent.listens) {
     lines.push(`listens: ${soul.agent.listens}`);
@@ -335,10 +335,10 @@ export const formatSoul = (soul: ParsedSoul): string => {
   if (soul.front) {
     lines.push('front:');
     if (soul.ignoredFront?.model !== undefined) {
-      lines.push(`  model: ${writeScalar(soul.ignoredFront.model)}`);
+      lines.push(`  model: ${writeScalar(soul.ignoredFront.model, 'front model')}`);
     }
     if (soul.ignoredFront?.provider !== undefined) {
-      lines.push(`  provider: ${writeScalar(soul.ignoredFront.provider)}`);
+      lines.push(`  provider: ${writeScalar(soul.ignoredFront.provider, 'front provider')}`);
     }
     if (soul.front.effort) {
       lines.push(`  effort: ${soul.front.effort}`);
@@ -351,7 +351,7 @@ export const formatSoul = (soul: ParsedSoul): string => {
       } else {
         lines.push('  tools:');
         for (const tool of soul.front.tools) {
-          lines.push(`    - ${writeScalar(tool)}`);
+          lines.push(`    - ${writeScalar(tool, 'front tools entry')}`);
         }
       }
     }
@@ -365,7 +365,7 @@ export const formatSoul = (soul: ParsedSoul): string => {
     if (values && values.length > 0) {
       lines.push(`${key}:`);
       for (const value of values) {
-        lines.push(`  - ${writeScalar(value)}`);
+        lines.push(`  - ${writeScalar(value, `${key} entry`)}`);
       }
     } else if (key === 'tools' && values !== undefined) {
       // Kept, unlike the other lists: an omitted `tools:` is the safe

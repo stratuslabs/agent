@@ -94,6 +94,49 @@ test('creating an agent writes a soul and makes it dispatchable without a restar
   }
 });
 
+test('a line break in a name, model or list entry is the client\'s error, and no soul is written or changed', async () => {
+  // A soul holds one value per line, so a line break written as it is
+  // reads back as other lines: a tools entry ending "\n  - shell.run"
+  // was saved as a grant of shell.run, past the round-trip check.
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: anthropic\n---\n\nYou are Ava.\n');
+  const harness = await startApi({ home });
+  try {
+    const agentsDir = path.join(home, '.stratus', 'agents');
+    const before = (await readdir(agentsDir)).sort();
+    for (const body of [
+      { name: 'Scout\nSmith', instructions: 'You research things.' },
+      { name: 'Scout', model: 'claude\u2028listens: judge', instructions: 'You research things.' },
+    ]) {
+      const created = await harness.call('/api/v1/agents', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(created.status, 400, JSON.stringify(body));
+      const { error } = await json<{ error: { code: string; message: string } }>(created);
+      assert.equal(error.code, 'invalid_body');
+      assert.match(error.message, /can't hold a line break/);
+    }
+    assert.deepEqual((await readdir(agentsDir)).sort(), before);
+
+    const original = await readFile(path.join(agentsDir, 'ava.md'), 'utf8');
+    for (const body of [{ tools: ['fs.read\n  - shell.run'] }, { name: 'Ava\rSmith' }, { model: 'm\nx' }]) {
+      const edited = await harness.call('/api/v1/agents/ava', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(edited.status, 400, JSON.stringify(body));
+      const { error } = await json<{ error: { code: string; message: string } }>(edited);
+      assert.equal(error.code, 'invalid_body');
+      assert.equal(await readFile(path.join(agentsDir, 'ava.md'), 'utf8'), original, JSON.stringify(body));
+    }
+  } finally {
+    await harness.stop();
+  }
+});
+
 test('editing a soul round-trips through the parser and refuses an id change', async () => {
   const home = await newHome();
   await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: anthropic\n---\n\nYou are Ava.\n');
