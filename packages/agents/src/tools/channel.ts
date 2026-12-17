@@ -1,5 +1,7 @@
 import type { JsonObject, Session, Tool } from '@stratusagent/core';
 
+import { refusalOf } from './refusal.ts';
+
 export const CHANNEL_CREATE_TOOL_NAME = 'channel.create';
 
 /**
@@ -38,6 +40,38 @@ const optionalText = (input: JsonObject, key: string): string | undefined => {
 };
 
 /**
+ * What a `channel.create` call asks for, or the refusal of a call no
+ * approval could make work. `execute` checks it first and `refusalFor`
+ * answers with it before anyone is asked. The channel's own rules (Slack's
+ * name format) are the channel's to check, once the call runs.
+ */
+const createInputOf = (input: JsonObject) => {
+  const channel = typeof input.channel === 'string' ? input.channel.trim() : '';
+  if (!channel) {
+    throw new Error(`${CHANNEL_CREATE_TOOL_NAME} requires "channel", the channel kind (e.g. "slack").`);
+  }
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (!name) {
+    throw new Error(`${CHANNEL_CREATE_TOOL_NAME} requires a non-empty "name".`);
+  }
+  if (input.private !== undefined && typeof input.private !== 'boolean') {
+    throw new Error(`${CHANNEL_CREATE_TOOL_NAME}: "private" must be true or false.`);
+  }
+  const topic = optionalText(input, 'topic');
+  const purpose = optionalText(input, 'purpose');
+  let invite: string[] | undefined;
+  if (input.invite !== undefined && input.invite !== null) {
+    const raw = input.invite;
+    if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string' || entry.trim().length === 0)) {
+      throw new Error(`${CHANNEL_CREATE_TOOL_NAME}: "invite" must be a list of non-empty ids.`);
+    }
+    const unique = [...new Set((raw as string[]).map((entry) => entry.trim()))];
+    invite = unique.length > 0 ? unique : undefined;
+  }
+  return { channel, name, topic, purpose, invite };
+};
+
+/**
  * Create a channel and invite people and other agents to it, so an agent
  * can set up a client or project room without a person doing it by hand.
  *
@@ -73,29 +107,9 @@ export const createChannelCreateTool = (create: ConversationCreator): Tool => ({
     },
     required: ['channel', 'name'],
   },
+  refusalFor: refusalOf(createInputOf),
   async execute(input: JsonObject, session: Session) {
-    const channel = typeof input.channel === 'string' ? input.channel.trim() : '';
-    if (!channel) {
-      throw new Error(`${CHANNEL_CREATE_TOOL_NAME} requires "channel", the channel kind (e.g. "slack").`);
-    }
-    const name = typeof input.name === 'string' ? input.name.trim() : '';
-    if (!name) {
-      throw new Error(`${CHANNEL_CREATE_TOOL_NAME} requires a non-empty "name".`);
-    }
-    if (input.private !== undefined && typeof input.private !== 'boolean') {
-      throw new Error(`${CHANNEL_CREATE_TOOL_NAME}: "private" must be true or false.`);
-    }
-    const topic = optionalText(input, 'topic');
-    const purpose = optionalText(input, 'purpose');
-    let invite: string[] | undefined;
-    if (input.invite !== undefined && input.invite !== null) {
-      const raw = input.invite;
-      if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string' || entry.trim().length === 0)) {
-        throw new Error(`${CHANNEL_CREATE_TOOL_NAME}: "invite" must be a list of non-empty ids.`);
-      }
-      const unique = [...new Set((raw as string[]).map((entry) => entry.trim()))];
-      invite = unique.length > 0 ? unique : undefined;
-    }
+    const { channel, name, topic, purpose, invite } = createInputOf(input);
     const result = await create({
       agentId: session.agent.id,
       channel,
@@ -154,6 +168,11 @@ const requiredText = (tool: string, input: JsonObject, key: string, what: string
   return value;
 };
 
+const joinInputOf = (input: JsonObject) => ({
+  channel: requiredText(CHANNEL_JOIN_TOOL_NAME, input, 'channel', 'the channel kind (e.g. "slack")'),
+  conversation: requiredText(CHANNEL_JOIN_TOOL_NAME, input, 'conversation', 'the id of the channel to join'),
+});
+
 /**
  * Join an existing public channel with the agent's own app, so it can read
  * the channel and be mentioned there without a person adding it.
@@ -178,13 +197,26 @@ export const createChannelJoinTool = (join: ConversationJoiner): Tool => ({
     },
     required: ['channel', 'conversation'],
   },
+  refusalFor: refusalOf(joinInputOf),
   async execute(input: JsonObject, session: Session) {
-    const channel = requiredText(CHANNEL_JOIN_TOOL_NAME, input, 'channel', 'the channel kind (e.g. "slack")');
-    const conversation = requiredText(CHANNEL_JOIN_TOOL_NAME, input, 'conversation', 'the id of the channel to join');
+    const { channel, conversation } = joinInputOf(input);
     const result = await join({ agentId: session.agent.id, channel, conversation });
     return { joined: true, channel, conversation: result.conversation, alreadyMember: result.alreadyMember === true } as JsonObject;
   },
 });
+
+const inviteInputOf = (input: JsonObject) => {
+  const channel = requiredText(CHANNEL_INVITE_TOOL_NAME, input, 'channel', 'the channel kind (e.g. "slack")');
+  const conversation = requiredText(CHANNEL_INVITE_TOOL_NAME, input, 'conversation', 'the id of the channel to invite them to');
+  const raw = input.invite;
+  if (raw === undefined || raw === null || (Array.isArray(raw) && raw.length === 0)) {
+    throw new Error(`${CHANNEL_INVITE_TOOL_NAME}: "invite" must list at least one user or agent id.`);
+  }
+  if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string' || entry.trim().length === 0)) {
+    throw new Error(`${CHANNEL_INVITE_TOOL_NAME}: "invite" must be a list of non-empty ids.`);
+  }
+  return { channel, conversation, invite: [...new Set((raw as string[]).map((entry) => entry.trim()))] };
+};
 
 /**
  * Invite people and other agents to a channel that already exists, through
@@ -217,17 +249,9 @@ export const createChannelInviteTool = (invite: ConversationInviter): Tool => ({
     },
     required: ['channel', 'conversation', 'invite'],
   },
+  refusalFor: refusalOf(inviteInputOf),
   async execute(input: JsonObject, session: Session) {
-    const channel = requiredText(CHANNEL_INVITE_TOOL_NAME, input, 'channel', 'the channel kind (e.g. "slack")');
-    const conversation = requiredText(CHANNEL_INVITE_TOOL_NAME, input, 'conversation', 'the id of the channel to invite them to');
-    const raw = input.invite;
-    if (raw === undefined || raw === null || (Array.isArray(raw) && raw.length === 0)) {
-      throw new Error(`${CHANNEL_INVITE_TOOL_NAME}: "invite" must list at least one user or agent id.`);
-    }
-    if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string' || entry.trim().length === 0)) {
-      throw new Error(`${CHANNEL_INVITE_TOOL_NAME}: "invite" must be a list of non-empty ids.`);
-    }
-    const unique = [...new Set((raw as string[]).map((entry) => entry.trim()))];
+    const { channel, conversation, invite: unique } = inviteInputOf(input);
     const result = await invite({ agentId: session.agent.id, channel, conversation, invite: unique });
     return {
       channel,
@@ -268,6 +292,13 @@ export type ConversationArchiveRefusal = (
   session: Session,
 ) => Promise<string | undefined>;
 
+const archiveInputOf = (input: JsonObject) => ({
+  channel: requiredText(CHANNEL_ARCHIVE_TOOL_NAME, input, 'channel', 'the channel kind (e.g. "slack")'),
+  conversation: requiredText(CHANNEL_ARCHIVE_TOOL_NAME, input, 'conversation', 'the id of the channel to archive'),
+});
+
+const archiveInputRefusal = refusalOf(archiveInputOf);
+
 /**
  * Archive a channel the agent's own app created, so test and one-off
  * channels don't stay open until a person cleans them up.
@@ -297,18 +328,16 @@ export const createChannelArchiveTool = (
     },
     required: ['channel', 'conversation'],
   },
-  ...(options.refusalFor !== undefined
-    ? {
-        async refusalFor(input: JsonObject, session: Session) {
-          const channel = typeof input.channel === 'string' ? input.channel.trim() : '';
-          const conversation = typeof input.conversation === 'string' ? input.conversation.trim() : '';
-          return channel && conversation ? options.refusalFor?.({ agentId: session.agent.id, channel, conversation }, session) : undefined;
-        },
-      }
-    : {}),
+  async refusalFor(input: JsonObject, session: Session) {
+    const refused = archiveInputRefusal(input, session);
+    if (refused !== undefined || options.refusalFor === undefined) {
+      return refused;
+    }
+    const { channel, conversation } = archiveInputOf(input);
+    return options.refusalFor({ agentId: session.agent.id, channel, conversation }, session);
+  },
   async execute(input: JsonObject, session: Session) {
-    const channel = requiredText(CHANNEL_ARCHIVE_TOOL_NAME, input, 'channel', 'the channel kind (e.g. "slack")');
-    const conversation = requiredText(CHANNEL_ARCHIVE_TOOL_NAME, input, 'conversation', 'the id of the channel to archive');
+    const { channel, conversation } = archiveInputOf(input);
     const result = await archive({ agentId: session.agent.id, channel, conversation }, session);
     return { archived: true, channel, conversation: result.conversation, alreadyArchived: result.alreadyArchived === true } as JsonObject;
   },
