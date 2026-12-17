@@ -70,7 +70,9 @@ reviewer asks you at the terminal, and with no terminal it is refused.
 A terminal prompt shows the command and arguments on one line, with control
 characters and Unicode bidi controls spelled out (`\n`, `\u001b`, `\u202e`),
 since the agent wrote them: a command can't erase or reorder the prompt to
-name something other than what would run.
+name something other than what would run. In `stratus chat` at a terminal,
+only a line typed after the question appears answers it: a message you sent
+while the turn was working, typed or pasted, waits for its own turn instead.
 
 ## The review posture
 

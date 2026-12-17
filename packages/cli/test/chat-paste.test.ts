@@ -175,3 +175,41 @@ test('stratus chat turns bracketed paste on while it runs and off when it ends',
   assert.equal(process.listenerCount('exit'), exitListeners);
   assert.equal(chat.input.listenerCount('keypress'), 0);
 });
+
+test('a line typed while a turn runs waits its turn instead of answering that turn\'s approval question', async () => {
+  const chat = await chatAtTerminal(['--approvals', 'ask']);
+  await chat.until('the prompt', () => chat.stdout.includes('you ›'));
+  // The next message, typed and sent while the first turn is still working
+  // and before it has asked anything. It was meant for the agent: taken as
+  // the answer to a question the person had not seen yet, it was a no, and
+  // it never reached the agent.
+  chat.type('please use the echo tool\rand one more thing\r');
+  await chat.until('the approval question', () => chat.stderr.includes('Approve tool call demo.echo'));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.doesNotMatch(plain(chat.stdout), /denied/);
+  chat.type('y\r');
+  await chat.until('the typed message\'s own turn', () => /Prompt received: and one more thing/.test(plain(chat.stdout)));
+  chat.type('/exit\r');
+  assert.equal(await chat.running, 0, chat.stderr);
+
+  assert.match(plain(chat.stdout), /· using demo\.echo/);
+  assert.doesNotMatch(plain(chat.stdout), /denied/);
+});
+
+test('a `y` typed while a turn runs approves nothing: it waits its turn as a message', async () => {
+  const chat = await chatAtTerminal(['--approvals', 'ask']);
+  await chat.until('the prompt', () => chat.stdout.includes('you ›'));
+  // Sent before the question was on screen, so whatever it was meant to
+  // say yes to, it was not this call.
+  chat.type('please use the echo tool\ry\r');
+  await chat.until('the approval question', () => chat.stderr.includes('Approve tool call demo.echo'));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.doesNotMatch(plain(chat.stdout), /using demo\.echo/);
+  chat.type('n\r');
+  await chat.until('the `y`\'s own turn', () => /Prompt received: y\b/.test(plain(chat.stdout)));
+  chat.type('/exit\r');
+  assert.equal(await chat.running, 0, chat.stderr);
+
+  assert.match(plain(chat.stdout), /· demo\.echo denied/);
+  assert.doesNotMatch(plain(chat.stdout), /using demo\.echo/);
+});

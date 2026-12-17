@@ -77,8 +77,7 @@ export const runChat = async (
   // waiting — the chat loop, or an approval question mid-turn — takes the
   // next one. A second readline would race for the same bytes, and
   // rl.question cannot be used while the interface is being iterated.
-  // A pasted message keeps that it was pasted, so no question takes it.
-  const lineQueue: Array<{ text: string; pasted?: true }> = [];
+  const lineQueue: string[] = [];
   let inputClosed = false;
   let pendingApproval: ((answer: string) => void) | undefined;
   let notifyLine: (() => void) | undefined;
@@ -117,7 +116,7 @@ export const runChat = async (
     }
     if (pasted !== undefined) {
       // Never an approval answer: what was pasted is a message.
-      lineQueue.push({ text: [...pasted, rawLine].join('\n'), pasted: true });
+      lineQueue.push([...pasted, rawLine].join('\n'));
       pasted = undefined;
       notifyLine?.();
       return;
@@ -128,7 +127,7 @@ export const runChat = async (
       resolve(rawLine);
       return;
     }
-    lineQueue.push({ text: rawLine });
+    lineQueue.push(rawLine);
     notifyLine?.();
   });
   rl.on('close', () => {
@@ -143,7 +142,7 @@ export const runChat = async (
 
   const nextLine = (): Promise<string | undefined> => {
     if (lineQueue.length > 0) {
-      return Promise.resolve(lineQueue.shift()?.text);
+      return Promise.resolve(lineQueue.shift());
     }
     if (inputClosed) {
       return Promise.resolve(undefined);
@@ -151,19 +150,23 @@ export const runChat = async (
     return new Promise((resolve) => {
       notifyLine = () => {
         notifyLine = undefined;
-        resolve(lineQueue.shift()?.text);
+        resolve(lineQueue.shift());
       };
     });
   };
 
-  // An approval consumes the next unconsumed line (typed live, or already
-  // queued from piped input), passing over a pasted message, which stays
-  // queued for its own turn. A closed stream denies instead of hanging.
+  // At a terminal, an approval is answered by the next line typed after
+  // it is asked. A line already queued was sent before the question was
+  // on screen, while the turn ran: it was meant for the agent, and it
+  // stays queued for its own turn rather than answering a question the
+  // person had not seen (a no that also lost the message, or a `y` that
+  // approved a call nobody read). Piped input has nobody reading the
+  // questions, and gives its answers in order, so there the next queued
+  // line is the answer. A closed stream denies instead of hanging.
   const askApproval = (prompt: string): Promise<string> => {
     streams.stderr.write(prompt);
-    const at = lineQueue.findIndex((entry) => entry.pasted !== true);
-    if (at !== -1) {
-      return Promise.resolve(lineQueue.splice(at, 1)[0]!.text);
+    if (!interactive && lineQueue.length > 0) {
+      return Promise.resolve(lineQueue.shift()!);
     }
     if (inputClosed) {
       return Promise.resolve('');
