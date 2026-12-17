@@ -276,6 +276,14 @@ keeps the reply as the model wrote it.
   has a lower ceiling than the default — set `maxTokens` under it. On an
   OpenAI-compatible endpoint the cap is the endpoint's own default, so the
   fix is on that side.
+- **"Claude declined to answer (stop_reason refusal …)"** or **"content
+  filter stopped this reply"** — the provider's safety filter stopped the
+  answer, sometimes part-way, so nothing it had written was delivered: a
+  reply a filter cut off reads like a complete one, and Anthropic says a
+  conversation that carries the declined answer forward keeps being
+  declined. Claude's message gives the category and the reason when the
+  API sends them. Rephrase the request; if the same conversation keeps
+  being declined, start a new one with `stratus session rollover`.
 - **A bridged MCP tool's output ends in `truncated by stratus`** — the
   server returned more than one result may put into the transcript, which
   every later turn of that conversation would then replay. The marker
