@@ -3,7 +3,7 @@
  * never over an existing entry. Its trust labels move with it, so content
  * from outside still reads as outside afterwards.
  */
-import { lstat, mkdir, realpath, rename, rmdir, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rename, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -17,7 +17,7 @@ import {
 } from '@stratusagent/core';
 import type { LedgerGuard, ProtectedPathGuard, TaintedWriteLedger } from '@stratusagent/plugins';
 
-import { type ResolvedPath, resolveWithinRoots } from './paths.ts';
+import { expandHome, type ResolvedPath, resolveWithinRoots } from './paths.ts';
 import {
   type KeyedSerializer,
   pathRefusalOf,
@@ -156,6 +156,28 @@ const resolveMoveSource = async (
   };
 };
 
+/**
+ * Whether `target`, a name in the source's own folder, reaches the entry
+ * at `source` only because the filesystem doesn't tell the two spellings
+ * apart: a rename that changes the case of a name, or its Unicode form,
+ * where case is folded, as macOS folds it by default. The new spelling
+ * then looks like an existing destination, because it is the file being
+ * renamed. The folder's listing settles it: an entry listed under exactly
+ * that name is another name for the file (a hard link), which rename(2)
+ * would leave in place and report as done, so that one still exists.
+ */
+const respells = async (source: ResolvedPath, target: string): Promise<boolean> => {
+  try {
+    const info = await lstat(target);
+    if (info.dev !== source.identity?.dev || info.ino !== source.identity?.ino) {
+      return false;
+    }
+    return !(await readdir(path.dirname(target))).includes(path.basename(target));
+  } catch {
+    return false;
+  }
+};
+
 const refuseLedger = (target: string): Error =>
   new Error(`${target} is or holds the filesystem provenance ledger, which fs.move does not move.`);
 
@@ -233,6 +255,14 @@ export const createMoveTool = (
   async execute(input, session) {
     const move = await resolveMove(config, input, session);
     const { fromRequested, toRequested, source, destination } = move;
+    // Where the entry goes: the resolved destination, except for a new
+    // spelling of the entry's own name on a filesystem that folds case,
+    // which resolves to the entry as it is spelled now (see `respells`).
+    const spelled = path.join(path.dirname(source.path), path.basename(path.normalize(expandHome(toRequested, move.settings.home))));
+    const respelled = destination.exists
+      && path.dirname(destination.path) === path.dirname(source.path)
+      && (await respells(source, spelled));
+    const target = respelled ? spelled : destination.path;
 
     // Refused before anything is recorded or created, and again just
     // before the rename (see `refuseGuarded`).
@@ -240,20 +270,23 @@ export const createMoveTool = (
     // `exists` from the resolver misses a dangling symlink, which realpath
     // reports as missing and rename would silently replace.
     const refuseExisting = async (): Promise<void> => {
+      if (respelled && (await respells(source, target))) {
+        return;
+      }
       try {
-        await lstat(destination.path);
+        await lstat(target);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
           return;
         }
         throw error;
       }
-      throw new Error(`${destination.path} already exists. fs.move does not overwrite; choose another name or move that one first.`);
+      throw new Error(`${target} already exists. fs.move does not overwrite; choose another name or move that one first.`);
     };
 
     await checkGuards();
     await refuseExisting();
-    if (isAtOrUnder(source.path, destination.path)) {
+    if (isAtOrUnder(source.path, target)) {
       throw new Error(`Cannot move ${source.path} into itself.`);
     }
 
@@ -261,7 +294,7 @@ export const createMoveTool = (
     // session, so recorded at its label like fs.write's.
     const missingParents: string[] = [];
     let existingParent = destination.root;
-    for (let parent = path.dirname(destination.path); parent !== destination.root && parent !== path.dirname(parent); parent = path.dirname(parent)) {
+    for (let parent = path.dirname(target); parent !== destination.root && parent !== path.dirname(parent); parent = path.dirname(parent)) {
       try {
         await stat(parent);
         existingParent = parent;
@@ -297,19 +330,19 @@ export const createMoveTool = (
       }
     };
     const owed = (snapshot: Record<string, TrustLevel>): Map<string, TrustLevel> => {
-      const labels = carriedLabels(snapshot, source.path, source.root, destination.path);
+      const labels = carriedLabels(snapshot, source.path, source.root, target);
       if (tainted) {
         // The new name is this session's choice, so it carries the session's
         // label too, whichever is lower.
-        const carried = labels.get(destination.path);
-        labels.set(destination.path, carried === undefined ? trust : leastTrusted(carried, trust));
+        const carried = labels.get(target);
+        labels.set(target, carried === undefined ? trust : leastTrusted(carried, trust));
       }
       return labels;
     };
 
     // Both names, in a fixed order so two moves in opposite directions
     // cannot each hold one and wait on the other.
-    const [first, second] = [source.path, destination.path].sort();
+    const [first, second] = [source.path, target].sort();
     let carriedCount = 0;
     await serialized(first as string, () => serialized(second as string, async () => {
       // Recorded BEFORE the rename, like fs.write's labels before its bytes:
@@ -337,7 +370,7 @@ export const createMoveTool = (
       }
       await refuseExisting();
 
-      const destinationParent = path.dirname(destination.path);
+      const destinationParent = path.dirname(target);
       // What this call made, from mkdir's own answer (the first directory it
       // created): a peer can make one of `missingParents` in the meantime,
       // and that one is not this call's to take back.
@@ -365,7 +398,7 @@ export const createMoveTool = (
         throw new Error(`${destinationParent} changed while the move was being prepared; try again.`);
       }
       try {
-        await rename(source.path, destination.path);
+        await rename(source.path, target);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EXDEV') {
           throw error;
@@ -382,16 +415,24 @@ export const createMoveTool = (
       }
       let landed = false;
       try {
-        const info = await lstat(destination.path);
+        const info = await lstat(target);
         landed = info.dev === source.identity?.dev && info.ino === source.identity?.ino && (await parentIsCheckedDirectory());
       } catch {
         landed = false;
       }
       if (!landed) {
         // Best effort: the same names, reversed, reach the same entries.
-        await rename(destination.path, source.path).catch(() => undefined);
+        await rename(target, source.path).catch(() => undefined);
         throw new Error(
-          `Refusing to move ${source.path}: a directory on the way changed during the move, so it may not have landed at ${destination.path}. It was moved back where that was possible.`,
+          `Refusing to move ${source.path}: a directory on the way changed during the move, so it may not have landed at ${target}. It was moved back where that was possible.`,
+        );
+      }
+      // A filesystem that folds case may also take the respelling as a
+      // rename of a name onto itself, which POSIX lets succeed while
+      // changing nothing. The listing says which spelling it kept.
+      if (respelled && !(await readdir(destinationParent)).includes(path.basename(target))) {
+        throw new Error(
+          `${source.path} was not renamed: this filesystem treats ${path.basename(target)} as the name it already has and kept the old spelling.`,
         );
       }
 
@@ -412,8 +453,8 @@ export const createMoveTool = (
 
     return {
       from: relativeTo(source.root, source.path),
-      to: relativeTo(destination.root, destination.path),
-      absolutePath: destination.path,
+      to: relativeTo(destination.root, target),
+      absolutePath: target,
       labelsCarried: carriedCount,
     };
   },
