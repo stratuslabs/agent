@@ -386,6 +386,52 @@ export const renderResumeBlock = (
   return lines.join('\n');
 };
 
+/**
+ * How late a timed firing may start and still be on time. A tick runs every
+ * second, so an on-time firing starts within a few seconds of its slot, and
+ * a minute is the finest step a cron or a reminder is written in.
+ */
+const LATE_FIRING_AFTER_MS = 60_000;
+
+const counted = (count: number, unit: string): string => `${count} ${unit}${count === 1 ? '' : 's'}`;
+
+/** `N minutes`, `H hours M minutes` below two days, then `D days`, rounded down. */
+const lateness = (ms: number): string => {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) {
+    return counted(minutes, 'minute');
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) {
+    return minutes % 60 === 0 ? counted(hours, 'hour') : `${counted(hours, 'hour')} ${counted(minutes % 60, 'minute')}`;
+  }
+  return counted(Math.floor(hours / 24), 'day');
+};
+
+const WEEKDAY_UTC = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' });
+
+/**
+ * What a timed firing that started a minute or more after its slot is told
+ * after its schedule's prompt, or undefined when it is on time. Late is the
+ * documented single catch-up after the daemon was stopped or the host
+ * slept, a one-shot that waited out a restart, and a slot the per-agent cap
+ * or a still-running previous run held back. Without it the turn has the
+ * prompt and its own sent mark, the time it started, and a reminder set for
+ * 2pm that runs at 5pm reads as on time. The slot is written the way that
+ * mark writes a time, in UTC to the minute with the weekday, so the two
+ * compare at a glance.
+ */
+const renderLateNote = (slot: string, now: Date): string | undefined => {
+  const due = new Date(slot);
+  const late = now.getTime() - due.getTime();
+  if (!Number.isFinite(late) || late < LATE_FIRING_AFTER_MS) {
+    return undefined;
+  }
+  const iso = due.toISOString();
+  return `This run was due at ${WEEKDAY_UTC.format(due)} ${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC and started ${lateness(late)} late. `
+    + 'If the time matters to what it does or says, account for that.';
+};
+
 /** How much of a failed send's error a failed-delivery notice quotes. */
 const UNDELIVERED_ERROR_MAX_CHARS = 300;
 
@@ -1493,9 +1539,13 @@ export const createSchedulerRuntime = (options: SchedulerRuntimeOptions): Schedu
     const firing = dispatch({
       sessionId,
       agentId: record.agentId,
-      userMessage: resumeFrom === undefined
-        ? record.prompt
-        : [record.prompt, renderResumeBlock(resumeFrom.run.stoppedEarly, resumeFrom.run.reply, plan!.streak, record.destination !== undefined)].join('\n\n'),
+      userMessage: [
+        record.prompt,
+        renderLateNote(slot, now),
+        resumeFrom === undefined
+          ? undefined
+          : renderResumeBlock(resumeFrom.run.stoppedEarly, resumeFrom.run.reply, plan!.streak, record.destination !== undefined),
+      ].filter((part): part is string => part !== undefined).join('\n\n'),
       metadata: {
         [SCHEDULED_TURN_METADATA_KEY]: true,
         [SCHEDULE_ID_METADATA_KEY]: record.id,
