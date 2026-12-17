@@ -683,6 +683,26 @@ type UsageCounts = {
 };
 
 /**
+ * What an answer Claude declined says: its stop reason, then the category
+ * and the API's own explanation when `stop_details` gives them (either can
+ * be null, and an endpoint may send no details at all).
+ */
+const declinedMessage = (
+  details: { category?: string | null; explanation?: string | null } | null | undefined,
+): string => {
+  const category = typeof details?.category === 'string' && details.category.length > 0
+    ? `, category ${details.category}`
+    : '';
+  const explanation = typeof details?.explanation === 'string' ? details.explanation.trim() : '';
+  const reason = explanation.length === 0
+    ? '.'
+    : `: ${/[.!?]$/.test(explanation) ? explanation : `${explanation}.`}`;
+  return `Claude declined to answer (stop_reason refusal${category})${reason} `
+    + 'Nothing it wrote for this answer was delivered. Rephrase the request; if this conversation keeps '
+    + 'being declined, start a new one with `stratus session rollover`.';
+};
+
+/**
  * The turn's token usage, in the kernel's four buckets.
  *
  * No normalization is needed: the Messages API already reports the three
@@ -1089,6 +1109,15 @@ export const createAnthropicProvider = ({
           + '`stratus session rollover`, or move this agent to a model with a bigger context window.',
         );
       }
+      // A safety classifier stopped the answer (Claude 4 and later): what
+      // was written before it can still be in `content`, as text or as a
+      // tool_use whose input rebuilt from a cut, and Anthropic says a
+      // conversation that carries the refused turn on is refused again. So
+      // it is refused here whatever surfaced, like the two limits above:
+      // neither posted nor kept, and with the reason the API gave.
+      if (response.stop_reason === 'refusal') {
+        throw new Error(declinedMessage(response.stop_details));
+      }
 
       const { text, calls } = extractParts(response.content, mapping);
 
@@ -1107,12 +1136,12 @@ export const createAnthropicProvider = ({
         // but only when the turn ended of
         // its own accord. Budget exhaustion is one way it does not, and it
         // never reaches here: the check above refuses it whether or not
-        // anything surfaced. What is left is a stop reason that is neither
-        // an ending nor an exhaustion — a refusal, a pause — which is not
-        // a decision to stay quiet either.
+        // anything surfaced, and so does a refusal. What is left is a stop
+        // reason that is neither an ending nor an exhaustion — a pause —
+        // which is not a decision to stay quiet either.
         const ended = response.stop_reason === 'end_turn' || response.stop_reason === 'stop_sequence';
         if (!isReplyOptionalTurn(request.session) || !ended) {
-          // With its stop reason, so a refusal reads as one and not as a
+          // With its stop reason, so a pause reads as one and not as a
           // fault of ours, the way the OpenAI-compatible adapter names its
           // finish_reason.
           throw new Error(`Claude returned an empty response (stop_reason: ${response.stop_reason ?? 'none'}).`);

@@ -1027,6 +1027,34 @@ test('a reply cut off at the endpoint\'s output cap is refused, not delivered as
   ]);
 });
 
+test('a reply the endpoint\'s content filter stopped part-way is refused, not delivered as the answer', async () => {
+  // `finish_reason: content_filter` means the endpoint's filter stopped or
+  // emptied the output. With anything in `content`, only `length` was
+  // checked, so what arrived before the filter came back as a finished turn.
+  const filtered = (message: unknown) => createOpenAICompatibleProvider({
+    model: 'gpt-4.1-mini',
+    apiKey: 'test-key',
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ choices: [{ message, finish_reason: 'content_filter' }] }),
+    }) as Response,
+  });
+  await assert.rejects(
+    () => filtered({ content: 'Step one is to' }).generate(createRequest()),
+    (error: Error) => error.message === 'The endpoint\'s content filter stopped this reply (finish_reason: '
+      + 'content_filter), so nothing it wrote for it was delivered. Rephrase the request.',
+  );
+  // A tool call the filter cut is the sharper half, as with the output cap.
+  await assert.rejects(
+    () => filtered({
+      content: null,
+      tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'demo.echo', arguments: '{"path":"/etc"}' } }],
+    }).generate(createRequest()),
+    /content filter stopped this reply \(finish_reason: content_filter\)/,
+  );
+});
+
 test('createOpenAICompatibleProvider preserves non-json HTTP error bodies', async () => {
   const provider = createOpenAICompatibleProvider({
     model: 'gpt-4.1-mini',
@@ -1670,7 +1698,7 @@ test('a turn nobody asked for ends on the note, after its newest message only, o
     `${MARK}\n${framed('Bea: ship it')}\n\n${UNADDRESSED_TURN_NOTE}`,
   ]);
   // Empty is a decision only when the model stopped: cut off by a content
-  // filter, it is the failure it always was.
+  // filter, it is the failure it always was, and says so.
   let finishReason: string | undefined = 'content_filter';
   const filtered = createOpenAICompatibleProvider({
     model: 'gpt-4.1-mini',
@@ -1682,7 +1710,7 @@ test('a turn nobody asked for ends on the note, after its newest message only, o
       text: async () => JSON.stringify({ choices: [{ message: { content: '' }, finish_reason: finishReason }] }),
     } as Response),
   });
-  await assert.rejects(() => filtered.generate(requestWith(thread)), /empty response \(finish_reason: content_filter\)/);
+  await assert.rejects(() => filtered.generate(requestWith(thread)), /content filter stopped this reply \(finish_reason: content_filter\)/);
   finishReason = 'stop';
   assert.deepEqual(await filtered.generate(requestWith(thread)), { parts: [] });
   // A structured refusal — `content: null`, `finish_reason: stop`, and the

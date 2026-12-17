@@ -496,6 +496,17 @@ export const createOpenAICompatibleProvider = ({
           + 'endpoint serving this model.',
         );
       }
+      // The endpoint's content filter stopped the output, so what arrived is
+      // a fragment for the same reason, or nothing at all. Judged here, ahead
+      // of the parts, for the same reason too: only `length` was, so text
+      // written before the filter came back as the turn's answer, and a cut
+      // tool call is a call the executor would run.
+      if (payload.choices?.[0]?.finish_reason === 'content_filter') {
+        throw new Error(
+          'The endpoint\'s content filter stopped this reply (finish_reason: content_filter), so nothing it '
+          + 'wrote for it was delivered. Rephrase the request.',
+        );
+      }
 
       const builder = createProviderResponseBuilder();
 
@@ -513,12 +524,12 @@ export const createOpenAICompatibleProvider = ({
       if (result.parts.length === 0) {
         // Nothing said is the answer a turn nobody asked for may give — see
         // `RunInput.addressed` in core — but only when the model actually
-        // stopped: a content filter, or a tool call with no usable name, is
-        // a failure reduced to no parts, and recording it as a decision
-        // would hide it. An endpoint that reports no finish reason at all
-        // is taken at its word. Being cut off by length is the other way a
-        // turn does not end of its own accord, and it no longer reaches
-        // here — the check above refuses it whether or not anything
+        // stopped: a tool call with no usable name is a failure reduced to
+        // no parts, and recording it as a decision would hide it. An
+        // endpoint that reports no finish reason at all is taken at its
+        // word. Being cut off by length or by a content filter are the other
+        // ways a turn does not end of its own accord, and they no longer
+        // reach here — the checks above refuse them whether or not anything
         // surfaced.
         const choice = payload.choices?.[0];
         // A refusal is the model's own outcome, not silence: it arrives with

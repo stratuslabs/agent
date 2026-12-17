@@ -706,6 +706,111 @@ test('a reply cut off at the output cap is refused, not delivered as the answer'
   await assert.rejects(() => lowered.generate({ session }), /stopped at the 2048-token output cap/);
 });
 
+test('an answer Claude\'s safety classifier stopped part-way is refused, not delivered', async () => {
+  // On Claude 4 and later the streaming classifiers can stop an answer
+  // part-way: `stop_reason: refusal`, with whatever was written so far still
+  // in `content` and the reason in `stop_details`. Returned as parts, the
+  // fragment was posted as the agent's reply and kept in the session, where
+  // Anthropic says carrying on gets refused again.
+  const session = createSession();
+  const declined = (content: unknown[], stopDetails: unknown = {
+    type: 'refusal',
+    category: 'cyber',
+    explanation: 'This request was declined because it could enable cyber harm.',
+  }) => createAnthropicProvider({
+    apiKey: 'test-key',
+    fetch: createMockFetch([{ ...apiMessage(content, 'refusal'), stop_details: stopDetails }]).fetchImpl,
+  });
+
+  await assert.rejects(
+    () => declined([{ type: 'text', text: 'Hello..' }]).generate({ session }),
+    (error: Error) => error.message === 'Claude declined to answer (stop_reason refusal, category cyber): '
+      + 'This request was declined because it could enable cyber harm. Nothing it wrote for this answer was '
+      + 'delivered. Rephrase the request; if this conversation keeps being declined, start a new one with '
+      + '`stratus session rollover`.',
+  );
+
+  // A tool_use the classifier cut can rebuild into a partial input, which
+  // the executor would run.
+  await assert.rejects(
+    () => declined([{ type: 'tool_use', id: 'call-1', name: 'fs_read', input: { path: '/etc' } }]).generate({ session }),
+    /Claude declined to answer \(stop_reason refusal, category cyber\)/,
+  );
+
+  // Nothing written yet: the same words, rather than "an empty response".
+  await assert.rejects(
+    () => declined([]).generate({ session }),
+    /^Error: Claude declined to answer \(stop_reason refusal, category cyber\): This request was declined/,
+  );
+
+  // A turn nobody asked for may stay quiet, but a refusal is not silence.
+  const unasked = createSession();
+  unasked.messages.push({
+    id: 'session-1:user:2',
+    role: 'user',
+    content: 'Dylan: Bea, thoughts?',
+    createdAt: SENT,
+    overheard: true,
+  });
+  await assert.rejects(() => declined([{ type: 'text', text: 'Sure,' }]).generate({ session: unasked }), /Claude declined to answer/);
+  await assert.rejects(() => declined([]).generate({ session: unasked }), /Claude declined to answer/);
+
+  // `category` and `explanation` can both be null; the sentence still reads.
+  await assert.rejects(
+    () => declined([{ type: 'text', text: 'Hello..' }], { type: 'refusal', category: null, explanation: null }).generate({ session }),
+    (error: Error) => error.message === 'Claude declined to answer (stop_reason refusal). Nothing it wrote for '
+      + 'this answer was delivered. Rephrase the request; if this conversation keeps being declined, start a '
+      + 'new one with `stratus session rollover`.',
+  );
+  // And an endpoint that sends no stop_details at all.
+  await assert.rejects(
+    () => createAnthropicProvider({
+      apiKey: 'test-key',
+      fetch: createMockFetch([apiMessage([{ type: 'text', text: 'Hello..' }], 'refusal')]).fetchImpl,
+    }).generate({ session }),
+    /^Error: Claude declined to answer \(stop_reason refusal\)\. Nothing it wrote/,
+  );
+});
+
+test('a streamed answer the classifier stopped part-way is refused with its explanation', async () => {
+  // The streamed path builds the message from events, and the reason
+  // arrives on `message_delta` beside the stop reason.
+  const fetchImpl = (async () => {
+    const frames: SseEvent[] = [
+      {
+        type: 'message_start',
+        message: {
+          id: 'msg_1', type: 'message', role: 'assistant', model: DEFAULT_ANTHROPIC_MODEL,
+          content: [], stop_reason: null, stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Step one is to' } },
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'message_delta',
+        delta: {
+          stop_reason: 'refusal',
+          stop_sequence: null,
+          stop_details: { type: 'refusal', category: 'bio', explanation: 'This request was declined because it could enable biological harm.' },
+        },
+        usage: { output_tokens: 5 },
+      },
+      { type: 'message_stop' },
+    ];
+    return new Response(
+      frames.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  }) as typeof fetch;
+  const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
+  await assert.rejects(
+    () => provider.generate({ session: createSession(), onDelta: async () => {} } as ProviderRequest),
+    /Claude declined to answer \(stop_reason refusal, category bio\): This request was declined because it could enable biological harm\./,
+  );
+});
+
 test('the default output cap leaves room for an ordinary long answer', async () => {
   // 4096 was a Claude-3-era number, and with truncation now refused rather
   // than quietly delivered, a cap that low would turn an ordinary long
@@ -1198,14 +1303,15 @@ test('a cache bucket the API leaves null is absent rather than zero', async () =
 });
 
 test('an empty response names the stop reason that ended it', async () => {
-  // A refusal ends a turn with no blocks. Without its stop reason the
-  // person sees only "empty response", which reads as a bug of ours.
+  // Without its stop reason the person sees only "empty response", which
+  // reads as a bug of ours. A refusal says it declined instead (see the
+  // classifier test above), so it isn't an empty response at all.
   const { fetchImpl } = createMockFetch([apiMessage([], 'refusal'), apiMessage([], 'pause_turn')]);
   const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl });
 
   await assert.rejects(
     () => provider.generate({ session: createSession() }),
-    (error: Error) => error.message === 'Claude returned an empty response (stop_reason: refusal).',
+    /^Error: Claude declined to answer \(stop_reason refusal\)\./,
   );
   await assert.rejects(
     () => provider.generate({ session: createSession() }),
