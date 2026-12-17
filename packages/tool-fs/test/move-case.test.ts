@@ -79,6 +79,23 @@ test('a rename that changes only the case of a name renames it, where the filesy
   assert.deepEqual(await readdir(path.join(root, 'Drafts')), ['a.md']);
 });
 
+test('a name written decomposed is respelled with a capital in the composed form', async (t) => {
+  const { base, root, tools } = await home();
+  if (!(await foldsCase(base))) {
+    t.skip('this filesystem tells names apart by case');
+    return;
+  }
+  // As a Mac can store it (e + combining acute), renamed as a model writes it.
+  await writeFile(path.join(root, 'cafe\u0301.md'), 'menu');
+
+  await run(tools, 'fs.move', { from: 'cafe\u0301.md', to: 'Caf\u00e9.md' });
+
+  const [only, ...rest] = await readdir(root);
+  assert.deepEqual(rest, []);
+  assert.equal(only?.normalize(), 'Caf\u00e9.md');
+  assert.equal(await readFile(path.join(root, 'Caf\u00e9.md'), 'utf8'), 'menu');
+});
+
 test('a respelled file keeps its label under the new spelling', async (t) => {
   const { base, root, tools } = await home();
   if (!(await foldsCase(base))) {

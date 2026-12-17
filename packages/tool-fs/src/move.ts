@@ -429,8 +429,10 @@ export const createMoveTool = (
       }
       // A filesystem that folds case may also take the respelling as a
       // rename of a name onto itself, which POSIX lets succeed while
-      // changing nothing. The listing says which spelling it kept.
-      if (respelled && !(await readdir(destinationParent)).includes(path.basename(target))) {
+      // changing nothing. The listing says which spelling it kept, compared
+      // in one Unicode form because HFS+ lists every name decomposed.
+      const spelling = path.basename(target).normalize();
+      if (respelled && !(await readdir(destinationParent)).some((entry) => entry.normalize() === spelling)) {
         throw new Error(
           `${source.path} was not renamed: this filesystem treats ${path.basename(target)} as the name it already has and kept the old spelling.`,
         );
