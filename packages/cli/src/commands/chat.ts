@@ -24,7 +24,8 @@ const CHAT_HELP = [
   '  /help   show this',
   '  /exit   leave the chat (Ctrl+C and Ctrl+D work too)',
   'Everything else is a message to your agent. The conversation persists',
-  'across turns, and facts they remember stick forever.',
+  'across turns, and facts they remember stick forever. A pasted block is',
+  'one message: paste it, then press Enter to send it.',
 ].join('\n');
 
 export const runChat = async (
@@ -53,17 +54,17 @@ export const runChat = async (
   const soul = runtime.soul;
   await warnOnCredentialOverride(runtime, streams, env);
 
-  // Interactive means the real terminal: an injected stdinStream is by
-  // definition not a TTY conversation, so it never gets prompts, ANSI
-  // styling, or a terminal readline wired to a stream that can't take it.
+  // Interactive means a terminal: piped input, and an injected stream that
+  // isn't one, never get prompts, ANSI styling, or a terminal readline
+  // wired to a stream that can't take it. Asked of the stream itself, as
+  // `credential set` does, so a test can stand in for the terminal.
+  const input = env.stdinStream ?? process.stdin;
   const interactive = env.setupInput === undefined
-    && env.stdinStream === undefined
-    && process.stdin.isTTY === true;
+    && (input as { isTTY?: boolean }).isTTY === true;
   // Styling is for eyes: piped transcripts stay plain text.
   const bold = (text: string): string => (interactive ? `\u001b[1m${text}\u001b[0m` : text);
   const dim = (text: string): string => (interactive ? `\u001b[2m${text}\u001b[0m` : text);
 
-  const input = env.stdinStream ?? process.stdin;
   const rl = interactive
     ? createInterface({
         input,
@@ -76,18 +77,58 @@ export const runChat = async (
   // waiting — the chat loop, or an approval question mid-turn — takes the
   // next one. A second readline would race for the same bytes, and
   // rl.question cannot be used while the interface is being iterated.
-  const lineQueue: string[] = [];
+  // A pasted message keeps that it was pasted, so no question takes it.
+  const lineQueue: Array<{ text: string; pasted?: true }> = [];
   let inputClosed = false;
   let pendingApproval: ((answer: string) => void) | undefined;
   let notifyLine: (() => void) | undefined;
+  // A paste is one message. readline ends a line at every newline, and a
+  // terminal sends a pasted block as one burst with a newline between its
+  // lines, so read line by line a paste became one turn per line, and a
+  // pasted line could answer an approval question the person never saw.
+  // With bracketed paste on, the terminal marks where a paste starts and
+  // ends (readline names the markers), the lines inside are held here,
+  // and they go out together with the line the person ends with Enter. A
+  // terminal without bracketed paste sends no markers, and reads as before.
+  let pasting = false;
+  let pasted: string[] | undefined;
+  const onKeypress = (_sequence: string | undefined, key: { name?: string } | undefined): void => {
+    if (key?.name === 'paste-start') {
+      pasting = true;
+    } else if (key?.name === 'paste-end') {
+      pasting = false;
+      // A paste that ended with its own newline leaves the cursor on an
+      // empty line with no prompt, which reads as sent. Between turns,
+      // say it isn't yet, and put the prompt back for what comes next.
+      if (pasted !== undefined && rl.line === '' && notifyLine !== undefined) {
+        const count = pasted.length;
+        writeLine(streams.stdout, dim(`  (${count} pasted line${count === 1 ? '' : 's'} · Enter sends ${count === 1 ? 'it' : 'them'}, or type more first)`));
+        rl.prompt();
+      }
+    }
+  };
+  if (interactive) {
+    input.on('keypress', onKeypress);
+  }
   rl.on('line', (rawLine) => {
+    if (pasting) {
+      (pasted ??= []).push(rawLine);
+      return;
+    }
+    if (pasted !== undefined) {
+      // Never an approval answer: what was pasted is a message.
+      lineQueue.push({ text: [...pasted, rawLine].join('\n'), pasted: true });
+      pasted = undefined;
+      notifyLine?.();
+      return;
+    }
     if (pendingApproval) {
       const resolve = pendingApproval;
       pendingApproval = undefined;
       resolve(rawLine);
       return;
     }
-    lineQueue.push(rawLine);
+    lineQueue.push({ text: rawLine });
     notifyLine?.();
   });
   rl.on('close', () => {
@@ -102,7 +143,7 @@ export const runChat = async (
 
   const nextLine = (): Promise<string | undefined> => {
     if (lineQueue.length > 0) {
-      return Promise.resolve(lineQueue.shift());
+      return Promise.resolve(lineQueue.shift()?.text);
     }
     if (inputClosed) {
       return Promise.resolve(undefined);
@@ -110,18 +151,19 @@ export const runChat = async (
     return new Promise((resolve) => {
       notifyLine = () => {
         notifyLine = undefined;
-        resolve(lineQueue.shift());
+        resolve(lineQueue.shift()?.text);
       };
     });
   };
 
   // An approval consumes the next unconsumed line (typed live, or already
-  // queued from piped input). A closed stream denies instead of hanging.
+  // queued from piped input), passing over a pasted message, which stays
+  // queued for its own turn. A closed stream denies instead of hanging.
   const askApproval = (prompt: string): Promise<string> => {
     streams.stderr.write(prompt);
-    const queued = lineQueue.shift();
-    if (queued !== undefined) {
-      return Promise.resolve(queued);
+    const at = lineQueue.findIndex((entry) => entry.pasted !== true);
+    if (at !== -1) {
+      return Promise.resolve(lineQueue.splice(at, 1)[0]!.text);
     }
     if (inputClosed) {
       return Promise.resolve('');
@@ -206,7 +248,18 @@ export const runChat = async (
   for (const signal of STOP_SIGNALS) {
     process.on(signal, stopBetweenTurns);
   }
+  // Bracketed paste on for the chat, off when it ends. A chat ended by a
+  // second Ctrl+C or another stop leaves through process.exit, so the exit
+  // hook turns it off then too: left on, the shell that gets the terminal
+  // back would be handed the markers with every paste.
+  const pasteModeOff = (): void => {
+    streams.stdout.write('\u001b[?2004l');
+  };
   try {
+    if (interactive) {
+      streams.stdout.write('\u001b[?2004h');
+      process.on('exit', pasteModeOff);
+    }
     // One session for the whole sitting: the first message starts it, every
     // later message resumes it — the same plumbing a channel will use to
     // keep a thread alive.
@@ -299,6 +352,11 @@ export const runChat = async (
     // the process by the default action with them still up.
     for (const signal of STOP_SIGNALS) {
       process.off(signal, stopBetweenTurns);
+    }
+    if (interactive) {
+      process.off('exit', pasteModeOff);
+      pasteModeOff();
+      input.off('keypress', onKeypress);
     }
   }
 };

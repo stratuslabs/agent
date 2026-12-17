@@ -154,6 +154,7 @@ to the provider for a final answer:
 
 - A persistent conversation: `stratus chat` — the session carries across
   turns and remembered facts accumulate ([Memory](../concepts/memory.md)).
+  A block you paste is one message: paste it, then press Enter.
 - Run as another named identity: `stratus agent new --name Blair --format soul > blair.md`,
   then `stratus run --soul ./blair.md "hi"` ([Agents](../concepts/agents.md)).
 - The whole roster, always on: [`stratus serve`](../guides/always-on.md) and
