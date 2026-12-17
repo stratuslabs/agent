@@ -107,6 +107,24 @@ export const mintedSlug = (name: string): string =>
     .replace(UNDECOMPOSED_LATIN_PATTERN, (letter) => UNDECOMPOSED_LATIN[letter] ?? letter));
 
 /**
+ * A name someone chose for an agent being made or renamed, as it is
+ * written: without the spaces around it, which nobody means as part of a
+ * name and which show only as a gap wherever it is printed. A name with
+ * nothing else is refused rather than replaced, since a blank answer to
+ * "what is it called" is a mistake to point out, not a request for a
+ * generated name. A soul being loaded keeps the name it was written with.
+ */
+export const chosenAgentName = (value: string): string => {
+  const name = value.trim();
+  if (name === '') {
+    throw new Error(
+      `An agent's name can't be blank: ${JSON.stringify(value)}. Give it at least one letter, number or symbol.`,
+    );
+  }
+  return name;
+};
+
+/**
  * The shape an id is *minted* in: lowercase alphanumerics and internal
  * hyphens, starting with an alphanumeric. Everything `slugify` produces
  * matches it, so every id this module derives does.

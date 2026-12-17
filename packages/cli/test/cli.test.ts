@@ -2239,6 +2239,31 @@ test('agent new --format soul refuses a name with a line break instead of printi
   assert.match(output.stderr, /soul's name can't hold a line break/);
 });
 
+test('agent new refuses a name of nothing but spaces, as it refuses an empty one, and trims the spaces around a name', async () => {
+  // `--name ''` was already "Missing value for --name"; spaces got past it
+  // and made an agent called "   ", with the id `agent`.
+  const home = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-soul-home-'));
+  const run = async (name: string, ...extra: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
+    const { streams, output } = createStreams();
+    const exitCode = await runCli({
+      argv: ['agent', 'new', '--name', name, ...extra],
+      streams,
+      env: { cwd: home, homeDir: home, processEnv: {} },
+    });
+    return { exitCode, stdout: output.stdout, stderr: output.stderr };
+  };
+  for (const format of [['--format', 'soul'], ['--format', 'json'], []]) {
+    const blank = await run('   ', ...format);
+    assert.equal(blank.exitCode, 1, format.join(' '));
+    assert.equal(blank.stdout, '', format.join(' '));
+    assert.match(blank.stderr, /name can't be blank/, format.join(' '));
+  }
+  const padded = await run('  Vera  ', '--format', 'soul');
+  assert.equal(padded.exitCode, 0);
+  assert.match(padded.stdout, /^name: Vera$/m);
+  assert.match(padded.stdout, /^id: vera$/m);
+});
+
 test('agent new --format soul pins the provider this machine runs on, so the soul runs here', async () => {
   // A soul's pin outranks the config file's provider. Pinned to Claude on a
   // home set up for openai, the printed soul failed every run with "Missing

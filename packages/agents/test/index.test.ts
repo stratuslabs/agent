@@ -1056,6 +1056,19 @@ test('a session id may open a conversation only when it is a single addressable 
   assert.equal(isValidAgentId('a'.repeat(MAX_SESSION_ID_LENGTH + 1)), true);
 });
 
+test('a name chosen for a new agent is written without the spaces around it, and a blank one is refused', () => {
+  const made = defineAgent({ name: '  Blair  ', mint: true });
+  assert.equal(made.name, 'Blair');
+  assert.equal(made.id, 'blair');
+  assert.deepEqual(made.avatar, defineAgent({ name: 'Blair' }).avatar);
+  for (const name of ['', '   ', '\t\u00a0\u3000']) {
+    assert.throws(() => defineAgent({ name, mint: true }), /name can't be blank/, JSON.stringify(name));
+  }
+  // Loading is not minting: a soul's name is read as it was written.
+  assert.equal(defineAgent({ name: '  Blair  ' }).name, '  Blair  ');
+  assert.equal(parseSoul('---\nname: "  Blair  "\nid: blair\n---\nHi').agent.name, '  Blair  ');
+});
+
 test('credential.request passes a name, a scope defaulting to the agent, a reason, and a delivery, and refuses anything else', async () => {
   const asked: Array<{ name: string; scope: string; reason?: string; via?: string }> = [];
   const tool = createCredentialRequestTool(async (request) => {

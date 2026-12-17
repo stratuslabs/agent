@@ -197,7 +197,9 @@ export const claimSoulFile = async (
     }
     agent = defineAgent({
       id: agentIdWithSuffix(baseId, randomUUID().slice(0, 4)),
-      ...(input.name ? { name: input.name } : { name: agent.name }),
+      // The first definition's name: the chosen one as written (trimmed),
+      // or the one generated for it.
+      name: agent.name,
       instructions: input.instructions,
       tools: [...EVERY_TOOL],
     });

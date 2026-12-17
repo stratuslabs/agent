@@ -177,6 +177,21 @@ test('a new agent named with an accent gets an id that keeps the letter', async 
   assert.deepEqual((await loadRosterSouls(env)).map((entry) => entry.soul.agent.id), ['zoe']);
 });
 
+test('a new agent\'s name is kept without the spaces around it, on a second try for a taken id too', async () => {
+  const home = await newHome();
+  const env = { homeDir: home, processEnv: {} };
+  const first = await claimSoulFile(env, { name: '  Ava  ', instructions: 'Be useful.' }, (a) => soulText(a.id), () => {});
+  const second = await claimSoulFile(env, { name: '  Ava  ', instructions: 'Be useful.' }, (a) => soulText(a.id), () => {});
+
+  assert.deepEqual([first.agent.id, first.agent.name], ['ava', 'Ava']);
+  assert.match(second.agent.id, /^ava-[a-z0-9]+$/);
+  assert.equal(second.agent.name, 'Ava');
+  await assert.rejects(
+    claimSoulFile(env, { name: '   ', instructions: 'Be useful.' }, (a) => soulText(a.id), () => {}),
+    /name can't be blank/,
+  );
+});
+
 test('a soul file already in the agent\'s folder is a taken name, not one to overwrite', async () => {
   const home = await newHome();
   const env = { homeDir: home, processEnv: {} };

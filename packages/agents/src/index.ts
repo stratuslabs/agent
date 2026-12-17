@@ -15,6 +15,7 @@ export {
   MAX_SESSION_ID_LENGTH,
   isValidSessionId,
   agentIdWithSuffix,
+  chosenAgentName,
 } from './identity.ts';
 
 export { type DefineAgentInput, defineAgent } from './define.ts';
