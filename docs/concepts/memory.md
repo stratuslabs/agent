@@ -468,6 +468,13 @@ revision travels with it. Forgotten entries stay behind: a tombstone is a
 record, and a file of entries has nowhere to put one, so exporting them
 would resurrect facts the agent dropped.
 
+**Pins don't travel in the file.** A pin is a record of its own, and the
+file holds entries only, so every fact arrives unpinned. When some of the
+exported facts are pinned, export says how many and prints the
+`stratus memory pin <agent> <id>...` command that pins them again after the
+import (on stderr when the JSONL goes to stdout). A pinned fact that has
+been superseded is left out of it, since it can't be pinned again.
+
 **Export refuses when one entry id is held twice.** The `stratus` agent (built in before, a soul since) inherits the memories older builds wrote under `demo-agent`,
 `anthropic-agent`, and `openai-agent`, and a hand edit — or one corpus
 imported for both — can put the same id under its own id and under an
