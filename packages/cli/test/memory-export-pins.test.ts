@@ -1,9 +1,11 @@
 import './home-guard.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
 import { runCli } from '../src/index.ts';
 
@@ -116,4 +118,26 @@ test('memory export with nothing pinned adds no note', async () => {
   assert.equal(await runCli({ argv: ['memory', 'export', 'ava'], streams: piped.streams, env }), 0);
   assert.equal(piped.output.stderr, '');
   assert.equal((await readFile(dump, 'utf8')).trim().split('\n').length, 2);
+});
+
+test('memory export quotes an id a shell would split or run, so the printed command pins that id', async () => {
+  // Import takes any string as an id, so a file from elsewhere can carry
+  // one with a space or shell syntax in it. The command is meant to be
+  // pasted into a shell, where it must name the id and run nothing else.
+  const scratch = await mkdtemp(path.join(os.tmpdir(), 'stratus-cli-export-pins-sh-'));
+  const marker = path.join(scratch, 'ran');
+  const id = `ava:memory:it's $(touch ${marker}) 1`;
+  const { home, env } = await homeWith([
+    JSON.stringify({ id, agentId: 'ava', content: 'Dylan reviews releases each night.', createdAt: '2026-01-01T00:00:00.000Z', trust: 'user' }),
+    JSON.stringify({ pins: id, agentId: 'ava', pinned: true, createdAt: '2026-01-09T00:00:00.000Z' }),
+  ]);
+  const exported = createStreams();
+  assert.equal(await runCli({ argv: ['memory', 'export', 'ava', '--file', path.join(home, 'ava.jsonl')], streams: exported.streams, env }), 0);
+  const command = /pin it again with: (stratus memory pin .*)\n/.exec(exported.output.stdout)?.[1];
+  assert.ok(command !== undefined, exported.output.stdout);
+  // What a POSIX shell makes of the printed words: the same three
+  // arguments after `stratus`, the id exactly as stored.
+  const { stdout } = await promisify(execFile)('sh', ['-c', `printf '%s\\n' ${command.slice('stratus '.length)}`]);
+  assert.deepEqual(stdout.split('\n').slice(0, -1), ['memory', 'pin', 'ava', id]);
+  await assert.rejects(access(marker), 'the printed command ran the id as shell syntax');
 });

@@ -22,6 +22,7 @@ import {
   memoryShadowEntriesOf,
   migrateLegacyMemory,
   parseConfigText,
+  quoteShellArg,
   stratusHomePath,
   undoMemoryPass,
   type MemoryPassSummary,
@@ -497,9 +498,12 @@ export const runMemory = async (
         return undefined;
       }
       const one = ids.length === 1;
+      // Meant to be pasted into a shell, and an imported id can be any
+      // string: quoted so it is one argument and never shell syntax, and
+      // escaped first so a control character can't reach the terminal.
+      const words = [command.agentId, ...ids].map((word) => quoteShellArg(escapeControlCharacters(word)));
       return `${ids.length} of them ${one ? 'is' : 'are'} pinned here, and a pin doesn't travel in the file. `
-        + `After the import, pin ${one ? 'it' : 'them'} again with: `
-        + `stratus memory pin ${escapeControlCharacters(command.agentId)} ${ids.map(escapeControlCharacters).join(' ')}`;
+        + `After the import, pin ${one ? 'it' : 'them'} again with: stratus memory pin ${words.join(' ')}`;
     };
     if (command.file !== undefined) {
       // Owner-only, like everything else holding conversation content —
