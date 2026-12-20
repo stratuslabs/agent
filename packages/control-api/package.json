@@ -33,7 +33,7 @@
   "devDependencies": {
     "@types/node": "^24.6.0",
     "@types/ws": "^8.5.13",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   },
   "license": "Apache-2.0",
   "repository": {

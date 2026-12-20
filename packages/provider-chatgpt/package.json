@@ -30,7 +30,7 @@
   "devDependencies": {
     "@stratusagent/state": "workspace:*",
     "@types/node": "^24.6.0",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   },
   "description": "Sign in with ChatGPT for Stratus Agent: the OAuth protocol that lets agents run on a ChatGPT plan through the Responses API",
   "keywords": [
