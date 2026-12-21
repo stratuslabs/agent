@@ -43,16 +43,16 @@ export const DEFAULT_ANTHROPIC_MODEL = 'claude-opus-5-5';
  * Models whose thinking blocks are bound to the conversation that produced
  * them ("preserved thinking"): the API checks that the `system` prompt, the
  * `tools`, and every message before a replayed block are byte-identical to
- * when it was made. On Claude Fable 5.2, Mythos 5.2 and Mythos 5.1 a
- * mismatch is always a 400, and the block stays refused on every later
- * request; on the others it can be. The list is the API's, from its
+ * when it was made. On Claude Fable 5.2, Mythos 5.2, Mythos 5.1, Opus 5.6
+ * and Sonnet 5.6 a mismatch is always a 400, and the block stays refused on
+ * every later request; on the others it can be. The list is the API's, from its
  * prefix-check docs: a model missing here gets memory at the tail, which the
  * next request removes from in front of the reply's thinking. One that
  * answers that with the 400 is moved onto this handling then (see
  * `boundToAnotherConversation`), so a model newer than the list costs a
  * refused request rather than the conversation.
  */
-const PREFIX_BOUND_THINKING_MODEL = /^claude-(?:fable-5-[12]|mythos-5-[12]|opus-5-5|sonnet-5-5|haiku-5-5)(?:$|[-@])/;
+const PREFIX_BOUND_THINKING_MODEL = /^claude-(?:fable-5-[12]|mythos-5-[12]|opus-5-[56]|sonnet-5-[56]|haiku-5-5)(?:$|[-@])/;
 
 /**
  * Whether `model` binds its thinking blocks to the conversation prefix; see
