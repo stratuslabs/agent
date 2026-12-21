@@ -8,6 +8,208 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.10 (2026-12-21)
+
+### Before you upgrade
+
+- **Coming from 0.15.8? The 0.15.9 notes below apply too.** In
+  particular, the first memory search after upgrading rebuilds each agent's
+  memory search index once.
+- **A systemd unit you copied by hand needs `KillMode=mixed`.** A
+  `systemctl stop` or restart used to send SIGTERM to every process in the
+  unit at once, so a turn's shell command, its Claude Code or codex
+  harness, its MCP servers and its browser died while stratusd was still
+  draining that turn. Both units now set `KillMode=mixed`: the stop reaches
+  stratusd alone, and anything left after it exits is killed. `stratus
+  update` rewrites the user unit that `stratus service install` writes on
+  Linux. The system unit,
+  [deploy/systemd/stratusd.service](https://github.com/stratuslabs/agent/blob/main/deploy/systemd/stratusd.service),
+  is copied by hand, so add the line to your copy.
+- **Two commands now exit 1 where they used to report success.** `stratus
+  skill add --skill a --skill b` exits 1 when a skill named with `--skill`
+  wasn't installed. The others are still installed and enabled first, and
+  one line names what was missed. `stratus memory export --file` exits 1
+  and writes nothing when the agent has nothing to export and the file
+  already holds data, so a mistyped agent id can no longer empty a backup.
+  Scripts that relied on exit 0 in these cases will now see the failure.
+
+### New
+
+- **Claude Opus 5.6 and Sonnet 5.6.** `claude-opus-5-6` and
+  `claude-sonnet-5-6` run on an API key and through Claude Code, and
+  setup's model picker lists them. On an API key, Stratus treats them like
+  the other models that bind their thinking to the conversation: memory
+  stays in the system block and a mismatched thinking block is dropped, so
+  a conversation's second request isn't refused. Both always think, so
+  `thinking: 'disabled'` is refused up front. The default model is still
+  `claude-opus-5-5`. Anthropic requires 30-day data retention for Opus 5.6
+  on the Claude API unless your organization is approved for zero data
+  retention with it.
+- **`fs.list` pages through big directories.** It used to return the first
+  500 entries and nothing past them. Where names start with a timestamp, as
+  saved Slack attachments do, the ones left out were the newest. It now
+  takes an `offset` and returns `nextOffset` while entries remain, the way
+  `fs.read` and `web.fetch` page.
+- **A scheduled run that starts late knows it.** A timed firing that starts
+  a minute or more after its slot (a catch-up after the host slept, a
+  one-shot that waited out a restart) gets one more paragraph: "This run
+  was due at … and started 3 hours late." So a 2pm reminder that runs at 5pm
+  no longer reads to the agent as on time.
+- **Ctrl+C stops the agent's work in `stratus run` and `stratus chat`.**
+  The first Ctrl+C or SIGTERM during a turn now stops the turn the way
+  `stratus serve` does, and the agent's shell command is killed with it.
+  Before, the CLI exited and the command kept running. A second Ctrl+C
+  quits at once.
+- **A block pasted into `stratus chat` arrives as one message.** Chat turns
+  on the terminal's bracketed paste mode, so a pasted error and its stack
+  trace go to the agent whole, not one turn per line. A pasted line can no
+  longer answer an approval question.
+
+### Improved
+
+- **Gated tools refuse bad input before anyone is asked to approve it.**
+  `schedule.every`, `schedule.at`, `schedule.on`, `fs.write`, `fs.move`,
+  `message.send`, `message.read`, the `channel.*` tools and
+  `agent.cancelTask` used to check their input only after a person
+  approved the call. So a person could approve a reminder set in the past,
+  or a write outside the agent's roots, and then be asked again for the
+  fixed call. These checks now run first, with the same wording.
+- **The schedule tools name the host's time zone.** Where `schedule.at` and
+  `schedule.every` say "local time", they now name the zone
+  (`America/New_York`), so the model can tell a server running UTC from a
+  Mac in New York and write the right hour.
+- **`shell.run` keeps the end of a long output.** Past the 100,000-byte cap
+  it used to keep only the start, so a build's error or a test run's summary
+  was lost. Now it keeps the first half and the last half, with one line
+  saying how much was cut from the middle.
+- **A failed shell command's result is small and names the shell.** On
+  macOS a non-zero exit came back with the whole sandbox profile, about
+  17 KB, and named `sandbox-exec` as the command. It now names the shell
+  and leaves the wrapper's arguments out.
+- **A command killed by a signal says which.** Instead of "exited with code
+  -1", a killed command reads "Command was killed by SIGKILL, which is
+  usually the system running out of memory or another process stopping
+  it". `exitCode` stays -1.
+- **A background job holding a command's output is explained.** `npm run
+  dev &` without a redirect used to wait out the timeout and report only
+  that it timed out. Now the result says the command finished, that
+  something it started in the background kept its output open, and how to
+  start a job so it doesn't.
+- **`web.fetch` says a PDF or an image isn't text** instead of returning a
+  page of garbled characters, and returns none of it.
+- **`memory.remember` says when what it saved isn't current.** A fact saved
+  with a `validUntil` already past, or a `validFrom` still ahead, is stored
+  but never reaches the prompt, and it retires nothing it supersedes. The
+  answer now says so. A memory pass, which can't take a save back, refuses
+  an already-expired fact that names something to supersede.
+- **`memory export` names pinned facts.** A pin doesn't travel in the export
+  file, so export now prints how many exported facts were pinned and the
+  `stratus memory pin` command to pin them again after the import.
+- **OpenAI-compatible providers ride out a blip.** A 429, a 408, a 5xx or a
+  dropped connection is retried up to twice, honoring `retry-after` up to
+  60 seconds, as the Anthropic adapter already did. Before, one blip failed
+  the turn, or moved the conversation to the fallback model for good.
+- **OpenAI-compatible requests keep their tools in a fixed order,** so a
+  re-registered MCP tool no longer makes a local server or OpenAI's prompt
+  cache miss for the rest of the conversation.
+- **Failure text says why a request couldn't connect.** "fetch failed" now
+  carries the reason: connection refused, a host that doesn't resolve, a bad
+  certificate. Doctor's model check and setup's key check show it too.
+- **A proxy's HTML error page reaches the person as its title.** A gateway's
+  502 page used to be posted to Slack as raw markup across several
+  messages. It now reads as `502 [an HTML page titled "…"]`, and any failure
+  text over 2,000 characters is cut in the middle.
+- **A model that answers "bound to a different conversation" recovers.** A
+  model with preserved thinking that Stratus doesn't know yet gets that 400
+  once, then the same handling as the known ones for the rest of the
+  conversation.
+- **Setup's model picker is current.** It offers Claude Fable 5.2 and
+  Haiku 5.5, and for codex the bundled CLI's own lineup, GPT-6 models
+  included.
+- **Slack intake doesn't wait out Slack's retries.** Reading who sent a
+  message, the room and the thread now shares a 10-second budget per
+  message. During a Slack outage, a read that runs past it is dropped and
+  the turn runs on the message, instead of holding that conversation for
+  up to half an hour.
+- **A CLI change asked of a stuck daemon gives up and says so.** `stratus
+  tasks cancel`, `session rollover`, `skill reload`, `grants revoke` and the
+  reloads after `skill add` and `channel set` now time out (30 s, or 120 s
+  for a reload) and say the change may or may not have happened. Before,
+  they waited minutes and then claimed the daemon couldn't be reached.
+- **Doctor and serve name Slack people that match nobody.** An entry in
+  `principals.slackUsers` or an approvers list that isn't a member ID
+  (`@sam`, an email, a copied mention) is now named, and setup's
+  approvers prompt refuses one, as the people step already did.
+- **Config refusals show the value as written,** so `"true"` and `"8080"`
+  appear quoted and a trailing space is visible.
+- **An MCP server's missing `cwd` is named,** instead of blamed on the
+  command, and `~` in it means the home folder, as in other path settings.
+- **A soul path written with `~` reads `~` as the home folder,** in the
+  config file's `soul`, `STRATUS_SOUL` and setup's soul path prompt.
+- **A new agent's id keeps its name's accented letters:** Zoë mints `zoe`,
+  not `zo`. Existing agents keep their ids.
+- **`fs.move` can change only the case of a name on macOS,**
+  `readme.md` to `README.md`, instead of refusing it as an overwrite.
+- **`fs.search` says a query with a line break can't match** instead of
+  answering no matches.
+- **`stratus credential set` doesn't echo a key typed at a terminal.**
+  Piped input is unchanged.
+
+### Fixed
+
+- **Claude Fable 5.2, Mythos 5.2 and Mythos 5.1 on an API key no longer
+  fail from a conversation's second message.** Memory was sent where the
+  next request moved it, so the reply's thinking failed the API's prefix
+  check, and these models refuse that every time. Haiku 5.5 is handled the
+  same way now.
+- **A line break in a soul value is refused.** A name, model or tool entry
+  holding a line break was written into the soul as extra lines. Through
+  the control API's agent edit, a tool entry could add a tool the edit
+  never listed. Every soul writer now refuses such a value, and the API
+  answers `400 invalid_body`.
+- **A stopped turn's browser click or typing can't land later.**
+  `browser.act` now stops when the turn does, so a click that hadn't
+  happened yet (on "Place order", say) no longer lands seconds after the
+  stop.
+- **A stopped turn's `fs.search` stops reading** instead of walking every
+  file to the end.
+- **`fs.write` puts a file back when an overwrite fails partway.** On a full
+  disk or a file-size limit, the original content is restored and the error
+  says so. Before, the file was left holding part of the new content.
+- **`fs.write` and `fs.move` refuse git's config directory in any letter
+  case.** On a case-insensitive volume, `.config/GIT/config` could be
+  written as git's global config.
+- **A reply a provider's safety filter stopped part-way isn't delivered.**
+  On Anthropic's `refusal` stop or an OpenAI-compatible `content_filter`
+  stop, the partial text or tool call used to go out as the finished
+  answer. The turn now fails saying the provider declined.
+- **A malformed WebSocket path no longer crashes the daemon.** An
+  unauthenticated upgrade request with a path the URL parser refuses ended
+  `stratus serve`. It's now refused `400`.
+- **Ctrl+C or a Fly restart no longer cuts `stratus serve`'s drain short**
+  once an agent has used the browser, and a service stop no longer closes
+  the browser while a turn drains.
+- **A closed terminal or a dropped SSH session stops cleanly.** `stratus
+  run` and `chat` stop the turn and its command, and `stratus serve` drains
+  as on Ctrl+C, instead of dying with in-flight turns cut.
+- **A line typed while a chat turn runs no longer answers its approval
+  question.** Only a line typed after the question is asked counts, and
+  earlier lines wait their turn.
+- **Ctrl+D ends `stratus chat` and guided CLI questions cleanly,** instead
+  of `Error: readline was closed.` or a command left waiting.
+- **`stratus run` and `chat` spell out control characters in the agent's
+  reply,** so text the model was steered into writing can't hide words,
+  forge a link or write to the clipboard in your terminal.
+- **`--agent` without its id refuses the next option.** `credential set foo
+  --agent --shared` stored the secret for an agent called `--shared`.
+- **A blank agent name is refused, and a chosen name is trimmed,** on
+  `agent new` and the control API.
+- **An inline soul list may end in a `# comment`,** as YAML allows. It used
+  to stop the agent from loading.
+- **A request to a local or OpenAI-compatible model never carries half a
+  character.** A lone surrogate is replaced, so llama.cpp no longer refuses
+  every later turn of that conversation.
+
 ## 0.15.9 (2026-12-16)
 
 ### Before you upgrade
