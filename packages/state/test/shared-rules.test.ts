@@ -362,7 +362,7 @@ test('collectAvailableModels falls back to the known lineup for a subscription t
   // The lineup is the only menu a subscription sign-in ever sees, so a
   // released model missing from it cannot be picked in setup at all. These
   // are the current models on Claude's models overview, plus the default.
-  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', defaultModelFor('anthropic')]) {
+  for (const id of ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', defaultModelFor('anthropic')]) {
     assert.ok(KNOWN_CLAUDE_MODELS.includes(id), `${id} is missing from the Claude lineup`);
   }
   assert.equal(new Set(KNOWN_CLAUDE_MODELS).size, KNOWN_CLAUDE_MODELS.length);

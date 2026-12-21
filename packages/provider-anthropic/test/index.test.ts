@@ -167,7 +167,7 @@ test('the default model keeps the replayed history unedited: memory in the syste
 });
 
 test('a model that binds thinking refuses disabled thinking up front, and an older one still sends neither', async () => {
-  for (const model of ['claude-opus-5-5', 'claude-fable-5-1', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-mythos-5-2', 'claude-mythos-5-1']) {
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-fable-5-1', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-mythos-5-2', 'claude-mythos-5-1']) {
     assert.throws(
       () => createAnthropicProvider({ apiKey: 'test-key', model, thinking: 'disabled' }),
       /always thinks and rejects disabled thinking/,
@@ -184,12 +184,15 @@ test('a model that binds thinking refuses disabled thinking up front, and an old
 const DROP_BLOCK_THINKING = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } };
 
 // Every model the API runs the prefix check for. On Claude Fable 5.2, Mythos
-// 5.2 and Mythos 5.1 a block that fails it is a 400 on every account, and
-// stays failing on every later request; on the rest it can be.
+// 5.2, Mythos 5.1, Opus 5.6 and Sonnet 5.6 a block that fails it is a 400 on
+// every account, and stays failing on every later request; on the rest it
+// can be.
 const PRESERVED_THINKING_MODELS = [
   'claude-fable-5-2',
   'claude-mythos-5-2',
   'claude-mythos-5-1',
+  'claude-opus-5-6',
+  'claude-sonnet-5-6',
   'claude-fable-5-1',
   'claude-opus-5-5',
   'claude-sonnet-5-5',
@@ -2247,6 +2250,8 @@ test('Bedrock and Vertex names of the prefix-bound models get the drop-mismatche
     'eu.anthropic.claude-fable-5-1',
     'claude-opus-5-5@20260901',
     'global.anthropic.claude-fable-5-2',
+    'global.anthropic.claude-opus-5-6',
+    'global.anthropic.claude-sonnet-5-6',
   ]) {
     const { fetchImpl, requests } = createMockFetch([apiMessage([{ type: 'text', text: 'ok' }])]);
     const provider = createAnthropicProvider({ apiKey: 'test-key', fetch: fetchImpl, model });

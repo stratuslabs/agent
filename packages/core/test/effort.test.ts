@@ -18,6 +18,13 @@ test('a model that takes the level is sent it as asked', () => {
   assert.deepEqual(resolveEffort('claude-opus-4-6', 'max'), { requested: 'max', effort: 'max', status: 'applied' });
 });
 
+test('Opus 5.6 and Sonnet 5.6 take all five levels, under every platform name', () => {
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'global.anthropic.claude-opus-5-6', 'claude-sonnet-5-6@20261221']) {
+    assert.deepEqual(effortLevelsFor(model), ['low', 'medium', 'high', 'xhigh', 'max'], model);
+    assert.deepEqual(resolveEffort(model, 'xhigh'), { requested: 'xhigh', effort: 'xhigh', status: 'applied' }, model);
+  }
+});
+
 test('Opus 4.6 has no xhigh, so xhigh is lowered to high and reported as lowered', () => {
   const resolution = resolveEffort('claude-opus-4-6', 'xhigh');
   assert.deepEqual(resolution, { requested: 'xhigh', effort: 'high', status: 'lowered' });
