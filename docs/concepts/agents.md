@@ -458,6 +458,34 @@ the block. Before going back to one, remove that line, add a `model:` line to
 the block (0.15) or remove the block. Deleting the block turns the front off; nothing else is
 left behind.
 
+## Voice
+
+A `voice:` block in a soul says how the agent sounds, once, for every
+plugin that speaks as it: a pager, a tablet, a phone line.
+
+```markdown
+---
+name: Blair
+voice:
+  provider: elevenlabs        # whatever does the speaking: elevenlabs, openai, local
+  id: yj30vwTGJxSHezdAGsv9    # a voice that provider knows
+  model: eleven_flash_v2_5    # optional
+  fallback: Samantha          # optional: what to speak with if the provider fails
+credentials:
+  - elevenlabs.apiKey
+---
+```
+
+Stratus itself speaks nothing. It checks the shape (a `provider` and an
+`id`, and no other keys than these four) and hands the block to plugins on
+the agent's definition. Which providers exist is up to the plugin that does
+the speaking, so a new one never needs a Stratus release. The key a
+provider needs is a credential like any other: list it under
+`credentials:` and the plugin resolves it for the agent it is speaking as.
+
+A build from before `voice:` existed refuses a soul that has one, as it
+refuses any key it does not know. Remove the block before going back to one.
+
 ## Deleting an agent
 
 The dashboard's Delete agent (agent settings), or `DELETE /api/v1/agents/:id`

@@ -157,8 +157,28 @@ export interface AvatarTheme {
  * memory, tool access, credentials — applies no matter which channel,
  * thread, or session the agent is talking through.
  */
+/**
+ * How an agent sounds, from its soul's `voice:` block: one voice for every
+ * surface that speaks as it (a pager, a tablet, a phone line). Core checks
+ * only the shape. `provider` names whatever does the speaking (`elevenlabs`,
+ * `openai`, `local`) and `id` is a voice that provider knows; neither is
+ * looked up here, so a new provider never needs a core release. The key a
+ * provider needs stays a credential the soul grants, resolved per call like
+ * any other.
+ */
+export interface AgentVoice {
+  provider: string;
+  id: string;
+  /** The provider's model for this voice, when it has more than one. */
+  model?: string;
+  /** A voice to fall back to when the provider fails (a macOS `say` voice). */
+  fallback?: string;
+}
+
 export interface AgentDefinition extends AgentDescriptor {
   avatar?: AvatarTheme;
+  /** See {@link AgentVoice}. Omitted = the agent has no voice of its own. */
+  voice?: AgentVoice;
   /**
    * What this agent may call: exact tool names (`fs.read`), toolset globs
    * (`fs.*`), or `*` for every registered tool. Omitted = only the tools

@@ -1842,6 +1842,27 @@ test('a dispatch aborted during preflight never touches durable state', async ()
   assert.equal(stored, undefined);
 });
 
+test('a soul\'s voice: reaches channel plugins through agents(), and a reload picks up a changed one', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'blair.md', '---\nname: Blair\nvoice:\n  provider: elevenlabs\n  id: yj30vwTGJxSHezdAGsv9\n  fallback: Samantha\n---\n\nYou are Blair.\n');
+  await writeSoul(home, 'mia.md', '---\nname: Mia\n---\n\nYou are Mia.\n');
+
+  const env = { homeDir: home, cwd: home, processEnv: { STRATUS_PROVIDER: 'demo' } };
+  const gateway = createGateway({ env, idleTimeoutMs: 0 });
+  await gateway.start();
+  try {
+    const byId = (id: string) => gateway.agents().find((agent) => agent.id === id);
+    assert.deepEqual(byId('blair')?.voice, { provider: 'elevenlabs', id: 'yj30vwTGJxSHezdAGsv9', fallback: 'Samantha' });
+    assert.equal(byId('mia')?.voice, undefined);
+
+    await writeSoul(home, 'blair.md', '---\nname: Blair\nvoice:\n  provider: local\n  id: Samantha\n---\n\nYou are Blair.\n');
+    await gateway.reloadRoster();
+    assert.deepEqual(byId('blair')?.voice, { provider: 'local', id: 'Samantha' });
+  } finally {
+    await gateway.stop();
+  }
+});
+
 test('an agentId-less dispatch answers as the configured default soul', async () => {
   const home = await newHome();
   await mkdir(path.join(home, '.stratus'), { recursive: true });
