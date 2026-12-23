@@ -1,4 +1,4 @@
-import type { ListensMode, AgentDefinition, AvatarTheme } from '@stratusagent/core';
+import type { ListensMode, AgentDefinition, AgentVoice, AvatarTheme } from '@stratusagent/core';
 import {
   generateAgentName,
   generateAvatarTheme,
@@ -22,6 +22,8 @@ export interface DefineAgentInput {
   /** See `AgentDefinition.listens`. */
   listens?: ListensMode;
   avatar?: AvatarTheme;
+  /** See `AgentDefinition.voice`. */
+  voice?: AgentVoice;
   /** Seed for deterministic identity generation (used in tests). */
   seed?: string;
   /**
@@ -104,5 +106,6 @@ export const defineAgent = (input: DefineAgentInput = {}): AgentDefinition => {
     ...(input.credentials ? { credentials: input.credentials } : {}),
     ...(input.delegates ? { delegates: input.delegates } : {}),
     ...(input.listens ? { listens: input.listens } : {}),
+    ...(input.voice ? { voice: input.voice } : {}),
   };
 };

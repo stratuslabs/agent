@@ -5,6 +5,7 @@ import {
   isListensMode,
   LISTENS_MODES,
   type AgentDefinition,
+  type AgentVoice,
   type EffortLevel,
 } from '@stratusagent/core';
 import { defineAgent } from './define.ts';
@@ -154,46 +155,89 @@ const FRONT_SCALAR_KEYS = ['model', 'provider', 'effort'] as const;
 
 const FRONT_LIST_KEYS = ['tools'] as const;
 
+const VOICE_SCALAR_KEYS = ['provider', 'id', 'model', 'fallback'] as const;
+
 /**
- * The frontmatter lines with a top-level `front:` block taken out, and that
- * block's lines dedented so the shared parser reads them as a document of
- * their own. The dialect has no nested maps, and `front:` is the one soul
- * key that needs one; reading it here keeps the block as strict as the rest
- * of the soul, where an unknown key is refused rather than skipped.
+ * The frontmatter lines with a top-level block (`front:`, `voice:`) taken
+ * out, and that block's lines dedented so the shared parser reads them as a
+ * document of their own. The dialect has no nested maps, and these are the
+ * soul keys that need one; reading them here keeps each block as strict as
+ * the rest of the soul, where an unknown key is refused rather than skipped.
  */
-const takeFrontBlock = (lines: string[]): { rest: string[]; front: string[] | undefined } => {
+const takeBlock = (lines: string[], key: string, example: string): { rest: string[]; block: string[] | undefined } => {
   const rest: string[] = [];
-  let front: string[] | undefined;
-  let inFront = false;
+  let block: string[] | undefined;
+  let inBlock = false;
+  const openerPattern = new RegExp(`^${key}\\s*:(.*)$`);
   for (const line of lines) {
-    const opener = /^front\s*:(.*)$/.exec(line);
+    const opener = openerPattern.exec(line);
     if (opener) {
-      if (front !== undefined) {
-        throw new Error('Soul frontmatter has more than one front: block.');
+      if (block !== undefined) {
+        throw new Error(`Soul frontmatter has more than one ${key}: block.`);
       }
       const inline = (opener[1] ?? '').trim();
       if (inline.length > 0 && !inline.startsWith('#')) {
         throw new Error(
-          `Soul frontmatter front: must be a block of indented lines, like "front:" then "  tools: [memory.recall, message.send]", or "front:" alone: "${line.trim()}"`,
+          `Soul frontmatter ${key}: must be a block of indented lines, like "${key}:" then ${example}: "${line.trim()}"`,
         );
       }
-      front = [];
-      inFront = true;
+      block = [];
+      inBlock = true;
       continue;
     }
-    if (inFront && (line.trim().length === 0 || /^\s/.test(line))) {
-      front?.push(line);
+    if (inBlock && (line.trim().length === 0 || /^\s/.test(line))) {
+      block?.push(line);
       continue;
     }
-    inFront = false;
+    inBlock = false;
     rest.push(line);
   }
-  if (front === undefined) {
-    return { rest, front: undefined };
+  if (block === undefined) {
+    return { rest, block: undefined };
   }
-  const indents = front.filter((line) => line.trim().length > 0).map((line) => line.length - line.trimStart().length);
+  const indents = block.filter((line) => line.trim().length > 0).map((line) => line.length - line.trimStart().length);
   const indent = indents.length > 0 ? Math.min(...indents) : 0;
-  return { rest, front: front.map((line) => line.slice(Math.min(indent, line.length - line.trimStart().length))) };
+  return { rest, block: block.map((line) => line.slice(Math.min(indent, line.length - line.trimStart().length))) };
+};
+
+/**
+ * The soul's voice. Only the shape is checked: a provider and an id, both
+ * non-empty, and nothing the block does not name. Which providers exist is
+ * the speaking plugin's business, not core's.
+ */
+const parseVoice = (lines: string[]): AgentVoice => {
+  const { scalars } = parseFrontmatterLines(lines, {
+    kind: 'soul voice:',
+    scalarKeys: VOICE_SCALAR_KEYS,
+    listKeys: [],
+  });
+  // The dialect keeps a trailing `# note` as part of a value, so a voice
+  // copied with its annotations would hand plugins `elevenlabs  # …` as the
+  // provider and send the note to a speech API as the voice id.
+  for (const key of VOICE_SCALAR_KEYS) {
+    if (scalars[key] !== undefined && /\s#/.test(scalars[key])) {
+      throw new Error(`Soul frontmatter voice: ${key}: ${JSON.stringify(scalars[key])} has a # comment after the value; put comments on a line of their own.`);
+    }
+  }
+  const provider = scalars.provider?.trim();
+  const id = scalars.id?.trim();
+  if (provider && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(provider)) {
+    throw new Error(`Soul frontmatter voice: provider: ${JSON.stringify(provider)} is not a provider name; use one word, like elevenlabs, openai or local.`);
+  }
+  if (!provider) {
+    throw new Error('Soul frontmatter voice: needs a provider, like "  provider: elevenlabs" (or openai, local).');
+  }
+  if (!id) {
+    throw new Error('Soul frontmatter voice: needs an id, the voice the provider speaks with, like "  id: <voice id>".');
+  }
+  const model = scalars.model?.trim();
+  const fallback = scalars.fallback?.trim();
+  return {
+    provider,
+    id,
+    ...(model ? { model } : {}),
+    ...(fallback ? { fallback } : {}),
+  };
 };
 
 /**
@@ -258,11 +302,13 @@ export const suggestedDelegatesEdit = (value: string): string => {
  */
 export const parseSoul = (source: string, options: ParseSoulOptions = {}): ParsedSoul => {
   const { lines, body } = extractFrontmatter(source, 'soul');
-  const split = lines ? takeFrontBlock(lines) : undefined;
-  const { scalars, lists } = split
-    ? parseFrontmatterLines(split.rest, { kind: 'soul', scalarKeys: SOUL_SCALAR_KEYS, listKeys: SOUL_LIST_KEYS })
+  const front = lines ? takeBlock(lines, 'front', '"  tools: [memory.recall, message.send]", or "front:" alone') : undefined;
+  const voiceBlock = front ? takeBlock(front.rest, 'voice', '"  provider: elevenlabs" and "  id: <voice id>"') : undefined;
+  const { scalars, lists } = voiceBlock
+    ? parseFrontmatterLines(voiceBlock.rest, { kind: 'soul', scalarKeys: SOUL_SCALAR_KEYS, listKeys: SOUL_LIST_KEYS })
     : { scalars: {}, lists: {}, maps: {}, unknownKeys: [], skippedMapEntries: {} } as ParsedFrontmatter;
-  const parsedFront = split?.front !== undefined ? parseFront(split.front) : undefined;
+  const parsedFront = front?.block !== undefined ? parseFront(front.block) : undefined;
+  const voice = voiceBlock?.block !== undefined ? parseVoice(voiceBlock.block) : undefined;
 
   const instructions = body.trim();
 
@@ -300,6 +346,7 @@ export const parseSoul = (source: string, options: ParseSoulOptions = {}): Parse
     ...(lists.credentials ? { credentials: lists.credentials } : {}),
     ...(lists.delegates ? { delegates: lists.delegates } : {}),
     ...(isListensMode(scalars.listens) ? { listens: scalars.listens } : {}),
+    ...(voice !== undefined ? { voice } : {}),
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
   });
 
@@ -354,6 +401,17 @@ export const formatSoul = (soul: ParsedSoul): string => {
           lines.push(`    - ${writeScalar(tool, 'front tools entry')}`);
         }
       }
+    }
+  }
+  if (soul.agent.voice) {
+    lines.push('voice:');
+    lines.push(`  provider: ${writeScalar(soul.agent.voice.provider, 'voice provider')}`);
+    lines.push(`  id: ${writeScalar(soul.agent.voice.id, 'voice id')}`);
+    if (soul.agent.voice.model !== undefined) {
+      lines.push(`  model: ${writeScalar(soul.agent.voice.model, 'voice model')}`);
+    }
+    if (soul.agent.voice.fallback !== undefined) {
+      lines.push(`  fallback: ${writeScalar(soul.agent.voice.fallback, 'voice fallback')}`);
     }
   }
   for (const [key, values] of [
