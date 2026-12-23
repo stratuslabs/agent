@@ -211,8 +211,19 @@ const parseVoice = (lines: string[]): AgentVoice => {
     scalarKeys: VOICE_SCALAR_KEYS,
     listKeys: [],
   });
+  // The dialect keeps a trailing `# note` as part of a value, so a voice
+  // copied with its annotations would hand plugins `elevenlabs  # …` as the
+  // provider and send the note to a speech API as the voice id.
+  for (const key of VOICE_SCALAR_KEYS) {
+    if (scalars[key] !== undefined && /\s#/.test(scalars[key])) {
+      throw new Error(`Soul frontmatter voice: ${key}: ${JSON.stringify(scalars[key])} has a # comment after the value; put comments on a line of their own.`);
+    }
+  }
   const provider = scalars.provider?.trim();
   const id = scalars.id?.trim();
+  if (provider && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(provider)) {
+    throw new Error(`Soul frontmatter voice: provider: ${JSON.stringify(provider)} is not a provider name; use one word, like elevenlabs, openai or local.`);
+  }
   if (!provider) {
     throw new Error('Soul frontmatter voice: needs a provider, like "  provider: elevenlabs" (or openai, local).');
   }

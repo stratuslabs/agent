@@ -59,6 +59,10 @@ test('a voice: block that is not the shape is refused, naming what is wrong', ()
     ['voice: elevenlabs\n', /voice: must be a block of indented lines/],
     ['voice:\n  provider: elevenlabs\n  id: abc\nvoice:\n  provider: local\n  id: b\n', /more than one voice: block/],
     ['voice:\n  provider: ""\n  id: abc\n', /provider/],
+    // A trailing note stays in the value in this dialect, so it is refused, not handed to a plugin.
+    ['voice:\n  provider: elevenlabs   # what speaks\n  id: abc\n', /voice: provider: .* has a # comment after the value/],
+    ['voice:\n  provider: elevenlabs\n  id: abc  # the voice\n', /voice: id: .* has a # comment/],
+    ['voice:\n  provider: eleven labs\n  id: abc\n', /is not a provider name; use one word/],
   ] as const) {
     assert.throws(() => parseSoul(soulWith(frontmatter)), expected, frontmatter);
   }

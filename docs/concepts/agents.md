@@ -467,18 +467,24 @@ plugin that speaks as it: a pager, a tablet, a phone line.
 ---
 name: Blair
 voice:
-  provider: elevenlabs        # whatever does the speaking: elevenlabs, openai, local
-  id: yj30vwTGJxSHezdAGsv9    # a voice that provider knows
-  model: eleven_flash_v2_5    # optional
-  fallback: Samantha          # optional: what to speak with if the provider fails
+  provider: elevenlabs
+  id: yj30vwTGJxSHezdAGsv9
+  model: eleven_flash_v2_5
+  fallback: Samantha
 credentials:
   - elevenlabs.apiKey
 ---
 ```
 
-Stratus itself speaks nothing. It checks the shape (a `provider` and an
-`id`, and no other keys than these four) and hands the block to plugins on
-the agent's definition. Which providers exist is up to the plugin that does
+`provider` is whatever does the speaking (`elevenlabs`, `openai`, `local`)
+and `id` is a voice that provider knows. `model` and `fallback` (what to
+speak with if the provider fails, like a macOS `say` voice) are optional.
+Keep comments on lines of their own: a `# note` after a value would be read
+as part of it, so the soul is refused instead.
+
+Stratus itself speaks nothing. It checks the shape (a one-word `provider`
+and an `id`, and no other keys than these four) and hands the block to
+plugins on the agent's definition. Which providers exist is up to the plugin that does
 the speaking, so a new one never needs a Stratus release. The key a
 provider needs is a credential like any other: list it under
 `credentials:` and the plugin resolves it for the agent it is speaking as.
