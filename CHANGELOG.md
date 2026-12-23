@@ -8,6 +8,35 @@ upgrade" section first.
 Older releases are listed on
 [GitHub Releases](https://github.com/stratuslabs/agent/releases).
 
+## 0.15.11 (2026-12-23)
+
+### Before you upgrade
+
+- **Going back to an older build? Take `voice:` out of your souls first.**
+  Builds before 0.15.11 refuse any soul key they don't know, so an agent
+  whose soul has a `voice:` block would be left off the roster.
+
+### New
+
+- **An agent's voice, in its soul.** A `voice:` block says how the agent
+  sounds, once, for every plugin that speaks as it, such as a pager or a
+  tablet:
+
+  ```markdown
+  voice:
+    provider: elevenlabs
+    id: <voice id>
+  ```
+
+  `provider` and `id` are required, `model` and `fallback` are optional.
+  Stratus checks only the shape and hands the block to plugins with the
+  rest of the agent; which providers exist is up to the plugin doing the
+  speaking. The provider's key is a credential like any other, listed under
+  `credentials:`. Put comments on lines of their own: a soul with a `# note`
+  after a voice value is refused, because the note would be read as part of
+  the value. See
+  [Agents](https://github.com/stratuslabs/agent/blob/main/docs/concepts/agents.md#voice).
+
 ## 0.15.10 (2026-12-21)
 
 ### Before you upgrade
