@@ -17401,10 +17401,10 @@ test('stratus memory shows a pin that holds budget without reaching the prompt',
   await mkdir(path.join(home, '.stratus'), { recursive: true });
   await writeFile(path.join(home, '.stratus', 'memory.jsonl'), [
     JSON.stringify({ id: 'ava:memory:1', agentId: 'ava', content: 'Dylan prefers short answers.', createdAt: '2026-01-01T00:00:00.000Z', trust: 'user' }),
-    // Pinned, and not true until 2027: it keeps its place in the 2 KiB
+    // Pinned, and not true until 2999: it keeps its place in the 2 KiB
     // budget while staying out of the prompt, which is exactly the entry an
     // operator needs to find when a later pin refuses.
-    JSON.stringify({ id: 'ava:memory:2', agentId: 'ava', content: 'Ada takes over in the new year.', createdAt: '2026-01-02T00:00:00.000Z', trust: 'agent', validFrom: '2027-01-01T00:00:00.000Z' }),
+    JSON.stringify({ id: 'ava:memory:2', agentId: 'ava', content: 'Ada takes over in the new year.', createdAt: '2026-01-02T00:00:00.000Z', trust: 'agent', validFrom: '2999-01-01T00:00:00.000Z' }),
     '',
   ].join('\n'));
   const env = { cwd: home, homeDir: home, processEnv: {} };
