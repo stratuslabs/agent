@@ -520,7 +520,7 @@ const renderModelLine = (model: AgentModelContext | undefined): string | undefin
  */
 export const FRONT_NOTE =
   'This turn is your conversation side: a person may be waiting, so answer within a few seconds from what you know and your tools here. '
-  + 'For anything longer, or anything that needs more than a couple of rounds of tool calls, start a background task on yourself (agent.delegate with background: true, naming yourself) and say in one line that it started. '
+  + 'For anything longer, or anything that needs more than a couple of rounds of tool calls, start a background task on yourself (agent.delegate with background: true, naming yourself) and say in one line that it started, unless what you are told below about replies on this channel says to hand off another way. '
   + 'If your tools here cannot settle whether something can be done, start the task instead of saying it cannot. '
   + 'Send a follow-up about a running job to it with agent.messageTask, answer "how is it going" from agent.tasks, '
   + 'and never say a job is done before its outcome arrives.';

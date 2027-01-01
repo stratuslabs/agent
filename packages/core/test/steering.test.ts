@@ -122,6 +122,29 @@ test('a turn that answers without a tool step is never asked for steering', asyn
   assert.equal(provider.seen.length, 1);
 });
 
+test('a turn that started a background task and works on still takes a message at its next step, and owes that message an answer', async () => {
+  const provider = createSteppingProvider(1, 'NO_REPLY');
+  const tools = new ToolRegistry();
+  tools.register({ name: 'step', async execute() { return { done: true }; } });
+  provider.generate = ((generate) => async (request: ProviderRequest) => {
+    const response = await generate(request);
+    return provider.seen.length === 1
+      ? { parts: [{ type: 'tool-call' as const, call: { id: 'd1', toolName: 'agent.delegate', input: { agent: 'ava', prompt: 'look', background: true } } }] }
+      : response;
+  })(provider.generate.bind(provider));
+  tools.register({ name: 'agent.delegate', async execute() { return { task: 't_1', status: 'running', agent: 'Ava' }; } });
+  const runner = new AgentRunner({ provider, tools });
+  const steering = steerOnce({ userMessage: 'Dylan: and the venue?' });
+
+  const session = await runner.run({ sessionId: 'steer-task', agent, userMessage: 'Dylan: what broke?', steer: steering.steer });
+
+  assert.equal(steering.asked(), 1);
+  assert.equal(provider.seen[1]?.last?.content, 'Dylan: and the venue?');
+  // The task was started before this was said, so its outcome does not
+  // answer it: the marker is not taken as silence.
+  assert.equal(session.messages.at(-1)?.content, 'NO_REPLY');
+});
+
 test('a steered stranger lowers the session to their trust before the next call', async () => {
   const provider = createSteppingProvider(1);
   const runner = new AgentRunner({ provider, tools: createStepTools() });

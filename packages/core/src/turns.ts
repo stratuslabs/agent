@@ -151,6 +151,36 @@ export const turnReplyFor = (session: Pick<Session, 'messages'>, idempotencyKey:
   return latestTurnReply({ messages: session.messages.slice(0, next < 0 ? undefined : next) });
 };
 
+/** The tool that starts a background task (`background: true`), in `@stratusagent/agents`. */
+const DELEGATE_TOOL = 'agent.delegate';
+
+/**
+ * Whether a turn left its answer to a background task: since the newest
+ * thing said to it, it started one, whose outcome comes back as a turn of
+ * its own. Such a turn owes nobody a reply of its own, so its silence is
+ * not a missing answer. A message steered in after the start was said too
+ * late for the task to be its answer, so it is asked about again from
+ * there. Read off the results, where only a started task has an id: a
+ * delegate call that waited has a reply instead, and a refused one is not
+ * `ok`. The latest turn's, or with a key the turn that key names, as
+ * `turnReplyFor` is to `latestTurnReply`.
+ */
+export const turnHandedOff = (session: Pick<Session, 'messages'>, idempotencyKey?: string): boolean => {
+  let messages = session.messages;
+  if (idempotencyKey !== undefined) {
+    const start = messages.findLastIndex((message) => carriesKey(message, idempotencyKey));
+    if (start < 0) {
+      return false;
+    }
+    const next = messages.findIndex((message, index) => index > start && startsTurn(message));
+    messages = messages.slice(0, next < 0 ? undefined : next);
+  }
+  return messages.slice(messages.findLastIndex((message) => message.role === 'user') + 1).some(({ toolResult }) => {
+    const output = toolResult?.toolName === DELEGATE_TOOL && toolResult.ok ? toolResult.output : undefined;
+    return typeof output === 'object' && output !== null && !Array.isArray(output) && typeof output.task === 'string';
+  });
+};
+
 /**
  * The reaction a session's latest turn left instead of a reply
  * (`Message.reaction`), or undefined. Read off the turn's last
@@ -738,16 +768,25 @@ export const isUnaddressedTurn = (session: Pick<Session, 'messages'>): boolean =
   turnMessageOf(session)?.overheard === true;
 
 /**
- * Whether the turn a session is on may end without a reply: one nobody
- * asked for (`isUnaddressedTurn`), or one whose message was said to the
- * agent but may need no answer (`Message.replyOptional`). The
- * rule every provider's empty answer is judged by, and the only turn on
- * which an answer of exactly `NO_REPLY_MARKER` is silence.
+ * Whether the message a session's turn is on may need no answer: one
+ * nobody asked for (`isUnaddressedTurn`), or one said to the agent that may
+ * need none (`Message.replyOptional`). Known from the start of the turn,
+ * and what the message's own note tells the model.
  */
-export const isReplyOptionalTurn = (session: Pick<Session, 'messages'>): boolean => {
+export const isReplyOptionalMessage = (session: Pick<Session, 'messages'>): boolean => {
   const message = turnMessageOf(session);
   return message?.overheard === true || message?.replyOptional === true;
 };
+
+/**
+ * Whether the turn a session is on may end without a reply: its message
+ * may need none (`isReplyOptionalMessage`), or it started a background task
+ * whose outcome is the answer (`turnHandedOff`). The rule every provider's
+ * empty answer is judged by, and the only turn on which an answer of
+ * exactly `NO_REPLY_MARKER` is silence.
+ */
+export const isReplyOptionalTurn = (session: Pick<Session, 'messages'>): boolean =>
+  isReplyOptionalMessage(session) || turnHandedOff(session);
 
 /**
  * The reactions a reply-optional turn may leave instead of a reply:

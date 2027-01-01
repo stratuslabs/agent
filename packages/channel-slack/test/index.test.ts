@@ -840,6 +840,156 @@ test('task words that arrive while the reply is still posting wait for it to lan
   await adapter.stop();
 });
 
+/** The session of a turn that started a background task and ended on `reply`, as core records it. */
+const sessionHandedOff = (id: string, reply = ''): Session => {
+  const session = sessionWithReply(id, reply);
+  const createdAt = session.createdAt;
+  const call = { id: 'd1', toolName: 'agent.delegate', input: { agent: 'ava', prompt: 'look', background: true } };
+  return {
+    ...session,
+    messages: [
+      { id: 'u1', role: 'user', content: 'look into the outage', createdAt },
+      { id: 'a1', role: 'assistant', content: '', createdAt, toolCalls: [call] },
+      {
+        id: 't1',
+        role: 'tool',
+        name: 'agent.delegate',
+        content: '',
+        createdAt,
+        toolResult: { callId: 'd1', toolName: 'agent.delegate', ok: true, output: { task: 't1', status: 'running', agent: 'Ava' } },
+      },
+      ...session.messages,
+    ],
+  };
+};
+
+const HANDED_OFF_TASK = { agentId: 'ava', taskId: 't1', workerSessionId: 'worker-1', workerAgentId: 'ava' };
+
+/** An agent in C1 whose every turn starts a task and says nothing. */
+const startHandingOff = async (
+  web: FakeWeb,
+  options: { replies?: 'final' | 'stream'; during?: (gateway: StubGateway, sessionId: string) => Promise<void> } = {},
+) => {
+  const socket = createFakeSocket();
+  web.knownConversations.set('C1', { is_member: true });
+  let session = '';
+  const gateway: StubGateway = createStubGateway(async ({ sessionId }) => {
+    session = sessionId;
+    await gateway.bus.emit({ type: 'task.started', sessionId, ...HANDED_OFF_TASK });
+    await options.during?.(gateway, sessionId);
+    return sessionHandedOff(sessionId);
+  });
+  const adapter = createAdapterAsShipped({
+    agents: [{ agentId: 'ava', appToken: 'xapp-1', botToken: 'xoxb-1', ...(options.replies !== undefined ? { replies: options.replies } : {}) }],
+    editIntervalMs: 0,
+    createSocketClient: () => socket,
+    createWebClient: () => web,
+  });
+  await adapter.start(gateway);
+  /** The task ends, and its outcome is answered by a turn no renderer here started. */
+  const outcome = async (reply: string | undefined, conversation: JsonObject = { slackChannel: 'C1', slackThread: '100.1' }): Promise<void> => {
+    await gateway.bus.emit({ type: 'task.completed', sessionId: session, ...HANDED_OFF_TASK });
+    await ticks(10);
+    gateway.sessionRouting = async (sessionId) => (sessionId === session
+      ? { agentId: 'ava', metadata: { channel: 'slack', team: 'T1', sessionTrust: 'user', ...conversation }, ...(reply !== undefined ? { reply } : {}) }
+      : undefined);
+    await gateway.bus.emit({ type: 'session.completed', sessionId: session });
+    await ticks(10);
+  };
+  return { adapter, gateway, socket, outcome, session: () => session };
+};
+
+test('a turn that leaves its answer to a background task posts nothing, the status stays up, and the outcome is the one message', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  statusesInTimeline(web);
+  const { adapter, gateway, socket, outcome, session } = await startHandingOff(web);
+  await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+  await ticks(10);
+
+  assert.equal(web.posts.length, 0);
+  // Never down, not even between the turn's status and the task's.
+  assert.ok(!web.timeline.includes('status:@100.1'), JSON.stringify(web.timeline));
+  assert.equal(web.timeline.at(-1), 'status:is thinking…@100.1');
+
+  await gateway.bus.emit({ type: 'session.activity', sessionId: session(), agentId: 'ava', activity: 'searching the web', toolName: 'web.search', taskId: 't1' });
+  await ticks();
+  assert.equal(web.timeline.at(-1), 'status:is searching the web…@100.1');
+
+  const before = web.timeline.length;
+  await outcome('The cache was full.');
+  assert.deepEqual(web.timeline.slice(before), ['The cache was full.', 'status:@100.1']);
+  assert.deepEqual(web.posts.map((post) => [post.text, post.thread_ts]), [['The cache was full.', '100.1']]);
+  await adapter.stop();
+});
+
+test('in a DM, whose reply Slack does not clear the status for, the status comes down with the outcome', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  statusesInTimeline(web);
+  const { adapter, socket, outcome } = await startHandingOff(web);
+  await socket.deliver('message', mention('what broke?', { type: 'message', ts: '300.1', channel: 'D1', channel_type: 'im' }));
+  await ticks(10);
+  assert.equal(web.posts.length, 0);
+  assert.equal(web.timeline.at(-1), 'status:is thinking…@300.1');
+  await outcome('The cache was full.', { slackChannel: 'D1' });
+  assert.deepEqual(web.timeline.slice(-2), ['The cache was full.', 'status:@300.1']);
+  await adapter.stop();
+});
+
+test('in stream mode the placeholder of a turn that left its answer to a task is taken back', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  statusesInTimeline(web);
+  const { adapter, socket, outcome } = await startHandingOff(web, { replies: 'stream' });
+  await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+  await ticks(10);
+  assert.deepEqual(web.posts.map((post) => post.text), ['…']);
+  assert.equal(web.deletes.length, 1);
+  assert.equal(web.updates.some((update) => update.text === '(no reply)'), false);
+  await outcome('The cache was full.');
+  assert.equal(web.posts.at(-1)?.text, 'The cache was full.');
+  await adapter.stop();
+});
+
+test('an app that cannot show a status says in one line that the answer is coming, rather than nothing at all', async () => {
+  const none = createFakeWeb('B-AVA', 'T1');
+  const refusing = createFakeWeb('B-AVA', 'T1');
+  refusing.assistant = { threads: { async setStatus() { throw new Error('missing_scope'); } } };
+  for (const web of [none, refusing]) {
+    const { adapter, socket } = await startHandingOff(web);
+    await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+    await ticks(10);
+    assert.deepEqual(web.posts.map((post) => post.text), ['Working on it. The answer will be posted here.']);
+    await adapter.stop();
+  }
+});
+
+test('words said before the handoff are still posted, once, and the status outlives them', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  statusesInTimeline(web);
+  const { adapter, socket } = await startHandingOff(web, {
+    during: async (gateway, sessionId) => {
+      await gateway.bus.emit({ type: 'provider.delta', sessionId, delta: { type: 'text', text: 'Your flight is at 3. Checking the gate.' } });
+      await gateway.bus.emit({ type: 'tool.called', sessionId, call: { id: 'd1', toolName: 'agent.delegate', input: {} } });
+      await gateway.bus.emit({ type: 'tool.completed', sessionId, result: { callId: 'd1', toolName: 'agent.delegate', ok: true, output: { task: 't1' } } });
+    },
+  });
+  await socket.deliver('app_mention', mention('<@B-AVA> when and where is my flight?'));
+  await ticks(10);
+  assert.deepEqual(web.posts.map((post) => post.text), ['Your flight is at 3. Checking the gate.']);
+  assert.equal(web.timeline.at(-1), 'status:is thinking…@100.1', JSON.stringify(web.timeline));
+  await adapter.stop();
+});
+
+test('an outcome whose turn says nothing still takes the status down', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  statusesInTimeline(web);
+  const { adapter, socket, outcome } = await startHandingOff(web);
+  await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+  await ticks(10);
+  await outcome(undefined);
+  assert.equal(web.timeline.at(-1), 'status:@100.1');
+  await adapter.stop();
+});
+
 test('a reply nobody here rendered (a finished task\'s report) takes the status down, and a task still running puts its words back', async () => {
   const socket = createFakeSocket();
   const web = createFakeWeb('B-AVA', 'T1');

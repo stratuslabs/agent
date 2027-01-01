@@ -10,6 +10,11 @@
  * status call, and come down when the conversation's last task ends.
  * Never a message per step: the status is the only thing set.
  *
+ * A turn can leave its whole answer to a task and post nothing
+ * (`handedOff`). The status is then the only sign the message was taken,
+ * so it shows whether or not a step has words, and stays up past the
+ * task's end until its outcome has posted.
+ *
  * Kept in memory only. A task never runs past the process that started
  * it (a restart settles it as cut off), so a status this lost has no
  * calls left to show.
@@ -17,7 +22,7 @@
 import type { StratusEvent } from '@stratusagent/core';
 
 import type { SlackWebLike } from './index.ts';
-import { activityStatus, loadingMessage, STATUS_REFRESH_MS } from './reply.ts';
+import { activityStatus, loadingMessage, STATUS_REFRESH_MS, THINKING_STATUS } from './reply.ts';
 
 /** Where a conversation's status is shown: the agent's app, and the key a turn's status used. */
 export interface StatusTarget {
@@ -57,9 +62,11 @@ interface Entry {
   /** The conversation's tasks still running, with the newest words each sent and when. */
   tasks: Map<string, { words?: string; seq: number }>;
   target?: StatusTarget | undefined;
-  /** Where words are showing, and which, while they are. */
+  /** Where a status is showing, and which, while one is. */
   shown?: StatusTarget | undefined;
-  shownWords?: string | undefined;
+  shownStatus?: string | undefined;
+  /** A turn left its answer to this conversation's tasks, and an outcome is still to post. */
+  owed?: boolean;
   timer?: NodeJS.Timeout | undefined;
 }
 
@@ -70,9 +77,19 @@ export interface TaskStatus {
   activity(event: TaskActivity): void;
   /** One of its tasks ended, however it did. */
   ended(sessionId: string, taskId: string): void;
+  /**
+   * The turn that is ending left its answer to a task this conversation
+   * has running, so the status is this one's from here, still up. False
+   * when none is running: the turn then takes its own status down.
+   */
+  handedOff(sessionId: string): boolean;
   /** A turn on the conversation began in a renderer, whose status (once it shows one) is at `target`. */
   turnBegan(sessionId: string, target: StatusTarget | undefined): void;
-  /** That turn has posted everything it will: the conversation's status is free again. */
+  /**
+   * That turn has posted everything it will: the conversation's status is
+   * free again. With no target, a turn no renderer here started, which is
+   * how a task's outcome is answered.
+   */
   turnPosted(sessionId: string, target: StatusTarget | undefined): void;
   /** The app posted into a thread, which takes its status there down. */
   appPosted(web: SlackWebLike, channel: string, thread: string): void;
@@ -153,44 +170,45 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
       send(entry.sessionId, entry.shown, '');
     }
     entry.shown = undefined;
-    entry.shownWords = undefined;
+    entry.shownStatus = undefined;
   };
 
-  /** The newest words a task still running sent. */
-  const wordsOf = (entry: Entry): string | undefined => {
+  /** The newest words a task still running sent, as a status; a conversation owed an answer has one without them. */
+  const statusOf = (entry: Entry): string | undefined => {
     let newest: { words?: string; seq: number } | undefined;
     for (const task of entry.tasks.values()) {
       if (task.words !== undefined && (newest === undefined || task.seq > newest.seq)) {
         newest = task;
       }
     }
-    return newest?.words;
+    return newest?.words !== undefined ? activityStatus(newest.words) : entry.owed === true ? THINKING_STATUS : undefined;
   };
 
-  /** `again`: Slack took it down (the turn's reply), so the same words are sent anyway. */
+  /** `again`: Slack took it down (the turn's reply), so the same status is sent anyway. */
   const show = (entry: Entry, again = false): void => {
-    const words = wordsOf(entry);
-    if (stopped || words === undefined || entry.target === undefined || deps.turnShowing(entry.sessionId)) {
+    const status = statusOf(entry);
+    if (stopped || status === undefined || entry.target === undefined || deps.turnShowing(entry.sessionId)) {
       return;
     }
     const target = entry.target;
     if (entry.shown && !sameKey(entry.shown, target)) {
       send(entry.sessionId, entry.shown, '');
-    } else if (entry.shown && entry.shownWords === words && !again) {
+    } else if (entry.shown && entry.shownStatus === status && !again) {
       return;
     }
     entry.shown = target;
-    entry.shownWords = words;
-    send(entry.sessionId, target, activityStatus(words));
-    if (!entry.timer) {
+    entry.shownStatus = status;
+    send(entry.sessionId, target, status);
+    // Not once every task has ended: see `ended`.
+    if (!entry.timer && entry.tasks.size > 0) {
       entry.timer = setInterval(() => {
         if (deps.turnShowing(entry.sessionId)) {
           // A turn began without a word here: it owns the status now.
           hide(entry, false);
           return;
         }
-        if (entry.shown && entry.shownWords !== undefined) {
-          send(entry.sessionId, entry.shown, activityStatus(entry.shownWords));
+        if (entry.shown && entry.shownStatus !== undefined) {
+          send(entry.sessionId, entry.shown, entry.shownStatus);
         }
       }, refreshMs);
       entry.timer.unref?.();
@@ -246,8 +264,24 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
         }
         return;
       }
+      if (entry.owed === true) {
+        // Its outcome is still to be written and posted. What shows stays
+        // up for that, but is not set again: if the outcome never posts,
+        // Slack drops the status on its own rather than it standing for good.
+        stopTimer(entry);
+        return;
+      }
       hide(entry, true);
       entries.delete(sessionId);
+    },
+
+    handedOff(sessionId) {
+      const entry = entries.get(sessionId);
+      if (!entry || entry.tasks.size === 0) {
+        return false;
+      }
+      entry.owed = true;
+      return true;
     },
 
     turnBegan(sessionId, target) {
@@ -281,6 +315,13 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
       if (!entry) {
         return;
       }
+      if (!target && entry.tasks.size === 0) {
+        // The outcome every task here was waiting to post. Cleared even
+        // though a post in its thread clears it: a DM's reply does not.
+        hide(entry, true);
+        entries.delete(sessionId);
+        return;
+      }
       if (target) {
         entry.target = target;
       }
@@ -290,8 +331,8 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
     appPosted(web, channel, thread) {
       for (const entry of entries.values()) {
         const shown = entry.shown;
-        if (shown && shown.web === web && shown.channel === channel && shown.thread === thread && entry.shownWords !== undefined) {
-          send(entry.sessionId, shown, activityStatus(entry.shownWords));
+        if (shown && shown.web === web && shown.channel === channel && shown.thread === thread && entry.shownStatus !== undefined) {
+          send(entry.sessionId, shown, entry.shownStatus);
         }
       }
     },

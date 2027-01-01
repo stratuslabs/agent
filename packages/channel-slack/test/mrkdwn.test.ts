@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { channelReplyFormat } from '@stratusagent/core';
+import { channelReplyFormat, NO_REPLY_MARKER } from '@stratusagent/core';
 
 import { SLACK_REPLY_FORMAT, toSlackMrkdwn } from '../src/mrkdwn.ts';
 import { textingParts } from '../src/texts.ts';
@@ -1051,6 +1051,14 @@ test('what the adapter tells agents about Slack replies is what the conversion d
   assert.equal(toSlackMrkdwn('## Status'), '*Status*');
   assert.match(SLACK_REPLY_FORMAT, /tables as a plain-text grid/);
   assert.match(toSlackMrkdwn('| Card | State |\n| --- | --- |\n| one | done |'), /^```\n[^|]*Card[^|]*State/);
+});
+
+test('a front is told to hand off without an acknowledgement, by the one marker core reads as silence, and to pass the result on', () => {
+  assert.ok(SLACK_REPLY_FORMAT.includes(`reply with exactly ${NO_REPLY_MARKER}`));
+  // Only the conversation side: any other turn that starts a task still
+  // says so, as it is the one the person is talking to.
+  assert.match(SLACK_REPLY_FORMAT, /When your conversation side starts a background task/);
+  assert.match(SLACK_REPLY_FORMAT, /When the task's result arrives, always reply with it/);
 });
 
 test('what the adapter tells agents about copyable text is what the conversion and texts mode do', () => {

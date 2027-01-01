@@ -322,7 +322,15 @@ for Slack's newer agent sessions, which replace the status line with their
 own text ("Finding answers…"). When the agent hands work to a background
 task and replies, the status stays on in that thread with what the task is
 doing, and comes down when the task ends. Nothing is posted per step: the
-task's outcome comes back as a reply as usual. A turn nobody asked for (an agent that
+task's outcome comes back as a reply as usual.
+
+An agent with a [front](../concepts/agents.md#front) hands work off without
+a message saying so. The status is the acknowledgement: it stays up from
+your message until the outcome posts, and the outcome is the one reply. If
+the app can't show a status, it posts "Working on it. The answer will be
+posted here." instead. A turn that starts no task still owes you a reply.
+
+A turn nobody asked for (an agent that
 [judges](#how-an-agent-listens)) shows it too, from the moment it takes the
 message, while it decides whether to answer; one that stays silent clears
 it. Slack takes the status down whenever the agent's app posts

@@ -32,6 +32,7 @@ import {
   type TrustLevel,
   turnFailureFor,
   turnFilesFor,
+  turnHandedOff,
   turnPostsFor,
   turnReactionFor,
   turnReplyFor,
@@ -149,6 +150,8 @@ export interface InboundDeps extends Pick<ThreadTracking, 'rememberAddressee' | 
   readTimeoutMs: number;
   now: () => number;
   renderers: Map<string, ReplyRenderer[]>;
+  /** `TaskStatus.handedOff`. */
+  holdStatusForTask: (sessionId: string) => boolean;
   replyOrder: Map<string, Promise<void>>;
   intakeInFlight: Map<string, number>;
   stopsBySession: Map<string, { count: number; by: string }>;
@@ -185,6 +188,7 @@ export const createInbound = ({
   readTimeoutMs,
   now,
   renderers,
+  holdStatusForTask,
   replyOrder,
   intakeInFlight,
   stopsBySession,
@@ -854,11 +858,19 @@ export const createInbound = ({
       // A finished repeat's session may have moved on since; its own turn
       // is found by the key.
       const reply = finished ? turnReplyFor(session, dispatchKey) : latestTurnReply(session);
-      // A turn nobody asked for that said nothing posts nothing; every
+      // A turn nobody asked for that said nothing posts nothing, and so
+      // does one that left its answer to a background task, whose outcome
+      // is posted here as a turn of its own; every
       // other turn says `(no reply)` where its answer would have gone — one
       // rule with the gateway's `sessionRouting`, which posts the same
       // message for a turn this adapter did not start.
-      const finalized = renderer.finalize(renderer.lazy || renderer.mayStaySilent ? reply ?? '' : reply ?? NO_REPLY_TEXT);
+      const handoff = turnHandedOff(session, finished ? dispatchKey : undefined)
+        ? { statusHeld: holdStatusForTask(sessionId) }
+        : undefined;
+      const finalized = renderer.finalize(
+        renderer.lazy || renderer.mayStaySilent || handoff !== undefined ? reply ?? '' : reply ?? NO_REPLY_TEXT,
+        handoff,
+      );
       // A turn that owed an answer and gave only the word a turn that may
       // stay quiet says nothing with: posted as said, and counted, so how
       // often it happens is known before anything heavier is built.

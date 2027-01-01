@@ -1113,6 +1113,7 @@ export {
   TURN_LIMIT_NOTE,
   turnFailureFor,
   turnFilesFor,
+  turnHandedOff,
   turnKeyOf,
   turnMessageOf,
   turnPostsFor,

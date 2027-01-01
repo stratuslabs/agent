@@ -2271,6 +2271,7 @@ export const createSlackChannelAdapter = (options: SlackAdapterOptions): Channel
     readTimeoutMs,
     now,
     renderers,
+    holdStatusForTask: (sessionId) => taskStatus.handedOff(sessionId),
     replyOrder,
     intakeInFlight,
     stopsBySession,

@@ -42,7 +42,7 @@ const SLACK_MAX_MESSAGE_CHARS = 4000;
 const PLACEHOLDER_TEXT = '…';
 
 /** What the loading status says while a turn works, and while it runs a tool. */
-const THINKING_STATUS = 'is thinking…';
+export const THINKING_STATUS = 'is thinking…';
 /** A tool's step when no plain words for it reached this adapter: a gateway without the activity feed. */
 const toolStatus = (toolName: string): string => `is running ${toolName}…`;
 /**
@@ -71,6 +71,18 @@ export const STATUS_REFRESH_MS = 60_000;
 
 /** What a turn that produced no text puts in its message, wherever it is posted from. */
 export const NO_REPLY_TEXT = '(no reply)';
+/**
+ * What a turn that left its answer to a background task says where no
+ * status can: with one it posts nothing, and without one that would look
+ * like a message nobody took.
+ */
+export const HANDED_OFF_TEXT = 'Working on it. The answer will be posted here.';
+
+/** A turn that left its answer to a background task (`turnHandedOff` in core), as `finalize` is told of it. */
+export interface Handoff {
+  /** The conversation's task status has this turn's status from here (`TaskStatus.handedOff`), so it is not cleared. */
+  statusHeld: boolean;
+}
 /**
  * The most `message.say` lines one turn may post. Enough for a
  * question and a heads-up or two; a turn past it is narrating, which is
@@ -762,6 +774,11 @@ export class ReplyRenderer {
     return web === this.web;
   }
 
+  /** Whether a status reaches this turn's thread: the app can set one, and Slack has not refused it. */
+  private canShowStatus(): boolean {
+    return this.statusTarget() !== undefined && !this.statusWarned.value;
+  }
+
   /** Where this turn's status shows, for the conversation's background tasks once it has posted. */
   statusTarget(): StatusTarget | undefined {
     if (!this.web.assistant?.threads.setStatus || this.statusThread === undefined) {
@@ -1361,20 +1378,23 @@ export class ReplyRenderer {
    * saw half of is reasoning from text nobody read. But a file beside a
    * refused sentence is still the last thing said, for the thread rule.
    */
-  async finalize(reply: string): Promise<ReplyOutcome> {
+  async finalize(reply: string, handoff?: Handoff): Promise<ReplyOutcome> {
     try {
-      return await this.finalizeInOrder(reply);
+      return await this.finalizeInOrder(reply, handoff);
     } finally {
       this.settle();
     }
   }
 
-  private async finalizeInOrder(reply: string): Promise<ReplyOutcome> {
+  private async finalizeInOrder(reply: string, handoff: Handoff | undefined): Promise<ReplyOutcome> {
     await this.handover;
     // Shown, not merely wanted: a turn still queued behind another never
     // published one, and a clear from it would take down the running
     // turn's status instead.
     const hadStatus = this.statusTimer !== undefined;
+    // What a turn that posts nothing has to clear: not a status a
+    // background task has taken on, or it would blink out and back.
+    const clearsStatus = hadStatus && handoff?.statusHeld !== true;
     this.stopLoading();
     this.finalized = true;
     if (!this.streaming) {
@@ -1416,7 +1436,7 @@ export class ReplyRenderer {
       await this.editChain;
       await this.uploadChain;
       // Its status has no post to take it down, so it is cleared here.
-      if (hadStatus) {
+      if (clearsStatus) {
         this.setStatus('');
         await this.statusChain;
       }
@@ -1446,15 +1466,19 @@ export class ReplyRenderer {
         reply = rest;
       }
     }
-    // A reply-optional turn that ended with nothing to say, its last words
-    // not held ones that stand in for an answer.
-    const silent = this.mayStaySilent && reply.trim().length === 0;
+    if (handoff !== undefined && reply.trim().length === 0 && !this.interimPosted && !this.uploaded && !this.canShowStatus()) {
+      reply = HANDED_OFF_TEXT;
+    }
+    // A reply-optional turn, or one that left its answer to a background
+    // task, that ended with nothing to say, its last words not held ones
+    // that stand in for an answer.
+    const silent = (this.mayStaySilent || handoff !== undefined) && reply.trim().length === 0;
     if (silent && (!this.ref || await this.retract())) {
       // No `(no reply)`, and a placeholder it opened is taken back. Its
       // first line, and the files it posted, stay: they were said.
       await this.uploadChain;
       // Nothing posts after this to take the status down, so it is cleared.
-      if (hadStatus) {
+      if (clearsStatus) {
         this.setStatus('');
         await this.statusChain;
       }

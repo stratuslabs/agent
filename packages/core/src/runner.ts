@@ -17,6 +17,7 @@ import {
   definedTokenCounts,
 } from './providers.ts';
 import {
+  isReplyOptionalMessage,
   presentedFailure,
   startsTurn,
 } from './turns.ts';
@@ -1662,15 +1663,17 @@ export class AgentRunner {
         // own. What joins the turn shares the steps it has left. It renews
         // neither the budget, the auto-continue count nor the failure
         // streak, so a conversation that writes at every step can't keep
-        // one turn going past its ceiling. Never into a turn
-        // that may stay quiet: a question folded into one could be lost
-        // to its silence, so it waits and runs as its own.
+        // one turn going past its ceiling. Never into a turn on a message
+        // that may need no answer: a question folded into one could be lost
+        // to its silence, so it waits and runs as its own. A turn that
+        // started a background task still takes one, since a message that
+        // joins it after the start is owed an answer again (`turnHandedOff`).
         if (
           steer !== undefined
           && !wrappingUp
           && pendingEntry === undefined
           && session.messages.at(-1)?.role === 'tool'
-          && !isReplyOptionalTurn(session)
+          && !isReplyOptionalMessage(session)
         ) {
           const steered = await steer();
           throwIfAborted(signal);
@@ -1820,9 +1823,10 @@ export class AgentRunner {
           // The step the loop above steers at, for a provider whose loop is
           // its own: right after one of its hosted calls has a result, so a
           // user message there splits no call from its answer. The same
-          // turns go without: the wrap-up, and one that may stay quiet.
+          // turns go without: the wrap-up, and one whose message may need
+          // no answer.
           const steered = session;
-          const hostedSteer = steer !== undefined && !wrappingUp && !isReplyOptionalTurn(steered)
+          const hostedSteer = steer !== undefined && !wrappingUp && !isReplyOptionalMessage(steered)
             ? async (): Promise<SteeredMessage | undefined> => {
               if (steered.messages.at(-1)?.role !== 'tool') {
                 return undefined;
@@ -1944,10 +1948,10 @@ export class AgentRunner {
         // it is the silence an empty answer is, before anything records,
         // announces or posts it.
         // A reaction named with it is kept for the silence recorded below,
-        // on a turn whose message was said to the agent and only there: an
-        // overheard one was never offered one.
+        // on a turn whose message was said to the agent and may need no
+        // answer, and only there: no other was offered one.
         const silent = isReplyOptionalTurn(session) ? noReplyAnswerOf(response) : undefined;
-        const reaction = silent !== undefined && !isUnaddressedTurn(session) ? silent.reaction : undefined;
+        const reaction = isReplyOptionalMessage(session) && !isUnaddressedTurn(session) ? silent?.reaction : undefined;
         if (silent !== undefined) {
           response = { ...response, parts: [] };
         }
@@ -1989,8 +1993,9 @@ export class AgentRunner {
         }
         if (response.parts.length === 0) {
           // Silence, recorded. Only a turn that may stay quiet ends this
-          // way (`isReplyOptionalTurn`: one nobody asked for, or one whose
-          // message may need nothing back) — every provider refuses an
+          // way (`isReplyOptionalTurn`: one nobody asked for, one whose
+          // message may need nothing back, or one that left its answer to
+          // a background task) — every provider refuses an
           // empty answer on any other, and the marker became this above —
           // and the decision has to leave a mark: a harness holding its own
           // history is sent every user message since the agent last spoke
