@@ -622,7 +622,7 @@ async setup(context) {
 
 What each contribution is, and why it is not the bare interface:
 
-- **A provider is a factory**, `ProviderContribution { name, create(selection), streams? }`.
+- **A provider is a factory**, `ProviderContribution { name, create(selection), streams?, hostsOwnLoop? }`.
   A provider is built for a model, and one soul's `model:` and the next
   soul's have to reach it — a registered `ModelProvider` instance would
   serve one model for the whole fleet. The host calls `create` once per
@@ -635,6 +635,16 @@ What each contribution is, and why it is not the bare interface:
   stretch of work, including the ones with nothing to show — a retry it is
   waiting out, a compaction — as a content-free `{ type: 'progress' }`
   delta, because the watchdog cannot tell unreported work from a stall.
+  `hostsOwnLoop` says one `generate` runs a whole tool loop of its own, the
+  way a coding agent's CLI or SDK does. Such a provider's `create` also
+  gets `executeTool`, which runs one of the agent's tools through the host
+  (allowlist, approvals, events and the session record included), and the
+  agent's `maxTurns` to enforce itself. A keyed turn it was running when
+  the daemon died is failed rather than continued, and a turn that already
+  ran a tool never moves to the fallback model, since either would run
+  tools twice. A provider that does not declare it gets neither field: the
+  runner runs its tool calls. The harness turns its own built-in tools
+  off, because nothing Stratus enforces covers them.
   A soul selects the provider by its registered
   name; resolution carries it as `plugin:<name>` (which is what keeps the
   resolved config a discriminated union) and looks it up when the provider

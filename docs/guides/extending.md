@@ -84,6 +84,16 @@ A plugin provider works as a **fallback target** too: `fallbackProvider:
 ollama` with a `fallbackModel` fails over to it when the primary errors
 mid-run, under the same sticky-fallback rules as a built-in.
 
+A plugin can also wrap a **harness**, a CLI or SDK that runs its own tool
+loop. It registers with `hostsOwnLoop: true`, and `create` is then handed
+`executeTool`, which runs the agent's tools through the same allowlist and
+approvals as any other turn, and the agent's `maxTurns`. The plugin has to
+turn the harness's own tools off and offer it only the tools in the request,
+since Stratus cannot gate a tool it never sees. A turn such a provider was
+running when the daemon stopped unexpectedly is reported as failed rather
+than picked up again, because it may already have acted. See
+[the plugin architecture](../architecture/plugins.md) for the full contract.
+
 The first-party one is
 [`@stratusagent/provider-openai`](https://github.com/stratuslabs/plugins/tree/main/provider-openai) (in `stratuslabs/plugins`): the same
 chat-completions adapter the built-in `openai` selection uses, registered

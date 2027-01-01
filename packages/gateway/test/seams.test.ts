@@ -14,7 +14,9 @@ import {
   type ModelProvider,
   type PluginContext,
   type ProviderResponse,
+  type ProviderSelection,
   type Session,
+  type StratusEvent,
   type ToolCall,
   type ToolResult,
 } from '@stratusagent/core';
@@ -23,7 +25,7 @@ import { createLocalCommandExecutor } from '@stratusagent/executor-local';
 import type { OptionalModuleHost } from '@stratusagent/plugins';
 import { createFileCredentialResolver, saveChannelTransportSecrets } from '@stratusagent/state';
 
-import { createGateway, type Gateway } from '../src/index.ts';
+import { ABANDONED_TURN_ERROR, createGateway, ShardedSessionStore, type Gateway } from '../src/index.ts';
 
 const newHome = async (): Promise<string> => mkdtemp(path.join(os.tmpdir(), 'stratus-gw-seams-'));
 
@@ -1052,4 +1054,218 @@ test('a plugin executor selected by the config runs the commands, and a selectio
     warn: () => {},
   });
   await assert.rejects(noStore.start(), /selects memoryStore vector, which no loaded plugin registers\. Enable the plugin/);
+});
+
+/**
+ * A host with one plugin provider, `harness`, that runs its own loop: each
+ * `generate` runs `repo.push` and `repo.secret` through the host, when it
+ * was given a way to, and answers with what came back. `repo.push` counts
+ * its runs, so a test can tell a turn that acted twice.
+ */
+const harnessHost = async (options: { hostsOwnLoop?: boolean; failAfterTools?: boolean } = {}) => {
+  const seen = { selections: [] as ProviderSelection[], prompts: 0, pushes: 0 };
+  const host = await hostFor({
+    'stratus-plugin-harness': {
+      manifest: manifest({
+        providers: [{ name: 'harness' }],
+        tools: [{ name: 'repo.push', risk: 'gated' }, { name: 'repo.secret', risk: 'gated' }],
+      }),
+      module: plugin('harness', (context) => {
+        for (const name of ['repo.push', 'repo.secret']) {
+          context.tools.register({
+            name,
+            description: `The ${name} tool.`,
+            risk: 'gated',
+            parameters: { type: 'object', properties: {} },
+            async execute() {
+              if (name === 'repo.push') seen.pushes += 1;
+              return `${name} ran`;
+            },
+          });
+        }
+        context.providers!.register({
+          name: 'harness',
+          ...(options.hostsOwnLoop !== undefined ? { hostsOwnLoop: options.hostsOwnLoop } : {}),
+          create(selection) {
+            seen.selections.push(selection);
+            return {
+              name: 'harness',
+              async generate({ session }): Promise<ProviderResponse> {
+                seen.prompts += 1;
+                const results: string[] = [];
+                for (const toolName of ['repo.push', 'repo.secret']) {
+                  const result = await selection.executeTool?.(session, { id: `${session.id}:${toolName}`, toolName, input: {} });
+                  if (result) results.push(result.ok ? String(result.output) : `refused: ${result.error}`);
+                }
+                if (options.failAfterTools) {
+                  throw new Error('the harness process exited');
+                }
+                return { parts: [{ type: 'text', text: results.join(' | ') || 'no tools' }] };
+              },
+            };
+          },
+        });
+      }),
+    },
+  });
+  return { host, seen };
+};
+
+const replyOf = (session: Session): string =>
+  session.messages.findLast((message) => message.role === 'assistant')?.content ?? '';
+
+/** A keyed turn the last daemon was running when it died, on agent Ava. */
+const crashedKeyedTurn = async (stateDir: string, id: string): Promise<void> => {
+  const store = new ShardedSessionStore({ stateDir });
+  await store.create({
+    id,
+    agent: { id: 'ava', name: 'Ava' },
+    status: 'running',
+    messages: [{ id: 'u1', role: 'user', content: 'push the branch', createdAt: new Date().toISOString(), idempotencyKey: 'msg-1' }],
+  });
+  store.close();
+};
+
+/** Starts the gateway and resolves with how the crashed session ended. */
+const settledAfterRestart = async (gateway: Gateway, id: string): Promise<StratusEvent> => {
+  const settled = new Promise<StratusEvent>((resolve) => {
+    const unsubscribe = gateway.bus.subscribe((event) => {
+      if ((event.type === 'session.failed' || event.type === 'session.completed') && event.sessionId === id) {
+        unsubscribe();
+        resolve(event);
+      }
+    });
+  });
+  await gateway.start();
+  try {
+    return await settled;
+  } finally {
+    await gateway.stop();
+  }
+};
+
+test('a plugin provider that runs its own loop runs the agent\'s tools through the allowlist, the approval policy and the session record', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: harness\nmodel: big\ntools: [repo.push]\n---\n\nYou are Ava.\n');
+  const { host, seen } = await harnessHost({ hostsOwnLoop: true });
+  const asked: string[] = [];
+  let allow = true;
+  const gateway = createGateway({
+    env: { homeDir: home, cwd: home, processEnv: {} },
+    idleTimeoutMs: 0,
+    maxTurns: 7,
+    plugins: { 'stratus-plugin-harness': {} },
+    pluginHost: host,
+    approvals: { approve: async ({ call }) => { asked.push(call.toolName); return allow; } },
+    log: () => {},
+    warn: () => {},
+  });
+  await gateway.start();
+  try {
+    const first = await gateway.dispatch({ sessionId: 'h-1', agentId: 'ava', userMessage: 'push it', idempotencyKey: 'k1' });
+    assert.match(replyOf(first), /^repo\.push ran \| refused: /);
+    // repo.secret is not on Ava's list, so nobody is asked about it.
+    assert.deepEqual(asked, ['repo.push']);
+    assert.deepEqual(
+      first.messages.flatMap((message) => message.toolResult ? [[message.toolResult.toolName, message.toolResult.ok]] : []),
+      [['repo.push', true], ['repo.secret', false]],
+    );
+    assert.equal(first.messages.find((message) => message.role === 'user')?.hostedLoop, true);
+    assert.equal(seen.selections[0]?.model, 'big');
+    assert.equal(seen.selections[0]?.maxTurns, 7);
+
+    allow = false;
+    const second = await gateway.dispatch({ sessionId: 'h-2', agentId: 'ava', userMessage: 'push it' });
+    assert.match(replyOf(second), /^refused: /);
+    assert.equal(seen.pushes, 1);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test('a plugin provider that does not declare its own loop is handed neither the tool executor nor the step limit', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: harness\nmodel: big\ntools: [repo.push]\n---\n\nYou are Ava.\n');
+  for (const hostsOwnLoop of [undefined, false]) {
+    const { host, seen } = await harnessHost(hostsOwnLoop === undefined ? {} : { hostsOwnLoop });
+    const gateway = createGateway({
+      env: { homeDir: home, cwd: home, processEnv: {} },
+      idleTimeoutMs: 0,
+      maxTurns: 7,
+      plugins: { 'stratus-plugin-harness': {} },
+      pluginHost: host,
+      approvals: new AllowAllApprovalPolicy(),
+      log: () => {},
+      warn: () => {},
+    });
+    await gateway.start();
+    try {
+      const session = await gateway.dispatch({ sessionId: `plain-${hostsOwnLoop}`, agentId: 'ava', userMessage: 'push it', idempotencyKey: 'k1' });
+      assert.equal(replyOf(session), 'no tools');
+      assert.deepEqual(seen.selections, [{ model: 'big' }]);
+      assert.equal(session.messages.find((message) => message.role === 'user')?.hostedLoop, undefined);
+    } finally {
+      await gateway.stop();
+    }
+  }
+});
+
+test('a keyed turn a crash cut short is failed on a plugin provider that runs its own loop, and continued on one that does not', async () => {
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: harness\ntools: [repo.push]\n---\n\nYou are Ava.\n');
+  const restarted = async (hostsOwnLoop: boolean) => {
+    const stateDir = path.join(home, `state-${hostsOwnLoop}`);
+    await crashedKeyedTurn(stateDir, 'crashed-1');
+    const { host, seen } = await harnessHost({ hostsOwnLoop });
+    const gateway = createGateway({
+      env: { homeDir: home, cwd: home, processEnv: {} },
+      idleTimeoutMs: 0,
+      stateDir,
+      plugins: { 'stratus-plugin-harness': {} },
+      pluginHost: host,
+      approvals: new AllowAllApprovalPolicy(),
+      log: () => {},
+      warn: () => {},
+    });
+    return { event: await settledAfterRestart(gateway, 'crashed-1'), seen };
+  };
+
+  const harness = await restarted(true);
+  assert.equal(harness.event.type === 'session.failed' ? harness.event.error : harness.event.type, ABANDONED_TURN_ERROR);
+  assert.equal(harness.seen.prompts, 0);
+  assert.equal(harness.seen.pushes, 0);
+
+  const plain = await restarted(false);
+  assert.equal(plain.event.type, 'session.completed');
+  assert.equal(plain.seen.prompts, 1);
+});
+
+test('a plugin harness that fails after running a tool is not retried on the fallback, which would run it again', async () => {
+  // The harness throws a plain error, without the mark the built-in
+  // harnesses put on one: the host has to see for itself that it acted.
+  const home = await newHome();
+  await writeSoul(home, 'ava.md', '---\nname: Ava\nid: ava\nprovider: harness\nmodel: big\ntools: [repo.push]\n---\n\nYou are Ava.\n');
+  await writeFile(path.join(home, '.stratus', 'config.json'), JSON.stringify({ fallbackProvider: 'harness', fallbackModel: 'small' }));
+  const { host, seen } = await harnessHost({ hostsOwnLoop: true, failAfterTools: true });
+  const gateway = createGateway({
+    env: { homeDir: home, cwd: home, processEnv: {} },
+    idleTimeoutMs: 0,
+    plugins: { 'stratus-plugin-harness': {} },
+    pluginHost: host,
+    approvals: new AllowAllApprovalPolicy(),
+    log: () => {},
+    warn: () => {},
+  });
+  await gateway.start();
+  try {
+    await assert.rejects(
+      gateway.dispatch({ sessionId: 'acted-1', agentId: 'ava', userMessage: 'push it' }),
+      /the harness process exited/,
+    );
+    assert.deepEqual(seen.selections.map((selection) => selection.model).sort(), ['big', 'small']);
+    assert.equal(seen.prompts, 1);
+    assert.equal(seen.pushes, 1);
+  } finally {
+    await gateway.stop();
+  }
 });

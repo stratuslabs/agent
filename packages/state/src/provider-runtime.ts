@@ -38,7 +38,7 @@ import { chatgptSignInLocation, openChatGPTSignInFile } from './chatgpt-sign-in.
 import type { RuntimeConfig } from './config.ts';
 import type { StateEnvironment } from './environment.ts';
 import { packageOnDisk } from './package-on-disk.ts';
-import { registeredProviderNameOf } from './provider-names.ts';
+import { isRegisteredProviderName, registeredProviderNameOf } from './provider-names.ts';
 
 /** The tool the demo provider calls, and only it: see `toolsForRuntime`. */
 export const DEMO_TOOL_NAME = 'demo.echo';
@@ -279,6 +279,7 @@ export const createFallbackWrappedProvider = (
     async generate(request) {
       const switched = switchedTo(request.session);
       if (!switched) {
+        const messagesBefore = request.session.messages.length;
         // A primary that asks about a call of its own (`guardCall`) and is
         // refused, or whose guard could not decide, has not failed as a
         // model: the guard said no. Remember what the guard threw, so the
@@ -306,8 +307,10 @@ export const createFallbackWrappedProvider = (
           }
           // A turn that already executed tools must not be replayed on
           // another provider — the side effects (a remembered fact, a
-          // command) would happen twice.
-          if (hasHostedToolSideEffects(error)) {
+          // command) would happen twice. The built-in harnesses mark such an
+          // error; a plugin's may not, so the transcript is asked too: every
+          // hosted call is recorded there before it runs.
+          if (hasHostedToolSideEffects(error) || request.session.messages.slice(messagesBefore).some((message) => message.toolCalls !== undefined)) {
             throw error;
           }
           // A cancelled turn is not a provider failure: the abort error
@@ -448,17 +451,25 @@ export type RegisteredProviders = Pick<ContributionRegistry<ProviderContribution
 
 /**
  * Whether a resolved runtime is served by a harness that runs its own tool
- * loop and keeps its own conversation — the codex harness, and the Claude
- * subscription path through the Agent SDK — rather than by the kernel's
- * loop over a stateless API. The one rule for both the provider that gets
- * built and anything that has to know what the turn is talking to: the
- * gateway will not continue a crashed turn on one, because the prompt may
- * already have run tools inside it that the transcript never saw.
+ * loop and keeps its own conversation — the codex harness, the Claude
+ * subscription path through the Agent SDK, and a plugin's provider that
+ * declares `hostsOwnLoop` — rather than by the kernel's loop over a
+ * stateless API. The one rule for both the provider that gets built and
+ * anything that has to know what the turn is talking to: the gateway will
+ * not continue a crashed turn on one, because the prompt may already have
+ * run tools inside it that the transcript never saw.
+ *
+ * Only the registry knows what a plugin declared, so a caller that can
+ * meet a `plugin:` name passes it; without it one reads as not a harness.
  */
 export const runsOnHarness = (
   config: { provider: string; apiKey?: string | undefined; authToken?: string | undefined },
+  registered?: Pick<RegisteredProviders, 'get'>,
 ): boolean =>
-  config.provider === 'codex' || (config.provider === 'anthropic' && Boolean(config.authToken) && !config.apiKey);
+  config.provider === 'codex'
+  || (config.provider === 'anthropic' && Boolean(config.authToken) && !config.apiKey)
+  || (isRegisteredProviderName(config.provider)
+    && registered?.get(registeredProviderNameOf(config.provider))?.hostsOwnLoop === true);
 
 /**
  * What a run's effort settings do, for the daemon log: the agent's soul
@@ -913,6 +924,16 @@ export const createRuntimeProvider = (
     return contribution.create({
       ...(config.model ? { model: config.model } : {}),
       ...(config.systemPrompt ? { systemPrompt: config.systemPrompt } : {}),
+      // The same two the built-in harnesses get, and for only the same
+      // kind of provider: one that did not say it runs its own loop has
+      // its tool calls run by the runner, and a second way to run them
+      // would bypass the runner's count of its steps.
+      ...(runsOnHarness(config, registered)
+        ? {
+            ...(executeTool ? { executeTool } : {}),
+            ...(maxTurns !== undefined ? { maxTurns } : {}),
+          }
+        : {}),
     });
   }
 };
