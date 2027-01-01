@@ -11,6 +11,7 @@ import type {
   AgentMemoryStore,
   CredentialResolver,
   EventBus,
+  ExecutionContext,
   Executor,
   ImageAttachment,
   JsonObject,
@@ -19,7 +20,9 @@ import type {
   ProviderCallGuard,
   Session,
   SessionStatus,
+  ToolCall,
   ToolRegistry,
+  ToolResult,
   ToolRisk,
   TrustLevel,
 } from './index.ts';
@@ -59,6 +62,25 @@ export const BUILTIN_MEMORY_STORE_NAME = 'file';
 export interface ProviderSelection {
   model?: string;
   systemPrompt?: string;
+  /**
+   * Runs one of the agent's tools through the host, with the agent's
+   * allowlist, approvals, events and session record, and resolves to its
+   * result. Given only to a contribution that declares `hostsOwnLoop`,
+   * whose loop consumes tool calls the runner never sees. Pass it the
+   * request's own `session` and only tools in the request's `tools`.
+   *
+   * Absent from a host that predates it. A harness that finds it missing
+   * while the request lists tools should fail the turn and say so, never
+   * fall back to tools of its own, which no approval covers.
+   */
+  executeTool?: (session: Session, call: ToolCall, context?: ExecutionContext) => Promise<ToolResult>;
+  /**
+   * The agent's tool-step limit, for a contribution that declares
+   * `hostsOwnLoop` to enforce inside its own loop, where the runner cannot
+   * count. Absent when the agent sets none: the provider's own default
+   * applies.
+   */
+  maxTurns?: number;
 }
 
 /**
@@ -83,6 +105,20 @@ export interface ProviderContribution {
    * Default false, the safe reading for a provider that did not say.
    */
   streams?: boolean;
+  /**
+   * Whether providers built here are a harness: one `generate` runs a tool
+   * loop of its own and answers with the finished reply, the way a coding
+   * agent's CLI or SDK does, rather than handing each tool call back to
+   * the runner. Two things follow. `create` is given `executeTool` and
+   * `maxTurns`, so the loop can run the agent's own tools through the
+   * host. And a keyed turn that was running when the daemon died is failed
+   * instead of continued, because its prompt may already have run tools
+   * the transcript never saw and sending it again would run them twice.
+   *
+   * Default false. A harness that leaves it out runs without the agent's
+   * tools and has its interrupted turns sent again.
+   */
+  hostsOwnLoop?: boolean;
 }
 
 /**

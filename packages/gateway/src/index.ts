@@ -2482,13 +2482,14 @@ export const createGateway = (options: GatewayOptions = {}): Gateway => {
    * Whether a turn on this config could be served by a harness
    * (`runsOnHarness`): the primary or, since a turn can switch mid-run, the
    * fallback. Once a session has switched for good the primary is never
-   * called again, and only the fallback counts.
+   * called again, and only the fallback counts. A plugin's provider says
+   * for itself (`hostsOwnLoop`), so the registry is asked with the config.
    */
   const reachesHarness = (config: RuntimeConfig, switchedToFallback: boolean): boolean => {
     const fallback = config.provider !== 'demo' ? config.fallback : undefined;
     return switchedToFallback && fallback !== undefined
-      ? runsOnHarness(fallback)
-      : runsOnHarness(config) || (fallback !== undefined && runsOnHarness(fallback));
+      ? runsOnHarness(fallback, providerContributions)
+      : runsOnHarness(config, providerContributions) || (fallback !== undefined && runsOnHarness(fallback, providerContributions));
   };
 
   /**
