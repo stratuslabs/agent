@@ -980,6 +980,36 @@ test('an app that cannot show a status says in one line that the answer is comin
   }
 });
 
+test('in stream mode too, a status Slack refuses leaves the line saying the answer is coming', async () => {
+  const none = createFakeWeb('B-AVA', 'T1');
+  const refusing = createFakeWeb('B-AVA', 'T1');
+  refusing.assistant = { threads: { async setStatus() { throw new Error('missing_scope'); } } };
+  for (const web of [none, refusing]) {
+    const { adapter, socket } = await startHandingOff(web, { replies: 'stream' });
+    await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+    await ticks(10);
+    // The placeholder takes the line: nothing is taken back.
+    assert.equal(web.deletes.length, 0);
+    assert.equal(web.updates.at(-1)?.text, 'Working on it. The answer will be posted here.');
+    await adapter.stop();
+  }
+});
+
+test('one status Slack refused in passing does not make later handoffs say they are working', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  let calls = 0;
+  web.assistant = { threads: { async setStatus() { calls += 1; if (calls === 1) { throw new Error('ratelimited'); } return {}; } } };
+  const { adapter, socket, outcome } = await startHandingOff(web);
+  await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+  await ticks(10);
+  await outcome('The cache was full.');
+  await socket.deliver('app_mention', mention('<@B-AVA> and the other one?', { ts: '101.1', thread_ts: '100.1' }));
+  await ticks(10);
+  assert.ok(calls > 1);
+  assert.equal(web.posts.at(-1)?.text, 'The cache was full.', JSON.stringify(web.posts.map((post) => post.text)));
+  await adapter.stop();
+});
+
 test('words said before the handoff are still posted, once, and the status outlives them', async () => {
   const web = createFakeWeb('B-AVA', 'T1');
   statusesInTimeline(web);

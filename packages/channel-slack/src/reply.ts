@@ -588,6 +588,8 @@ export class ReplyRenderer {
    * own timeout, since the post that clears it came first.
    */
   private statusChain: Promise<void> = Promise.resolve();
+  /** Whether Slack took the last status this turn sent. Undefined until one has settled. */
+  private statusTaken: boolean | undefined;
   /**
    * The turn this one was queued behind has posted everything it will
    * (see `posted`). A streaming turn holds its place with the placeholder
@@ -774,9 +776,17 @@ export class ReplyRenderer {
     return web === this.web;
   }
 
-  /** Whether a status reaches this turn's thread: the app can set one, and Slack has not refused it. */
-  private canShowStatus(): boolean {
-    return this.statusTarget() !== undefined && !this.statusWarned.value;
+  /**
+   * Whether a status is showing in this turn's thread, by Slack's answer to
+   * the last one sent. A turn that has sent none, as a streaming turn with
+   * its placeholder does not, sends one now to find out.
+   */
+  private async showsStatus(): Promise<boolean> {
+    if (this.statusTaken === undefined) {
+      this.setStatus(THINKING_STATUS);
+    }
+    await this.statusChain;
+    return this.statusTaken === true;
   }
 
   /** Where this turn's status shows, for the conversation's background tasks once it has posted. */
@@ -842,7 +852,8 @@ export class ReplyRenderer {
         status: text,
         ...(loading ? { loading_messages: [loading] } : {}),
       }))
-      .then(() => undefined, (error: unknown) => {
+      .then(() => { this.statusTaken = true; }, (error: unknown) => {
+        this.statusTaken = false;
         if (!this.statusWarned.value) {
           this.statusWarned.value = true;
           this.warn(
@@ -1466,7 +1477,10 @@ export class ReplyRenderer {
         reply = rest;
       }
     }
-    if (handoff !== undefined && reply.trim().length === 0 && !this.interimPosted && !this.uploaded && !this.canShowStatus()) {
+    // Silent only where a status stands in for the reply until the outcome
+    // posts: one that is showing, and that someone keeps up after this turn.
+    if (handoff !== undefined && reply.trim().length === 0 && !this.interimPosted && !this.uploaded
+      && !(handoff.statusHeld && await this.showsStatus())) {
       reply = HANDED_OFF_TEXT;
     }
     // A reply-optional turn, or one that left its answer to a background
