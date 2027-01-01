@@ -372,3 +372,36 @@ test('a conversation with no task running has nothing to hold its status for', a
   await status.stop();
   assert.equal(sent.length, 0);
 });
+
+test('a task that ends before the turn that started it has posted still keeps the status up for its outcome', async () => {
+  const { web, sent } = fakeWeb();
+  let running = true;
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => running, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  // Done in moments, while the turn is still on its last model call.
+  status.ended('s1', 't1');
+  assert.equal(status.handedOff('s1'), true);
+  running = false;
+  status.turnPosted('s1', target(web));
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…']);
+  status.turnPosted('s1', undefined);
+  await status.stop();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…', '']);
+});
+
+test('a task that ends before a turn that answered for itself leaves no status behind', async () => {
+  const { web, sent } = fakeWeb();
+  let running = true;
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => running, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  status.ended('s1', 't1');
+  running = false;
+  status.turnPosted('s1', target(web));
+  await settle();
+  assert.equal(sent.length, 0);
+  // Nothing is kept for it either: a later turn has no task to wait on.
+  assert.equal(status.handedOff('s1'), false);
+  await status.stop();
+  assert.equal(sent.length, 0);
+});

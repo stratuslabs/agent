@@ -59,7 +59,11 @@ type TaskActivity = Extract<StratusEvent, { type: 'session.activity' }>;
 
 interface Entry {
   sessionId: string;
-  /** The conversation's tasks still running, with the newest words each sent and when. */
+  /**
+   * The conversation's tasks still running, with the newest words each sent
+   * and when. None when they all ended while a turn was still running, which
+   * may yet leave its answer to one, or when an outcome is `owed`.
+   */
   tasks: Map<string, { words?: string; seq: number }>;
   target?: StatusTarget | undefined;
   /** Where a status is showing, and which, while one is. */
@@ -78,9 +82,10 @@ export interface TaskStatus {
   /** One of its tasks ended, however it did. */
   ended(sessionId: string, taskId: string): void;
   /**
-   * The turn that is ending left its answer to a task this conversation
-   * has running, so the status is this one's from here, still up. False
-   * when none is running: the turn then takes its own status down.
+   * The turn that is ending left its answer to a task it started, so the
+   * status is this one's from here, still up: a task that has already ended
+   * has an outcome to post like any other. False when this knows of none:
+   * the turn then takes its own status down.
    */
   handedOff(sessionId: string): boolean;
   /** A turn on the conversation began in a renderer, whose status (once it shows one) is at `target`. */
@@ -272,12 +277,18 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
         return;
       }
       hide(entry, true);
+      if (deps.turnShowing(sessionId)) {
+        // Done before the turn that may have started it: kept until that
+        // turn has posted, which is when it says whether the answer is
+        // left to the task (`handedOff`).
+        return;
+      }
       entries.delete(sessionId);
     },
 
     handedOff(sessionId) {
       const entry = entries.get(sessionId);
-      if (!entry || entry.tasks.size === 0) {
+      if (!entry) {
         return false;
       }
       entry.owed = true;
@@ -315,9 +326,10 @@ export const createTaskStatus = (deps: TaskStatusDeps): TaskStatus => {
       if (!entry) {
         return;
       }
-      if (!target && entry.tasks.size === 0) {
-        // The outcome every task here was waiting to post. Cleared even
-        // though a post in its thread clears it: a DM's reply does not.
+      if (entry.tasks.size === 0 && (!target || entry.owed !== true)) {
+        // The outcome every task here was waiting to post, or a turn that
+        // gave its own answer after its task ended. Cleared even though a
+        // post in its thread clears it: a DM's reply does not.
         hide(entry, true);
         entries.delete(sessionId);
         return;

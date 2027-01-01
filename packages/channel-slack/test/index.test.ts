@@ -922,6 +922,24 @@ test('a turn that leaves its answer to a background task posts nothing, the stat
   await adapter.stop();
 });
 
+test('a task done before the turn that started it ends still has the status up until its outcome', async () => {
+  const web = createFakeWeb('B-AVA', 'T1');
+  statusesInTimeline(web);
+  const { adapter, socket, outcome } = await startHandingOff(web, {
+    during: async (gateway, sessionId) => {
+      await gateway.bus.emit({ type: 'task.completed', sessionId, ...HANDED_OFF_TASK });
+    },
+  });
+  await socket.deliver('app_mention', mention('<@B-AVA> look into the outage'));
+  await ticks(10);
+  assert.equal(web.posts.length, 0);
+  assert.ok(!web.timeline.includes('status:@100.1'), JSON.stringify(web.timeline));
+  assert.equal(web.timeline.at(-1), 'status:is thinking…@100.1');
+  await outcome('The cache was full.');
+  assert.deepEqual(web.timeline.slice(-2), ['The cache was full.', 'status:@100.1']);
+  await adapter.stop();
+});
+
 test('in a DM, whose reply Slack does not clear the status for, the status comes down with the outcome', async () => {
   const web = createFakeWeb('B-AVA', 'T1');
   statusesInTimeline(web);
