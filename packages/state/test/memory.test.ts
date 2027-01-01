@@ -398,7 +398,7 @@ test('an over-budget hand-written entry cannot starve the entries behind it', as
   const store = createFileMemoryStore(filePath);
   await store.append('ava', 'a small fact about plovers');
   // Newest, and larger than the whole read budget — first in recall order.
-  await appendFile(filePath, entryLine('ava:memory:huge', 'ava', `plovers ${'x'.repeat(MEMORY_READ_MAX_BYTES)}`, '2027-01-01T00:00:00.000Z'));
+  await appendFile(filePath, entryLine('ava:memory:huge', 'ava', `plovers ${'x'.repeat(MEMORY_READ_MAX_BYTES)}`, '2999-01-01T00:00:00.000Z'));
 
   const listed = await store.list('ava', { limit: 10 });
   assert.deepEqual(listed.entries.map((entry) => entry.content), ['a small fact about plovers']);
