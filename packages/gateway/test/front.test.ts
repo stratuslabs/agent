@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { FRONT_NOTE, type StratusEvent } from '@stratusagent/core';
+import { FRONT_NOTE, latestTurnReply, turnHandedOff, type StratusEvent } from '@stratusagent/core';
 import { FRONT_MAX_STEPS, frontToolEntries } from '@stratusagent/agents';
 import { createPermissionPolicy } from '@stratusagent/permissions';
 import { fleetDbPath } from '@stratusagent/state';
@@ -379,6 +379,51 @@ test('a background task a front turn starts runs on the main model, and its outc
   assert.equal(notice.model, 'main-model');
   assert.ok(systemOf(notice).includes(FRONT_NOTE));
   assert.equal(toolsOf(notice).includes('memory_forget'), false);
+});
+
+test('a front that hands off with the marker ends its turn silent, and the task\'s outcome is the reply the conversation gets', async () => {
+  const home = await homeWith(AVA_WITH_FRONT);
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as CapturedRequest;
+    const said = lastUserOf(body);
+    if (said.startsWith('[Background task')) {
+      return text('The cache was full.');
+    }
+    if (said === 'OUTAGE-JOB') {
+      return text('cache full');
+    }
+    return body.messages.at(-1)?.role === 'tool'
+      ? text('NO_REPLY')
+      : toolCall('delegate-1', 'agent_delegate', { agent: 'ava', prompt: 'OUTAGE-JOB', background: true });
+  }) as typeof fetch;
+  const env = { homeDir: home, cwd: home, processEnv: { OPENAI_API_KEY: 'sk-test' }, fetch: fetchImpl };
+  const gateway = createGateway({ env, idleTimeoutMs: 0, log: () => {}, warn: () => {}, tasks: { enabled: true } });
+  const sessionId = 'slack:ava:D04';
+  const events: StratusEvent[] = [];
+  let outcomes = 0;
+  const answered = deferred();
+  gateway.bus.subscribe((event) => {
+    events.push(event);
+    if (event.type === 'session.completed' && event.sessionId === sessionId) {
+      outcomes += 1;
+      if (outcomes === 2) {
+        answered.resolve();
+      }
+    }
+  });
+  await gateway.start();
+  try {
+    const handedOff = await gateway.dispatch({ sessionId, agentId: 'ava', userMessage: 'what broke?', metadata: { channel: 'slack' } });
+    assert.equal(handedOff.status, 'completed');
+    assert.equal(latestTurnReply(handedOff), undefined);
+    assert.equal(turnHandedOff(handedOff), true);
+    await within(answered, 'the outcome turn');
+    assert.equal((await gateway.sessionRouting(sessionId))?.reply, 'The cache was full.');
+  } finally {
+    await gateway.stop();
+  }
+  // The word itself reached nobody: no event carries it, and no transcript.
+  assert.equal(JSON.stringify(events).includes('NO_REPLY'), false);
 });
 
 /** A minimal Anthropic SSE stream, for the provider that sends an effort. */

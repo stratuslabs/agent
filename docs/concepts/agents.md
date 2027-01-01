@@ -441,6 +441,11 @@ front:
   tool calls, to a background task, and to start that task rather than say
   something cannot be done when its own tools cannot settle it, so the soul
   does not have to say it.
+- **One reply, in Slack.** There the front hands work to a background task
+  without posting that it did: the loading status shows that the agent is
+  working, and the task's outcome is the one message. See
+  [How replies appear](../guides/slack.md#how-replies-appear). On other
+  channels the front says in one line that it started the task.
 
 In 0.15 the block named a model of its own, `front.model`, and optionally
 `front.provider`. A soul that still names them loads, and they are ignored:

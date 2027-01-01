@@ -8,6 +8,7 @@ import {
   NO_REPLY_MARKER,
   REPLY_OPTIONAL_NOTE,
   SILENT_REACTIONS,
+  ToolRegistry,
   UNADDRESSED_TURN_NOTE,
   isNoReplyAnswer,
   isReplyOptionalTurn,
@@ -17,7 +18,9 @@ import {
   noReplyAnswerOf,
   promptTextOf,
   sentAtMark,
+  turnHandedOff,
   turnReactionFor,
+  type JsonObject,
   type Message,
   type ModelProvider,
   type ProviderRequest,
@@ -241,4 +244,74 @@ test('a reaction outside the set, or on a turn nobody asked for, is plain silenc
   const asked = await addressed.run({ sessionId: 'c', agent: AGENT, userMessage: 'Dylan: Ava?' });
   assert.equal(latestTurnReply(asked), 'NO_REPLY thumbsup');
   assert.equal(latestTurnReaction(asked), undefined);
+});
+
+/** What `agent.delegate` answers with `background: true`: the task's id, not a reply. */
+const taskStarted = (over: Partial<NonNullable<Message['toolResult']>> = {}): Message => ({
+  id: 'started',
+  role: 'tool',
+  name: 'agent.delegate',
+  content: '',
+  createdAt: at,
+  toolResult: { callId: 'c1', toolName: 'agent.delegate', ok: true, output: { task: 't_1', status: 'running', agent: 'Ava' }, ...over },
+});
+
+test('a turn that started a background task may end without a reply, because the task\'s outcome is the answer', () => {
+  assert.equal(turnHandedOff({ messages: [user('a'), taskStarted()] }), true);
+  assert.equal(isReplyOptionalTurn({ messages: [user('a'), taskStarted()] }), true);
+
+  // A delegate that waited for the reply started nothing, and neither did
+  // one that was refused.
+  const waited = taskStarted({ output: { agent: 'Bea', reply: 'Done.', sessionId: 's2', trust: 'agent' } });
+  const refused = taskStarted({ ok: false, output: null, error: 'already has 3 background tasks running' });
+  for (const messages of [[user('a')], [user('a'), waited], [user('a'), refused]]) {
+    assert.equal(turnHandedOff({ messages }), false);
+    assert.equal(isReplyOptionalTurn({ messages }), false);
+  }
+});
+
+test('only a task started since the newest message counts: an earlier turn\'s, or one from before a follow-up joined, answers neither', () => {
+  assert.equal(turnHandedOff({ messages: [user('a'), taskStarted(), user('b')] }), false);
+  const followedUp = [user('a'), taskStarted(), user('and the venue?', { steered: true })];
+  assert.equal(turnHandedOff({ messages: followedUp }), false);
+  assert.equal(isReplyOptionalTurn({ messages: followedUp }), false);
+  assert.equal(turnHandedOff({ messages: [...followedUp, taskStarted()] }), true);
+});
+
+test('a finished turn is asked about by its key, however far the session has moved on', () => {
+  const messages = [user('a', { idempotencyKey: 'k1' }), taskStarted(), user('b', { idempotencyKey: 'k2' })];
+  assert.equal(turnHandedOff({ messages }, 'k1'), true);
+  assert.equal(turnHandedOff({ messages }, 'k2'), false);
+  assert.equal(turnHandedOff({ messages }, 'unknown'), false);
+});
+
+test('a turn that hands off and answers with the marker ends silent, while one that starts nothing says the word', async () => {
+  const run = async (output: JsonObject): Promise<{ reply: string | undefined; events: string }> => {
+    const tools = new ToolRegistry();
+    tools.register({ name: 'agent.delegate', description: 'Delegate.', risk: 'safe', async execute() { return output; } });
+    const provider: ModelProvider = {
+      name: 'front',
+      async generate(request) {
+        return request.session.messages.at(-1)?.role === 'tool'
+          ? { parts: [{ type: 'text', text: NO_REPLY_MARKER }] }
+          : { parts: [{ type: 'tool-call', call: { id: 'c1', toolName: 'agent.delegate', input: { agent: 'ava', prompt: 'look', background: true } } }] };
+      },
+    };
+    const bus = new EventBus();
+    const events: StratusEvent[] = [];
+    bus.subscribe((event) => {
+      events.push(event);
+    });
+    const runner = new AgentRunner({ provider, bus, tools, store: new InMemorySessionStore() });
+    const session = await runner.run({ sessionId: 's', agent: { ...AGENT, tools: ['agent.delegate'] }, userMessage: 'Dylan: what broke?' });
+    assert.equal(session.status, 'completed');
+    return { reply: latestTurnReply(session), events: JSON.stringify(events) };
+  };
+
+  const handedOff = await run({ task: 't_1', status: 'running', agent: 'Ava' });
+  assert.equal(handedOff.reply, undefined);
+  assert.equal(handedOff.events.includes(NO_REPLY_MARKER), false);
+  // Nothing is coming to answer this one, so what it said is not hidden.
+  const waited = await run({ agent: 'Ava', reply: 'All fine.' });
+  assert.equal(waited.reply, NO_REPLY_MARKER);
 });

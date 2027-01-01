@@ -303,3 +303,105 @@ test('in a DM, a turn that shows nothing yet moves the task\'s words to the newe
     ['', '301.1'],
   ]);
 });
+
+test('a turn that left its answer to a task keeps the status up from its end until the outcome posts, words or not', async () => {
+  const { web, sent } = fakeWeb();
+  let running = true;
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => running, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  assert.equal(status.handedOff('s1'), true);
+  running = false;
+  status.turnPosted('s1', target(web));
+  await settle();
+  // No step of the task's has words yet, and the status is all the person has.
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…']);
+
+  status.activity(activity('s1', 't1', 'searching the web'));
+  // The task is done and its outcome is being written: still no clear.
+  status.ended('s1', 't1');
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…', 'is searching the web…']);
+
+  // The outcome's turn has posted: no renderer of its own, so no target.
+  status.turnPosted('s1', undefined);
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…', 'is searching the web…', '']);
+  await status.stop();
+  assert.equal(sent.length, 3);
+});
+
+test('a person\'s message answered while the outcome is being written does not end the wait for it', async () => {
+  const { web, sent } = fakeWeb();
+  let running = false;
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => running, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  status.handedOff('s1');
+  status.ended('s1', 't1');
+  running = true;
+  status.turnBegan('s1', target(web));
+  running = false;
+  status.turnPosted('s1', target(web));
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…']);
+  status.turnPosted('s1', undefined);
+  await status.stop();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…', '']);
+});
+
+test('a status waiting on an outcome that never posts is not set again, so Slack takes it down itself', async () => {
+  const { web, sent } = fakeWeb();
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => false, headTarget: () => target(web), refreshMs: 5 });
+  status.started('s1', 't1');
+  status.handedOff('s1');
+  status.turnPosted('s1', target(web));
+  status.ended('s1', 't1');
+  await settle();
+  const count = sent.length;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(sent.length, count);
+  await status.stop();
+});
+
+test('a conversation with no task running has nothing to hold its status for', async () => {
+  const { web, sent } = fakeWeb();
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => false, headTarget: () => target(web) });
+  assert.equal(status.handedOff('s1'), false);
+  status.started('s1', 't1');
+  status.ended('s1', 't1');
+  assert.equal(status.handedOff('s1'), false);
+  await status.stop();
+  assert.equal(sent.length, 0);
+});
+
+test('a task that ends before the turn that started it has posted still keeps the status up for its outcome', async () => {
+  const { web, sent } = fakeWeb();
+  let running = true;
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => running, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  // Done in moments, while the turn is still on its last model call.
+  status.ended('s1', 't1');
+  assert.equal(status.handedOff('s1'), true);
+  running = false;
+  status.turnPosted('s1', target(web));
+  await settle();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…']);
+  status.turnPosted('s1', undefined);
+  await status.stop();
+  assert.deepEqual(sent.map((entry) => entry.status), ['is thinking…', '']);
+});
+
+test('a task that ends before a turn that answered for itself leaves no status behind', async () => {
+  const { web, sent } = fakeWeb();
+  let running = true;
+  const status = createTaskStatus({ warn: () => {}, turnShowing: () => running, headTarget: () => target(web) });
+  status.started('s1', 't1');
+  status.ended('s1', 't1');
+  running = false;
+  status.turnPosted('s1', target(web));
+  await settle();
+  assert.equal(sent.length, 0);
+  // Nothing is kept for it either: a later turn has no task to wait on.
+  assert.equal(status.handedOff('s1'), false);
+  await status.stop();
+  assert.equal(sent.length, 0);
+});
